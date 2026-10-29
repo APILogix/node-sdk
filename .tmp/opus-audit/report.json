@@ -1,0 +1,39 @@
+{
+  "node": "v26.5.0",
+  "platform": "win32",
+  "at": "2026-10-28T16:59:39.977Z",
+  "report": [
+    {
+      "id": "S20",
+      "title": "HTTP 429 back-off before and after re-init",
+      "ms": 3319,
+      "outcome": {
+        "first": {
+          "quota": "QUOTA_EXHAUSTED",
+          "shutdownCompleted": true,
+          "timedOut": false
+        },
+        "second": {
+          "quota": "QUOTA_EXHAUSTED",
+          "shutdownCompleted": true,
+          "timedOut": false
+        },
+        "exitCode": 0,
+        "_stderr": "[Telemetry] WARN: [QuotaController] Ingestion throttled (HTTP 429) — non-critical telemetry paused for rate-limit protection {\"reason\":\"http_429_rate_limited\",\"backoffUntil\":\"2026-10-28T17:00:05.797Z\",\"retryAfterMs\":30000}\n[Telemetry] WARN: [TransportRouter] Retryable batch response {\"route\":\"errors\",\"statusCode\":429,\"eventCount\":1}\n[Telemetry] WARN: Persisting undelivered events from transport queues for replay on next start {\"count\":1}\n[Telemetry] WARN: [QuotaController] Ingestion throttled (HTTP 429) — non-critical telemetry paused for rate-limit protection {\"reason\":\"http_429_rate_limited\",\"backoffUntil\":\"2026-10-28T17:00:06.539Z\",\"retryAfterMs\":30000}\n[Telemetry] WARN: [TransportRouter] Retryable batch response {\"route\":\"errors\",\"statusCode\":429,\"eventCount\":3}\n[Telemetry] WARN: Persisting undelivered events from transport queues for replay on next start {\"count\":3}\n"
+      }
+    },
+    {
+      "id": "V14",
+      "title": "Regression: fatal crash while in 429 back-off",
+      "ms": 2905,
+      "outcome": {
+        "exitCode": 1,
+        "quotaBeforeCrash": "QUOTA_EXHAUSTED",
+        "fatalPersistedToDisk": true,
+        "fatalDeliveredBeforeExit": 1,
+        "crashDurationMs": 2901,
+        "_stderr": "[Telemetry] WARN: [QuotaController] Ingestion throttled (HTTP 429) — non-critical telemetry paused for rate-limit protection {\"reason\":\"http_429_rate_limited\",\"backoffUntil\":\"2026-10-28T17:00:09.121Z\",\"retryAfterMs\":30000}\n[Telemetry] WARN: [TransportRouter] Retryable batch response {\"route\":\"errors\",\"statusCode\":429,\"eventCount\":1}\n[Telemetry] ERROR: Uncaught exception detected — flushing telemetry before process termination {\"error\":\"V14 fatal crash while rate limited\",\"stack\":\"\"}\n"
+      }
+    }
+  ]
+}

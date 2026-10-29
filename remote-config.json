@@ -1,0 +1,213 @@
+{
+  "success": true,
+  "config": {
+    "sdk": {
+      "release": "1.0.0",
+      "configRevision": 1,
+      "projectId": "885f9d07-f05f-4db2-86d2-85bd34705649",
+      "environment": "production"
+    },
+    "meta": {
+      "configHash": "9d23c778ff5b9a82fc05471ab3d7989aa489a1c3efa64c05dda345c14c960f4d",
+      "generatedAt": "2026-10-26T09:21:49.823Z",
+      "generatedBy": "pulse-config-compiler@1"
+    },
+    "limits": {
+      "maxMemoryMb": "auto",
+      "maxQueueSize": 100000,
+      "maxPayloadSize": 4194304,
+      "maxSpansPerTrace": 5000,
+      "tenantGovernance": {
+        "enabled": false,
+        "quotaPerWindow": 10000,
+        "criticalReserve": 100,
+        "windowDurationMs": 60000,
+        "maxTenantsTracked": 1000
+      },
+      "maxSpanAttributes": 200,
+      "maxAttributeLength": 8192,
+      "persistenceGovernance": {
+        "adaptive": true,
+        "maxPersistPerMinute": 100000,
+        "budgetExceededLogIntervalMs": 60000
+      }
+    },
+    "privacy": {
+      "capture": {
+        "body": false,
+        "query": false,
+        "cookies": false,
+        "headers": false,
+        "response": false
+      },
+      "scrubbing": {
+        "fields": [
+          "password",
+          "secret",
+          "token",
+          "apiKey",
+          "authorization",
+          "creditCard",
+          "ssn",
+          "access_token",
+          "refresh_token",
+          "client_secret"
+        ],
+        "enabled": true,
+        "headers": [
+          "authorization",
+          "proxy-authorization",
+          "cookie",
+          "set-cookie",
+          "x-api-key"
+        ]
+      },
+      "piiDetection": {
+        "enabled": true,
+        "maskIPs": true,
+        "maskEmails": true,
+        "maskPhones": true
+      }
+    },
+    "runtime": {
+      "configTtlSeconds": 300,
+      "staleWhileRevalidate": true
+    },
+    "features": {
+      "crons": true,
+      "errors": true,
+      "logging": true,
+      "metrics": true,
+      "tracing": true,
+      "profiling": true,
+      "gcMonitoring": true,
+      "requestCapture": true,
+      "runtimeMetrics": true,
+      "eventLoopMonitoring": true
+    },
+    "sampling": {
+      "logs": 1,
+      "crons": 1,
+      "spans": 1,
+      "errors": 1,
+      "events": 1,
+      "routes": {},
+      "traces": 1,
+      "metrics": 1,
+      "messages": 1,
+      "profiles": 1,
+      "requests": 1
+    },
+    "transport": {
+      "queue": {
+        "maxSize": 100000,
+        "criticalReserve": 10000,
+        "overflowStrategy": "drop_oldest"
+      },
+      "retry": {
+        "backoff": "exponential",
+        "enabled": true,
+        "maxRetries": 3,
+        "baseDelayMs": 500
+      },
+      "routes": {
+        "logs": {
+          "url": "http://localhost:5000/api/v1/logs",
+          "priority": "normal",
+          "batchSize": 200,
+          "timeoutMs": 5000,
+          "flushIntervalMs": 10000
+        },
+        "crons": {
+          "url": "http://localhost:5000/api/v1/checkins",
+          "priority": "high",
+          "batchSize": 1,
+          "timeoutMs": 5000,
+          "flushIntervalMs": 0
+        },
+        "spans": {
+          "url": "http://localhost:5000/api/v1/spans",
+          "priority": "normal",
+          "batchSize": 500,
+          "timeoutMs": 5000,
+          "flushIntervalMs": 5000
+        },
+        "errors": {
+          "url": "http://localhost:5000/api/v1/errors",
+          "priority": "critical",
+          "batchSize": 100,
+          "timeoutMs": 5000,
+          "flushIntervalMs": 1000
+        },
+        "events": {
+          "url": "http://localhost:5000/api/v1/events",
+          "priority": "high",
+          "batchSize": 100,
+          "timeoutMs": 5000,
+          "flushIntervalMs": 2000
+        },
+        "traces": {
+          "url": "http://localhost:5000/api/v1/traces",
+          "priority": "high",
+          "batchSize": 500,
+          "timeoutMs": 5000,
+          "flushIntervalMs": 5000
+        },
+        "metrics": {
+          "url": "http://localhost:5000/api/v1/metrics",
+          "priority": "normal",
+          "batchSize": 1000,
+          "timeoutMs": 5000,
+          "flushIntervalMs": 10000
+        },
+        "profiles": {
+          "url": "http://localhost:5000/api/v1/profiles",
+          "priority": "low",
+          "batchSize": 5,
+          "timeoutMs": 15000,
+          "flushIntervalMs": 30000
+        },
+        "requests": {
+          "url": "http://localhost:5000/api/v1/requests",
+          "priority": "high",
+          "batchSize": 500,
+          "timeoutMs": 5000,
+          "flushIntervalMs": 5000
+        }
+      },
+      "keepAlive": true,
+      "connections": {
+        "acquireTimeoutMs": 5000,
+        "maxTotalConnections": 100
+      }
+    },
+    "entitlements": {
+      "crons": true,
+      "errors": true,
+      "logging": true,
+      "metrics": true,
+      "tracing": true,
+      "profiling": true,
+      "customSpans": true,
+      "customMetrics": true,
+      "requestCapture": true
+    },
+    "killswitches": {
+      "disableSDK": false,
+      "disableLogs": false,
+      "disableErrors": false,
+      "disableMetrics": false,
+      "disableTracing": false,
+      "disableProfiling": false,
+      "disableTransport": false
+    },
+    "instrumentation": true
+  },
+  "ingestion": {
+    "endpoint": "http://localhost:5000/api/v1/events",
+    "batchSize": 100,
+    "flushInterval": 2000,
+    "maxQueueSize": 100000
+  },
+  "requestId": "01a17786-572c-7595-b206-ca18d0624144"
+}

@@ -1,0 +1,64 @@
+{
+  "startup": {
+    "avgMs": "572.85",
+    "p95Ms": "1944.69",
+    "samples": 10,
+    "targetSub10Ms": false
+  },
+  "throughput": {
+    "totalEvents": 100000,
+    "durationMs": "4496.7",
+    "eventsPerSec": 22238,
+    "meanCaptureMicros": "44.97",
+    "p50CaptureMicros": "191.75",
+    "p95CaptureMicros": "844.53",
+    "p99CaptureMicros": "1529.17",
+    "heapDeltaMb": "26.35 MB"
+  },
+  "adaptiveSampling": {
+    "HEALTHY": {
+      "traceEffectiveRate": "100.0%",
+      "errorEffectiveRate": "100.0%",
+      "errorPreservation100Pct": true
+    },
+    "ELEVATED": {
+      "traceEffectiveRate": "79.4%",
+      "errorEffectiveRate": "100.0%",
+      "errorPreservation100Pct": true
+    },
+    "PRESSURED": {
+      "traceEffectiveRate": "50.8%",
+      "errorEffectiveRate": "100.0%",
+      "errorPreservation100Pct": true
+    },
+    "CRITICAL": {
+      "traceEffectiveRate": "9.5%",
+      "errorEffectiveRate": "100.0%",
+      "errorPreservation100Pct": true
+    }
+  },
+  "traceAggregation": {
+    "totalSpans": 50000,
+    "totalTraces": 1000,
+    "durationMs": "383.8",
+    "spansPerSec": 130265,
+    "orphanGraftPass": "Verified (Cycle-safe)"
+  },
+  "securityScrubbing": {
+    "totalPayloads": 50000,
+    "durationMs": "5295.0",
+    "payloadsPerSec": 9443,
+    "nanosPerScrub": "105900 ns"
+  },
+  "queueSaturation": {
+    "eventsInjected": 200000,
+    "durationMs": "40524.7",
+    "heapUsedMb": "104.84 MB",
+    "memoryBounded": true
+  },
+  "gracefulShutdown": {
+    "durationMs": "1713.7",
+    "timedOut": false,
+    "stepErrors": 0
+  }
+}

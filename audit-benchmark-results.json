@@ -1,14 +1,14 @@
 {
-  "timestamp": "2026-10-23T08:07:39.509Z",
+  "timestamp": "2026-10-28T12:46:42.320Z",
   "environment": {
     "nodeVersion": "v26.5.0",
     "platform": "win32",
     "arch": "x64",
     "v8Version": "14.6.202.34-node.24",
-    "pid": 15688
+    "pid": 13980
   },
   "microbenchmarks": {
-    "initDurationMs": 819.57,
+    "initDurationMs": 2817.73,
     "eventLoopLag": {
       "minMs": 9223372036854.78,
       "maxMs": 0,
@@ -21,43 +21,43 @@
       {
         "operation": "addBreadcrumb",
         "iterations": 10000,
-        "totalDurationMs": 9.09,
-        "avgLatencyUs": 0.64,
-        "p50Us": 0.3,
-        "p95Us": 0.7,
-        "p99Us": 1.4,
-        "maxUs": 517.5,
-        "opsPerSec": 1100062,
-        "cpuUserUs": 15000,
+        "totalDurationMs": 43.01,
+        "avgLatencyUs": 3.1,
+        "p50Us": 2.2,
+        "p95Us": 4,
+        "p99Us": 14,
+        "maxUs": 842,
+        "opsPerSec": 232525,
+        "cpuUserUs": 32000,
         "cpuSystemUs": 0,
-        "cpuTotalUs": 15000,
-        "cpuPerOpUs": 1.5
+        "cpuTotalUs": 32000,
+        "cpuPerOpUs": 3.2
       },
       {
         "operation": "setUser & setTag",
         "iterations": 10000,
-        "totalDurationMs": 26.3,
-        "avgLatencyUs": 2.4,
-        "p50Us": 1.6,
-        "p95Us": 4.3,
-        "p99Us": 11.4,
-        "maxUs": 224.4,
-        "opsPerSec": 380185,
-        "cpuUserUs": 31000,
+        "totalDurationMs": 134.58,
+        "avgLatencyUs": 12.26,
+        "p50Us": 9.8,
+        "p95Us": 19,
+        "p99Us": 106.8,
+        "maxUs": 892.1,
+        "opsPerSec": 74303,
+        "cpuUserUs": 140000,
         "cpuSystemUs": 0,
-        "cpuTotalUs": 31000,
-        "cpuPerOpUs": 3.1
+        "cpuTotalUs": 140000,
+        "cpuPerOpUs": 14
       },
       {
         "operation": "getTraceId",
         "iterations": 10000,
-        "totalDurationMs": 4.96,
-        "avgLatencyUs": 0.31,
-        "p50Us": 0.2,
-        "p95Us": 0.5,
-        "p99Us": 1,
-        "maxUs": 130.6,
-        "opsPerSec": 2014139,
+        "totalDurationMs": 25.75,
+        "avgLatencyUs": 1.61,
+        "p50Us": 1.1,
+        "p95Us": 1.9,
+        "p99Us": 3.6,
+        "maxUs": 548.8,
+        "opsPerSec": 388405,
         "cpuUserUs": 16000,
         "cpuSystemUs": 0,
         "cpuTotalUs": 16000,
@@ -66,92 +66,92 @@
       {
         "operation": "captureMetric (incrementCounter)",
         "iterations": 10000,
-        "totalDurationMs": 23.06,
-        "avgLatencyUs": 2.15,
-        "p50Us": 1.1,
-        "p95Us": 3.7,
-        "p99Us": 11.5,
-        "maxUs": 2477.7,
-        "opsPerSec": 433584,
-        "cpuUserUs": 47000,
-        "cpuSystemUs": 15000,
-        "cpuTotalUs": 62000,
-        "cpuPerOpUs": 6.2
+        "totalDurationMs": 153.29,
+        "avgLatencyUs": 13.67,
+        "p50Us": 8,
+        "p95Us": 19.5,
+        "p99Us": 171.6,
+        "maxUs": 3872.4,
+        "opsPerSec": 65234,
+        "cpuUserUs": 172000,
+        "cpuSystemUs": 16000,
+        "cpuTotalUs": 188000,
+        "cpuPerOpUs": 18.8
       },
       {
         "operation": "captureMetric (recordHistogram)",
         "iterations": 10000,
-        "totalDurationMs": 49.47,
-        "avgLatencyUs": 4.66,
-        "p50Us": 2.7,
-        "p95Us": 8.8,
-        "p99Us": 30.1,
-        "maxUs": 392.6,
-        "opsPerSec": 202148,
-        "cpuUserUs": 47000,
+        "totalDurationMs": 244.77,
+        "avgLatencyUs": 23.66,
+        "p50Us": 15.7,
+        "p95Us": 46.8,
+        "p99Us": 226.1,
+        "maxUs": 4521,
+        "opsPerSec": 40855,
+        "cpuUserUs": 203000,
         "cpuSystemUs": 0,
-        "cpuTotalUs": 47000,
-        "cpuPerOpUs": 4.7
+        "cpuTotalUs": 203000,
+        "cpuPerOpUs": 20.3
       },
       {
         "operation": "captureMessage",
         "iterations": 10000,
-        "totalDurationMs": 98.04,
-        "avgLatencyUs": 9.58,
-        "p50Us": 6,
-        "p95Us": 15.2,
-        "p99Us": 62.7,
-        "maxUs": 6551.1,
-        "opsPerSec": 102003,
-        "cpuUserUs": 188000,
-        "cpuSystemUs": 32000,
-        "cpuTotalUs": 220000,
-        "cpuPerOpUs": 22
+        "totalDurationMs": 386.05,
+        "avgLatencyUs": 37.25,
+        "p50Us": 28.5,
+        "p95Us": 64.4,
+        "p99Us": 276,
+        "maxUs": 6882.1,
+        "opsPerSec": 25904,
+        "cpuUserUs": 391000,
+        "cpuSystemUs": 16000,
+        "cpuTotalUs": 407000,
+        "cpuPerOpUs": 40.7
       },
       {
         "operation": "startSpan & span.end()",
         "iterations": 10000,
-        "totalDurationMs": 348.1,
-        "avgLatencyUs": 34.62,
-        "p50Us": 18.1,
-        "p95Us": 73.2,
-        "p99Us": 226.1,
-        "maxUs": 17558.2,
-        "opsPerSec": 28727,
-        "cpuUserUs": 641000,
-        "cpuSystemUs": 31000,
-        "cpuTotalUs": 672000,
-        "cpuPerOpUs": 67.2
+        "totalDurationMs": 1909.26,
+        "avgLatencyUs": 189.32,
+        "p50Us": 104.9,
+        "p95Us": 519.6,
+        "p99Us": 1128.3,
+        "maxUs": 63165.3,
+        "opsPerSec": 5238,
+        "cpuUserUs": 2281000,
+        "cpuSystemUs": 235000,
+        "cpuTotalUs": 2516000,
+        "cpuPerOpUs": 251.6
       },
       {
         "operation": "withSpan async wrapper",
         "iterations": 10000,
-        "totalDurationMs": 561.02,
-        "avgLatencyUs": 55.69,
-        "p50Us": 23,
-        "p95Us": 129.7,
-        "p99Us": 424.9,
-        "maxUs": 11653.7,
-        "opsPerSec": 17825,
-        "cpuUserUs": 609000,
-        "cpuSystemUs": 62000,
-        "cpuTotalUs": 671000,
-        "cpuPerOpUs": 67.1
+        "totalDurationMs": 1980.9,
+        "avgLatencyUs": 196.65,
+        "p50Us": 106.4,
+        "p95Us": 487.6,
+        "p99Us": 1063.9,
+        "maxUs": 30797.5,
+        "opsPerSec": 5048,
+        "cpuUserUs": 2500000,
+        "cpuSystemUs": 78000,
+        "cpuTotalUs": 2578000,
+        "cpuPerOpUs": 257.8
       },
       {
         "operation": "captureException (with stack trace)",
         "iterations": 10000,
-        "totalDurationMs": 687.36,
-        "avgLatencyUs": 68.27,
-        "p50Us": 41.7,
-        "p95Us": 180.4,
-        "p99Us": 430.5,
-        "maxUs": 8717.3,
-        "opsPerSec": 14548,
-        "cpuUserUs": 735000,
-        "cpuSystemUs": 109000,
-        "cpuTotalUs": 844000,
-        "cpuPerOpUs": 84.4
+        "totalDurationMs": 2894.74,
+        "avgLatencyUs": 287.32,
+        "p50Us": 196.7,
+        "p95Us": 808.1,
+        "p99Us": 1426.7,
+        "maxUs": 12069.2,
+        "opsPerSec": 3455,
+        "cpuUserUs": 2828000,
+        "cpuSystemUs": 141000,
+        "cpuTotalUs": 2969000,
+        "cpuPerOpUs": 296.9
       }
     ]
   },
@@ -160,350 +160,350 @@
       "concurrency": 1,
       "totalRequests": 1000,
       "baseline": {
-        "rps": 547,
-        "durationMs": 1829.05,
-        "p50Ms": 1.34,
-        "p95Ms": 4.39,
-        "p99Ms": 7,
-        "maxMs": 23.77,
-        "meanMs": 1.83,
-        "cpuTotalUs": 1860000,
-        "eventLoopLagP99Ms": 31.51
+        "rps": 166,
+        "durationMs": 6032.21,
+        "p50Ms": 5.59,
+        "p95Ms": 10.13,
+        "p99Ms": 14.55,
+        "maxMs": 28.81,
+        "meanMs": 6.02,
+        "cpuTotalUs": 6249000,
+        "eventLoopLagP99Ms": 27.13
       },
       "withSdk": {
-        "rps": 132,
-        "durationMs": 7599.96,
-        "p50Ms": 6.02,
-        "p95Ms": 17.19,
-        "p99Ms": 39.03,
-        "maxMs": 104.34,
-        "meanMs": 7.6,
-        "cpuTotalUs": 7438000,
-        "eventLoopLagP99Ms": 49.81
+        "rps": 34,
+        "durationMs": 29434.11,
+        "p50Ms": 27.82,
+        "p95Ms": 52.5,
+        "p99Ms": 70.03,
+        "maxMs": 100.11,
+        "meanMs": 29.42,
+        "cpuTotalUs": 31328000,
+        "eventLoopLagP99Ms": 53.54
       },
       "delta": {
-        "rpsChangePercent": -75.9,
-        "latencyP50DeltaMs": 4.68,
-        "latencyP95DeltaMs": 12.8,
-        "latencyP99DeltaMs": 32.03,
-        "addedLatencyMeanMs": 5.77,
-        "cpuIncreasePercent": 299.9
+        "rpsChangePercent": -79.5,
+        "latencyP50DeltaMs": 22.23,
+        "latencyP95DeltaMs": 42.37,
+        "latencyP99DeltaMs": 55.48,
+        "addedLatencyMeanMs": 23.4,
+        "cpuIncreasePercent": 401.3
       }
     },
     {
       "concurrency": 10,
       "totalRequests": 2500,
       "baseline": {
-        "rps": 889,
-        "durationMs": 2810.88,
-        "p50Ms": 10.24,
-        "p95Ms": 18.74,
-        "p99Ms": 31.73,
-        "maxMs": 65.79,
-        "meanMs": 11.23,
-        "cpuTotalUs": 2671000,
-        "eventLoopLagP99Ms": 39.35
+        "rps": 198,
+        "durationMs": 12609.06,
+        "p50Ms": 46.84,
+        "p95Ms": 79.75,
+        "p99Ms": 96.71,
+        "maxMs": 110.42,
+        "meanMs": 50.39,
+        "cpuTotalUs": 12327000,
+        "eventLoopLagP99Ms": 71.37
       },
       "withSdk": {
-        "rps": 195,
-        "durationMs": 12822.52,
-        "p50Ms": 43.46,
-        "p95Ms": 100.89,
-        "p99Ms": 155.45,
-        "maxMs": 264.69,
-        "meanMs": 51.24,
-        "cpuTotalUs": 11922000,
-        "eventLoopLagP99Ms": 85.07
+        "rps": 64,
+        "durationMs": 39083.49,
+        "p50Ms": 148.92,
+        "p95Ms": 214.87,
+        "p99Ms": 243.07,
+        "maxMs": 270.69,
+        "meanMs": 156.26,
+        "cpuTotalUs": 40375000,
+        "eventLoopLagP99Ms": 139.85
       },
       "delta": {
-        "rpsChangePercent": -78.1,
-        "latencyP50DeltaMs": 33.22,
-        "latencyP95DeltaMs": 82.15,
-        "latencyP99DeltaMs": 123.72,
-        "addedLatencyMeanMs": 40.01,
-        "cpuIncreasePercent": 346.3
+        "rpsChangePercent": -67.7,
+        "latencyP50DeltaMs": 102.08,
+        "latencyP95DeltaMs": 135.12,
+        "latencyP99DeltaMs": 146.36,
+        "addedLatencyMeanMs": 105.87,
+        "cpuIncreasePercent": 227.5
       }
     },
     {
       "concurrency": 50,
       "totalRequests": 5000,
       "baseline": {
-        "rps": 505,
-        "durationMs": 9909.1,
-        "p50Ms": 91.95,
-        "p95Ms": 172.9,
-        "p99Ms": 235.54,
-        "maxMs": 283.56,
-        "meanMs": 98.79,
-        "cpuTotalUs": 8312000,
-        "eventLoopLagP99Ms": 137.89
+        "rps": 176,
+        "durationMs": 28366.21,
+        "p50Ms": 275.15,
+        "p95Ms": 368.09,
+        "p99Ms": 414.06,
+        "maxMs": 562.87,
+        "meanMs": 283.07,
+        "cpuTotalUs": 26937000,
+        "eventLoopLagP99Ms": 218.1
       },
       "withSdk": {
-        "rps": 168,
-        "durationMs": 29717.54,
-        "p50Ms": 268.43,
-        "p95Ms": 546.41,
-        "p99Ms": 632.84,
-        "maxMs": 711.73,
-        "meanMs": 296.41,
-        "cpuTotalUs": 31062000,
-        "eventLoopLagP99Ms": 355.99
+        "rps": 76,
+        "durationMs": 65849.71,
+        "p50Ms": 647.55,
+        "p95Ms": 804.31,
+        "p99Ms": 870.88,
+        "maxMs": 1148.24,
+        "meanMs": 657.16,
+        "cpuTotalUs": 67219000,
+        "eventLoopLagP99Ms": 452.46
       },
       "delta": {
-        "rpsChangePercent": -66.7,
-        "latencyP50DeltaMs": 176.48,
-        "latencyP95DeltaMs": 373.51,
-        "latencyP99DeltaMs": 397.3,
-        "addedLatencyMeanMs": 197.62,
-        "cpuIncreasePercent": 273.7
+        "rpsChangePercent": -56.8,
+        "latencyP50DeltaMs": 372.4,
+        "latencyP95DeltaMs": 436.22,
+        "latencyP99DeltaMs": 456.82,
+        "addedLatencyMeanMs": 374.09,
+        "cpuIncreasePercent": 149.5
       }
     },
     {
       "concurrency": 100,
       "totalRequests": 5000,
       "baseline": {
-        "rps": 485,
-        "durationMs": 10307.88,
-        "p50Ms": 187.64,
-        "p95Ms": 383.23,
-        "p99Ms": 515.81,
-        "maxMs": 560.74,
-        "meanMs": 205.39,
-        "cpuTotalUs": 8781000,
-        "eventLoopLagP99Ms": 233.18
+        "rps": 161,
+        "durationMs": 31057.72,
+        "p50Ms": 597.89,
+        "p95Ms": 759.02,
+        "p99Ms": 941.48,
+        "maxMs": 1532.22,
+        "meanMs": 617.69,
+        "cpuTotalUs": 29970000,
+        "eventLoopLagP99Ms": 448
       },
       "withSdk": {
-        "rps": 188,
-        "durationMs": 26589.76,
-        "p50Ms": 483.98,
-        "p95Ms": 841.17,
-        "p99Ms": 1069.82,
-        "maxMs": 1210.56,
-        "meanMs": 529.49,
-        "cpuTotalUs": 27359000,
-        "eventLoopLagP99Ms": 559.94
+        "rps": 79,
+        "durationMs": 63124.41,
+        "p50Ms": 1254,
+        "p95Ms": 1475.03,
+        "p99Ms": 1537.65,
+        "maxMs": 2322.77,
+        "meanMs": 1254.37,
+        "cpuTotalUs": 65390000,
+        "eventLoopLagP99Ms": 859.31
       },
       "delta": {
-        "rpsChangePercent": -61.2,
-        "latencyP50DeltaMs": 296.34,
-        "latencyP95DeltaMs": 457.94,
-        "latencyP99DeltaMs": 554.01,
-        "addedLatencyMeanMs": 324.1,
-        "cpuIncreasePercent": 211.6
+        "rpsChangePercent": -50.9,
+        "latencyP50DeltaMs": 656.11,
+        "latencyP95DeltaMs": 716.01,
+        "latencyP99DeltaMs": 596.17,
+        "addedLatencyMeanMs": 636.68,
+        "cpuIncreasePercent": 118.2
       }
     }
   ],
   "memoryAndGc": {
     "totalOperations": 10000,
-    "heapInitialMb": 216.31,
-    "heapPeakMb": 247.38,
-    "heapPostLoadMb": 96.99,
-    "heapFinalPostGcMb": 106.38,
-    "rssInitialMb": 402.66,
-    "rssPeakMb": 415.22,
-    "rssFinalMb": 405.57,
-    "heapGrowthMb": 0,
-    "retainedLeakBytes": 0,
-    "isLeakSuspected": false,
+    "heapInitialMb": 36.72,
+    "heapPeakMb": 92.55,
+    "heapPostLoadMb": 82.42,
+    "heapFinalPostGcMb": 52.73,
+    "rssInitialMb": 334.89,
+    "rssPeakMb": 349.5,
+    "rssFinalMb": 334.99,
+    "heapGrowthMb": 16.01,
+    "retainedLeakBytes": 16787400,
+    "isLeakSuspected": true,
     "gcPauses": {
-      "count": 14,
-      "totalDurationMs": 208.65,
-      "maxDurationMs": 69.04,
-      "avgDurationMs": 14.9
+      "count": 12,
+      "totalDurationMs": 336.39,
+      "maxDurationMs": 163.38,
+      "avgDurationMs": 28.03
     },
     "activeHandlesAfterShutdown": 3
   },
   "cpuProfiling": {
-    "totalSamples": 591,
-    "durationMs": 1109.19,
+    "totalSamples": 2794,
+    "durationMs": 4775.43,
     "hotspots": [
+      {
+        "functionName": "postMessage",
+        "url": "node:internal/worker",
+        "lineNumber": 469,
+        "hitCount": 193,
+        "percentage": 6.9
+      },
+      {
+        "functionName": "runCpuProfiling",
+        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/tests/audit-suite/audit-cpu-flamegraph.test.js",
+        "lineNumber": 73,
+        "hitCount": 152,
+        "percentage": 5.4
+      },
       {
         "functionName": "flush",
         "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/storage/persistent-storage.js",
         "lineNumber": 248,
-        "hitCount": 42,
-        "percentage": 7.1
+        "hitCount": 124,
+        "percentage": 4.4
       },
       {
         "functionName": "(garbage collector)",
         "url": "(internal)",
         "lineNumber": -1,
-        "hitCount": 28,
-        "percentage": 4.7
-      },
-      {
-        "functionName": "serializeBatch",
-        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/transport/serialization-pool.js",
-        "lineNumber": 167,
-        "hitCount": 23,
-        "percentage": 3.9
-      },
-      {
-        "functionName": "ensureBaseFields",
-        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/core/event-pipeline.js",
-        "lineNumber": 492,
-        "hitCount": 17,
+        "hitCount": 82,
         "percentage": 2.9
       },
       {
-        "functionName": "sdkConsoleDebug",
-        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/utils/console-debug.js",
-        "lineNumber": 0,
-        "hitCount": 17,
-        "percentage": 2.9
-      },
-      {
-        "functionName": "scrubValue",
-        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/processors/security-scrubber.js",
-        "lineNumber": 282,
-        "hitCount": 16,
-        "percentage": 2.7
-      },
-      {
-        "functionName": "runCpuProfiling",
-        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/tests/audit-suite/audit-cpu-flamegraph.test.js",
-        "lineNumber": 73,
-        "hitCount": 14,
-        "percentage": 2.4
+        "functionName": "defaultPrepareStackTrace",
+        "url": "node:internal/errors",
+        "lineNumber": 95,
+        "hitCount": 77,
+        "percentage": 2.8
       },
       {
         "functionName": "spanToEvent",
         "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/tracing/tracer.js",
         "lineNumber": 177,
-        "hitCount": 13,
-        "percentage": 2.2
+        "hitCount": 74,
+        "percentage": 2.6
       },
       {
-        "functionName": "processEventAsync",
-        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/core/event-pipeline.js",
-        "lineNumber": 257,
-        "hitCount": 12,
-        "percentage": 2
+        "functionName": "scrub",
+        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/processors/security-scrubber.js",
+        "lineNumber": 143,
+        "hitCount": 66,
+        "percentage": 2.4
       },
       {
         "functionName": "scrubValue",
         "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/processors/security-scrubber.js",
         "lineNumber": 282,
-        "hitCount": 12,
-        "percentage": 2
+        "hitCount": 66,
+        "percentage": 2.4
+      },
+      {
+        "functionName": "processEventAsync",
+        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/core/event-pipeline.js",
+        "lineNumber": 257,
+        "hitCount": 65,
+        "percentage": 2.3
       },
       {
         "functionName": "sdkConsoleDebug",
         "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/utils/console-debug.js",
-        "lineNumber": 0,
-        "hitCount": 12,
-        "percentage": 2
-      },
-      {
-        "functionName": "sdkConsoleDebug",
-        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/utils/console-debug.js",
-        "lineNumber": 0,
-        "hitCount": 9,
-        "percentage": 1.5
-      },
-      {
-        "functionName": "sdkConsoleDebug",
-        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/utils/console-debug.js",
-        "lineNumber": 0,
-        "hitCount": 8,
-        "percentage": 1.4
-      },
-      {
-        "functionName": "runCpuProfiling",
-        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/tests/audit-suite/audit-cpu-flamegraph.test.js",
-        "lineNumber": 73,
-        "hitCount": 8,
-        "percentage": 1.4
+        "lineNumber": 1,
+        "hitCount": 64,
+        "percentage": 2.3
       },
       {
         "functionName": "getOrConvertSpanEvent",
         "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/tracing/tracer.js",
         "lineNumber": 79,
-        "hitCount": 7,
-        "percentage": 1.2
-      }
-    ],
-    "sdkOverheadHotspots": [
-      {
-        "functionName": "flush",
-        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/storage/persistent-storage.js",
-        "lineNumber": 248,
-        "hitCount": 42,
-        "percentage": 7.1
+        "hitCount": 58,
+        "percentage": 2.1
       },
       {
-        "functionName": "serializeBatch",
-        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/transport/serialization-pool.js",
-        "lineNumber": 167,
-        "hitCount": 23,
-        "percentage": 3.9
+        "functionName": "scrubValue",
+        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/processors/security-scrubber.js",
+        "lineNumber": 282,
+        "hitCount": 47,
+        "percentage": 1.7
+      },
+      {
+        "functionName": "sdkConsoleDebug",
+        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/utils/console-debug.js",
+        "lineNumber": 1,
+        "hitCount": 46,
+        "percentage": 1.6
       },
       {
         "functionName": "ensureBaseFields",
         "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/core/event-pipeline.js",
         "lineNumber": 492,
-        "hitCount": 17,
-        "percentage": 2.9
+        "hitCount": 44,
+        "percentage": 1.6
       },
       {
-        "functionName": "sdkConsoleDebug",
-        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/utils/console-debug.js",
-        "lineNumber": 0,
-        "hitCount": 17,
-        "percentage": 2.9
-      },
-      {
-        "functionName": "scrubValue",
-        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/processors/security-scrubber.js",
-        "lineNumber": 282,
-        "hitCount": 16,
-        "percentage": 2.7
-      },
+        "functionName": "captureException",
+        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/capture/captureException.js",
+        "lineNumber": 31,
+        "hitCount": 43,
+        "percentage": 1.5
+      }
+    ],
+    "sdkOverheadHotspots": [
       {
         "functionName": "runCpuProfiling",
         "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/tests/audit-suite/audit-cpu-flamegraph.test.js",
         "lineNumber": 73,
-        "hitCount": 14,
-        "percentage": 2.4
+        "hitCount": 152,
+        "percentage": 5.4
+      },
+      {
+        "functionName": "flush",
+        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/storage/persistent-storage.js",
+        "lineNumber": 248,
+        "hitCount": 124,
+        "percentage": 4.4
       },
       {
         "functionName": "spanToEvent",
         "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/tracing/tracer.js",
         "lineNumber": 177,
-        "hitCount": 13,
-        "percentage": 2.2
+        "hitCount": 74,
+        "percentage": 2.6
       },
       {
-        "functionName": "processEventAsync",
-        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/core/event-pipeline.js",
-        "lineNumber": 257,
-        "hitCount": 12,
-        "percentage": 2
+        "functionName": "scrub",
+        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/processors/security-scrubber.js",
+        "lineNumber": 143,
+        "hitCount": 66,
+        "percentage": 2.4
       },
       {
         "functionName": "scrubValue",
         "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/processors/security-scrubber.js",
         "lineNumber": 282,
-        "hitCount": 12,
-        "percentage": 2
+        "hitCount": 66,
+        "percentage": 2.4
+      },
+      {
+        "functionName": "processEventAsync",
+        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/core/event-pipeline.js",
+        "lineNumber": 257,
+        "hitCount": 65,
+        "percentage": 2.3
       },
       {
         "functionName": "sdkConsoleDebug",
         "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/utils/console-debug.js",
-        "lineNumber": 0,
-        "hitCount": 12,
-        "percentage": 2
+        "lineNumber": 1,
+        "hitCount": 64,
+        "percentage": 2.3
+      },
+      {
+        "functionName": "getOrConvertSpanEvent",
+        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/tracing/tracer.js",
+        "lineNumber": 79,
+        "hitCount": 58,
+        "percentage": 2.1
+      },
+      {
+        "functionName": "scrubValue",
+        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/processors/security-scrubber.js",
+        "lineNumber": 282,
+        "hitCount": 47,
+        "percentage": 1.7
+      },
+      {
+        "functionName": "sdkConsoleDebug",
+        "url": "file:///C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/dist-tests/src/utils/console-debug.js",
+        "lineNumber": 1,
+        "hitCount": 46,
+        "percentage": 1.6
       }
     ]
   },
   "ioAndResilience": {
     "totalEventsEmitted": 3000,
-    "totalBatchesReceived": 74,
-    "totalEventsReceived": 11472,
-    "rawPayloadBytesTotal": 9262510,
-    "wirePayloadBytesTotal": 964697,
-    "compressionRatioPercent": 89.6,
-    "keepAliveReusedSockets": 58,
+    "totalBatchesReceived": 68,
+    "totalEventsReceived": 11865,
+    "rawPayloadBytesTotal": 9415865,
+    "wirePayloadBytesTotal": 1024997,
+    "compressionRatioPercent": 89.1,
+    "keepAliveReusedSockets": 47,
     "failOpenUnder500Success": true,
     "failOpenUnder429Success": true,
     "failOpenUnderTimeoutSuccess": true,
