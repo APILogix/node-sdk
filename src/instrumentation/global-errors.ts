@@ -22,6 +22,12 @@ import { createContextStore, withContext, getRequestContext } from "../core/cont
 import { client } from "../core/client.js"
 import { observeAsyncResult } from "../utils/observe-async-result.js"
 import { ConfigManager } from "../core/config-manager.js"
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import { persistentStorage } from '../storage/persistent-storage.js'
+import { TransportRouter } from '../transport/transport-router.js'
+import { eventQueue } from '../transport/queue.js'
 
 let registered = false
 let isCrashing = false
@@ -125,6 +131,11 @@ export function setupGlobalErrorHandlers() {
           } catch {}
         }
       }
+
+      // Synchronous crash durability: write crash dump and sync flush spool before async network flush
+      try {
+        writeCrashDumpSync(err)
+      } catch {}
 
       logger.error("Uncaught exception detected — flushing telemetry before process termination", {
         error: err.message,
@@ -442,4 +453,56 @@ export function resetGlobalErrorHandlers() {
   unwrapConsoleError()
 
   registered = false
+}
+
+/**
+ * Synchronous crash dump writer for fatal paths (uncaughtException).
+ * Writes crash dump file and flushes spool synchronously before async emergencyFlush.
+ */
+export function writeCrashDumpSync(err: unknown): string | null {
+  try {
+    const errorObj = err instanceof Error ? {
+      name: err.name,
+      message: err.message,
+      stack: err.stack,
+    } : (err && typeof err === 'object' ? { ...err } : { message: String(err) })
+
+    const crashData = {
+      timestamp: new Date().toISOString(),
+      pid: process.pid,
+      type: 'uncaughtException',
+      error: errorObj,
+    }
+
+    // 1. Synchronously flush disk spool if persistent storage is initialized
+    if (persistentStorage.isInitialized) {
+      try {
+        const router = TransportRouter.getInstance()
+        const residual = router ? router.drainAllForExit() : []
+        const legacy = eventQueue.drainAll()
+        persistentStorage.flushSync([...residual, ...legacy] as any)
+      } catch {}
+    }
+
+    // 2. Synchronously write crash dump file
+    const targetDir = persistentStorage.isInitialized && persistentStorage.directory
+      ? persistentStorage.directory
+      : os.tmpdir()
+    const crashFilePath = path.join(targetDir, 'lynktrace-crash.json')
+    try {
+      fs.writeFileSync(crashFilePath, JSON.stringify(crashData, null, 2), { encoding: 'utf8', mode: 0o600 })
+    } catch {
+      // Fall back to os.tmpdir() if targetDir fails
+      const fallbackPath = path.join(os.tmpdir(), 'lynktrace-crash.json')
+      fs.writeFileSync(fallbackPath, JSON.stringify(crashData, null, 2), { encoding: 'utf8', mode: 0o600 })
+      return fallbackPath
+    }
+
+    try {
+      process.stderr.write(`[Telemetry] Synchronous crash dump written to ${crashFilePath}\n`)
+    } catch {}
+    return crashFilePath
+  } catch {
+    return null
+  }
 }

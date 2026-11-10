@@ -1,7 +1,9 @@
 "use strict";
+var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -15,13 +17,22 @@ var __copyProps = (to, from, except, desc) => {
   }
   return to;
 };
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var global_errors_exports = {};
 __export(global_errors_exports, {
   CAPTURED_ERROR_MARKER: () => CAPTURED_ERROR_MARKER,
   isProcessCrashing: () => isProcessCrashing,
   resetGlobalErrorHandlers: () => resetGlobalErrorHandlers,
-  setupGlobalErrorHandlers: () => setupGlobalErrorHandlers
+  setupGlobalErrorHandlers: () => setupGlobalErrorHandlers,
+  writeCrashDumpSync: () => writeCrashDumpSync
 });
 module.exports = __toCommonJS(global_errors_exports);
 var import_captureException = require("../capture/captureException.js");
@@ -37,6 +48,12 @@ var import_context = require("../core/context.js");
 var import_client = require("../core/client.js");
 var import_observe_async_result = require("../utils/observe-async-result.js");
 var import_config_manager = require("../core/config-manager.js");
+var import_node_fs = __toESM(require("node:fs"), 1);
+var import_node_path = __toESM(require("node:path"), 1);
+var import_node_os = __toESM(require("node:os"), 1);
+var import_persistent_storage = require("../storage/persistent-storage.js");
+var import_transport_router = require("../transport/transport-router.js");
+var import_queue = require("../transport/queue.js");
 let registered = false;
 let isCrashing = false;
 const CAPTURED_ERROR_MARKER = /* @__PURE__ */ Symbol.for("lynktrace.captured_error");
@@ -99,6 +116,10 @@ function setupGlobalErrorHandlers() {
           } catch {
           }
         }
+      }
+      try {
+        writeCrashDumpSync(err);
+      } catch {
       }
       logger.error("Uncaught exception detected \u2014 flushing telemetry before process termination", {
         error: err.message,
@@ -311,10 +332,52 @@ function resetGlobalErrorHandlers() {
   unwrapConsoleError();
   registered = false;
 }
+function writeCrashDumpSync(err) {
+  try {
+    const errorObj = err instanceof Error ? {
+      name: err.name,
+      message: err.message,
+      stack: err.stack
+    } : err && typeof err === "object" ? { ...err } : { message: String(err) };
+    const crashData = {
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      pid: process.pid,
+      type: "uncaughtException",
+      error: errorObj
+    };
+    if (import_persistent_storage.persistentStorage.isInitialized) {
+      try {
+        const router = import_transport_router.TransportRouter.getInstance();
+        const residual = router ? router.drainAllForExit() : [];
+        const legacy = import_queue.eventQueue.drainAll();
+        import_persistent_storage.persistentStorage.flushSync([...residual, ...legacy]);
+      } catch {
+      }
+    }
+    const targetDir = import_persistent_storage.persistentStorage.isInitialized && import_persistent_storage.persistentStorage.directory ? import_persistent_storage.persistentStorage.directory : import_node_os.default.tmpdir();
+    const crashFilePath = import_node_path.default.join(targetDir, "lynktrace-crash.json");
+    try {
+      import_node_fs.default.writeFileSync(crashFilePath, JSON.stringify(crashData, null, 2), { encoding: "utf8", mode: 384 });
+    } catch {
+      const fallbackPath = import_node_path.default.join(import_node_os.default.tmpdir(), "lynktrace-crash.json");
+      import_node_fs.default.writeFileSync(fallbackPath, JSON.stringify(crashData, null, 2), { encoding: "utf8", mode: 384 });
+      return fallbackPath;
+    }
+    try {
+      process.stderr.write(`[Telemetry] Synchronous crash dump written to ${crashFilePath}
+`);
+    } catch {
+    }
+    return crashFilePath;
+  } catch {
+    return null;
+  }
+}
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   CAPTURED_ERROR_MARKER,
   isProcessCrashing,
   resetGlobalErrorHandlers,
-  setupGlobalErrorHandlers
+  setupGlobalErrorHandlers,
+  writeCrashDumpSync
 });

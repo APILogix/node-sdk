@@ -34,3 +34,8 @@ export declare function setupGlobalErrorHandlers(): void;
  * setupGlobalErrorHandlers (no-op).
  */
 export declare function resetGlobalErrorHandlers(): void;
+/**
+ * Synchronous crash dump writer for fatal paths (uncaughtException).
+ * Writes crash dump file and flushes spool synchronously before async emergencyFlush.
+ */
+export declare function writeCrashDumpSync(err: unknown): string | null;
