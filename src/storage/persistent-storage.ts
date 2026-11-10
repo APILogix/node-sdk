@@ -140,6 +140,7 @@ class PersistentStorage {
   private customDirectoryConfigured = false
   /** Tracks the whole flush operation, including chunked serialization before disk enqueue. */
   private flushChain: Promise<void> = Promise.resolve()
+  private readOnlyWarned = false
 
   private get bufferLength(): number {
     return this.buffer.length - this.bufferHead
@@ -191,6 +192,7 @@ class PersistentStorage {
     this.maxEvents = options.maxEvents ?? DEFAULT_MAX_EVENTS
     this.eventTtlMs = options.eventTtlMs ?? DEFAULT_EVENT_TTL_MS
     this.ioTimeoutMs = options.ioTimeoutMs ?? DEFAULT_IO_TIMEOUT_MS
+    this.readOnlyWarned = false
 
     const suffix = options.apiKeyHash ? `-${options.apiKeyHash.slice(0, 8)}` : ''
     this.filePrefix = `lynktrace-events${suffix}`
@@ -214,25 +216,41 @@ class PersistentStorage {
     try {
       await withIoTimeout(this.ensureDirectory(), this.ioTimeoutMs, 'persistent-storage init')
     } catch (primaryError) {
+      const primaryErr = primaryError as NodeJS.ErrnoException
       const tmpFallbackDir = join(tmpdir(), 'telemetry-sdk', 'events')
-      if (!this.customDirectoryConfigured && this.directoryPath !== tmpFallbackDir) {
+      if (this.directoryPath !== tmpFallbackDir) {
         try {
           this.directoryPath = tmpFallbackDir
           this.dataFile = join(this.directoryPath, `${this.filePrefix}-${process.pid}.ndjson`)
           await withIoTimeout(this.ensureDirectory(), this.ioTimeoutMs, 'persistent-storage tmp-fallback')
+          if (!this.readOnlyWarned) {
+            this.readOnlyWarned = true
+            logger.warn('Persistent storage: primary directory is not writable; falling back to /tmp', {
+              primaryError: primaryErr?.code ?? primaryErr?.message,
+              fallbackDirectory: tmpFallbackDir,
+            })
+          }
         } catch (fallbackError) {
           this.initialized = false
-          logger.debug('Persistent storage: primary and /tmp directories are read-only; running in-memory only', {
-            code: (fallbackError as NodeJS.ErrnoException)?.code,
-          })
+          if (!this.readOnlyWarned) {
+            this.readOnlyWarned = true
+            logger.warn('Persistent storage: filesystem is read-only (EROFS/EACCES/EPERM); degrading gracefully to memory-only spool', {
+              directory: this.directoryPath,
+              primaryCode: primaryErr?.code,
+              fallbackCode: (fallbackError as NodeJS.ErrnoException)?.code,
+            })
+          }
           return []
         }
       } else {
         this.initialized = false
-        logger.debug('Persistent storage: filesystem is read-only; running in-memory only', {
-          directory: this.directoryPath,
-          code: (primaryError as NodeJS.ErrnoException)?.code,
-        })
+        if (!this.readOnlyWarned) {
+          this.readOnlyWarned = true
+          logger.warn('Persistent storage: filesystem is read-only (EROFS/EACCES/EPERM); degrading gracefully to memory-only spool', {
+            directory: this.directoryPath,
+            code: primaryErr?.code,
+          })
+        }
         return []
       }
     }

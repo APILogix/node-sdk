@@ -112,6 +112,7 @@ declare class PersistentStorage {
     private customDirectoryConfigured;
     /** Tracks the whole flush operation, including chunked serialization before disk enqueue. */
     private flushChain;
+    private readOnlyWarned;
     private get bufferLength();
     private bufferSnapshot;
     private detachBuffer;
