@@ -1,6 +1,6 @@
 /**
  * Auto Instrumentation — selective OpenTelemetry instrumentations
- * wrapped with Pulse SDK guards, driven by remote config.
+ * wrapped with LynkTrace SDK guards, driven by remote config.
  *
  * Reads from ConfigManager.getConfig().instrumentation to decide
  * which modules to patch. Never monkey-patches a module if its

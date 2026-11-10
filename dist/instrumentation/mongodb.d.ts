@@ -1,6 +1,6 @@
 /**
  * MongoDB Instrumentation — OpenTelemetry auto-instrumentation
- * wrapped with Pulse SDK guards and remote config support.
+ * wrapped with LynkTrace SDK guards and remote config support.
  *
  * Features:
  * - Command spans with operation name, collection, database

@@ -167,7 +167,7 @@ class PipelineSpanExporter {
     }
 }
 /**
- * Transform an OTel ReadableSpan into a Pulse SDK event.
+ * Transform an OTel ReadableSpan into a LynkTrace SDK event.
  *
  * The ReadableSpan is the single source of truth — we read:
  * - spanContext() → traceId, spanId, traceFlags

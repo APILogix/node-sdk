@@ -1,5 +1,5 @@
 /**
- * Pulse SDK OpenTelemetry Metrics Adapter — enterprise-grade histogram
+ * LynkTrace SDK OpenTelemetry Metrics Adapter — enterprise-grade histogram
  * aggregation using OTel SDK Metrics with exponential histograms.
  *
  * Provides:
