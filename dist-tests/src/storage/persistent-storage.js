@@ -181,7 +181,7 @@ class PersistentStorage {
         catch (primaryError) {
             const primaryErr = primaryError;
             const tmpFallbackDir = join(tmpdir(), 'telemetry-sdk', 'events');
-            if (this.directoryPath !== tmpFallbackDir) {
+            if (!this.customDirectoryConfigured && this.directoryPath !== tmpFallbackDir) {
                 try {
                     this.directoryPath = tmpFallbackDir;
                     this.dataFile = join(this.directoryPath, `${this.filePrefix}-${process.pid}.ndjson`);

@@ -4,13 +4,23 @@ import { PersistentStorage } from '../../src/storage/persistent-storage.js'
 import { getLogger } from '../../src/utils/logger.js'
 
 describe('P1-8: Read-only filesystem spool fallback', () => {
-  it('falls back to /tmp with a warning when configured directory is unwritable', async () => {
+  it('falls back to /tmp with a warning when default directory is unwritable', async () => {
     const storage = new PersistentStorage()
-    const readOnlyDir = process.platform === 'win32'
-      ? 'Z:\\read-only-volume\\lynktrace'
-      : '/proc/read-only-volume/lynktrace'
+    // Configure default directory (not custom)
+    storage.configure()
 
-    storage.configure({ directory: readOnlyDir })
+    // Force primary ensureDirectory to fail
+    let callCount = 0
+    const origEnsure = (storage as any).ensureDirectory
+    ;(storage as any).ensureDirectory = async function() {
+      callCount++
+      if (callCount === 1) {
+        const err = new Error('EROFS: read-only file system') as NodeJS.ErrnoException
+        err.code = 'EROFS'
+        throw err
+      }
+      return origEnsure.call(this)
+    }
 
     const logger = getLogger()
     const warnings: string[] = []
@@ -31,26 +41,18 @@ describe('P1-8: Read-only filesystem spool fallback', () => {
 
       await storage.shutdown()
     } finally {
+      ;(storage as any).ensureDirectory = origEnsure
       logger.warn = originalWarn
     }
   })
 
-  it('gracefully degrades to memory-only spool when all directories are read-only', async () => {
+  it('gracefully degrades to memory-only spool when custom directory is unwritable', async () => {
     const storage = new PersistentStorage()
-    // Configure to an impossible directory and mock ensureDirectory failure on fallback too
-    const readOnlyDir = process.platform === 'win32'
+    const impossibleDir = process.platform === 'win32'
       ? 'Z:\\read-only-volume\\lynktrace'
       : '/proc/read-only-volume/lynktrace'
 
-    storage.configure({ directory: readOnlyDir })
-
-    // Force ensureDirectory to fail with EROFS
-    const origEnsure = (storage as any).ensureDirectory
-    ;(storage as any).ensureDirectory = async () => {
-      const err = new Error('EROFS: read-only file system') as NodeJS.ErrnoException
-      err.code = 'EROFS'
-      throw err
-    }
+    storage.configure({ directory: impossibleDir })
 
     const logger = getLogger()
     const warnings: string[] = []
@@ -90,7 +92,6 @@ describe('P1-8: Read-only filesystem spool fallback', () => {
         await storage.shutdown()
       })
     } finally {
-      ;(storage as any).ensureDirectory = origEnsure
       logger.warn = originalWarn
     }
   })
