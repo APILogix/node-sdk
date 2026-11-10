@@ -50,6 +50,9 @@ const SYSTEM_ID_KEYS = new Set([
   'http.status_code',
   'status_code',
   'error.code',
+  'code',
+  'errorCode',
+  'error_code',
   'kind',
   'method',
   'severity',
@@ -249,6 +252,11 @@ export class SecurityScrubber {
     if (cached !== undefined) return cached
 
     const key = rawKey.toLowerCase()
+    // Explicitly exclude error.code and status codes from secret scrubbing
+    if (key === 'code' || key === 'errorcode' || key === 'error_code' || key === 'error.code' || key === 'statuscode' || key === 'status_code') {
+      return false
+    }
+
     let isSensitive = false
 
     if (this.sensitiveFields.has(key) || this.sensitiveHeaders.has(key)) {

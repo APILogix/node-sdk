@@ -53,6 +53,9 @@ const SYSTEM_ID_KEYS = /* @__PURE__ */ new Set([
   "http.status_code",
   "status_code",
   "error.code",
+  "code",
+  "errorCode",
+  "error_code",
   "kind",
   "method",
   "severity",
@@ -211,6 +214,9 @@ class SecurityScrubber {
     const cached = this.keySensitivityCache.get(rawKey);
     if (cached !== void 0) return cached;
     const key = rawKey.toLowerCase();
+    if (key === "code" || key === "errorcode" || key === "error_code" || key === "error.code" || key === "statuscode" || key === "status_code") {
+      return false;
+    }
     let isSensitive = false;
     if (this.sensitiveFields.has(key) || this.sensitiveHeaders.has(key)) {
       isSensitive = true;

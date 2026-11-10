@@ -237,7 +237,6 @@ const IMMUTABLE_FLOOR_FIELDS = Object.freeze([
   "ssn",
   "nationalid",
   "apikey",
-  "code",
   "id_token",
   "access_token",
   "refresh_token",
@@ -263,7 +262,6 @@ const DEFAULT_PRIVACY = Object.freeze({
       "ssn",
       "nationalId",
       "apiKey",
-      "code",
       "id_token",
       "access_token",
       "refresh_token",
@@ -276,7 +274,7 @@ const DEFAULT_PRIVACY = Object.freeze({
     enabled: true,
     maskEmails: true,
     maskPhones: true,
-    maskIPs: true,
+    maskIPs: false,
     maskCreditCards: true,
     maskSSNs: true
   })
