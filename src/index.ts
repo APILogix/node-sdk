@@ -19,6 +19,9 @@
  *     app.use(lynktraceMiddleware())
  */
 
+import { createRequire } from 'node:module'
+const _req = createRequire(import.meta.url)
+
 export { init } from './core/init.js'
 export { BACKEND_BASE_URL } from './constants/defaults.js'
 import { init } from './core/init.js'
@@ -52,13 +55,12 @@ import { lynktraceMiddleware, lynktraceExpressErrorHandler, expressErrorHandler 
 import { lynktraceFastifyPlugin } from './instrumentation/fastify.js'
 import { wrapHandler } from './serverless/index.js'
 import type { SDKInitOptions, RemoteConfigResponse } from './types/config.js'
-import { registerBootstrapAutoInstrumentations } from './instrumentation/auto-instrument.js'
 
-try {
-  registerBootstrapAutoInstrumentations()
-} catch {
-  // Safe fail-open: bootstrap auto-instrumentation must never crash host application import (SEC-08)
-}
+// Bootstrap auto-instrumentation is intentionally NOT called here.
+// It is called only from:
+//   1. init() in src/core/init.ts (after config is validated)
+//   2. src/register.ts (the --import @lynktrace/node/register preload entry)
+// This keeps the main import side-effect-free (P0-1).
 
 // ─── Lifecycle ──────────────────────────────────────────────────────────────
 
@@ -144,29 +146,67 @@ export { lynktraceFastifyPlugin } from './instrumentation/fastify.js'
 export type { LynkTraceFastifyOptions } from './instrumentation/fastify.js'
 export { registerAutoInstrumentations } from './instrumentation/auto-instrument.js'
 export { registerEsmLoaderHooks } from './instrumentation/esm-loader.js'
-export { createGraphQLInstrumentation } from './instrumentation/graphql.js'
+// Lazy framework instrumentation factory exports — loaded only when invoked
+export const createGraphQLInstrumentation = (...args: any[]) =>
+  _req('./instrumentation/graphql.js').createGraphQLInstrumentation(...args)
 export type { GraphQLInstrumentationOptions } from './instrumentation/graphql.js'
-export { createPrismaInstrumentation, lynktracePrismaExtension, instrumentPrismaClientInstance } from './instrumentation/prisma.js'
+
+export const createPrismaInstrumentation = (...args: any[]) =>
+  _req('./instrumentation/prisma.js').createPrismaInstrumentation(...args)
+export const lynktracePrismaExtension = (...args: any[]) =>
+  _req('./instrumentation/prisma.js').lynktracePrismaExtension(...args)
+export const instrumentPrismaClientInstance = (...args: any[]) =>
+  _req('./instrumentation/prisma.js').instrumentPrismaClientInstance(...args)
 export type { PrismaInstrumentationOptions } from './instrumentation/prisma.js'
-export { createMongoDBInstrumentation } from './instrumentation/mongodb.js'
+
+export const createMongoDBInstrumentation = (...args: any[]) =>
+  _req('./instrumentation/mongodb.js').createMongoDBInstrumentation(...args)
 export type { MongoDBInstrumentationOptions } from './instrumentation/mongodb.js'
-export { createMongooseInstrumentation, MongooseInstrumentation, LynkTraceMongooseInstrumentation } from './instrumentation/mongoose.js'
+
+export const createMongooseInstrumentation = (...args: any[]) =>
+  _req('./instrumentation/mongoose.js').createMongooseInstrumentation(...args)
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const MongooseInstrumentation: any = new Proxy(function () {}, {
+  get: (_, p) => _req('./instrumentation/mongoose.js').MongooseInstrumentation[p],
+  construct: (_, args) => new (_req('./instrumentation/mongoose.js').MongooseInstrumentation)(...args),
+})
+export const LynkTraceMongooseInstrumentation: any = MongooseInstrumentation
 export type { MongooseInstrumentationOptions } from './instrumentation/mongoose.js'
-export { createRedisInstrumentation } from './instrumentation/redis.js'
+
+export const createRedisInstrumentation = (...args: any[]) =>
+  _req('./instrumentation/redis.js').createRedisInstrumentation(...args)
 export type { RedisInstrumentationOptions } from './instrumentation/redis.js'
-export { createBullMQInstrumentation } from './instrumentation/bullmq.js'
+
+export const createBullMQInstrumentation = (...args: any[]) =>
+  _req('./instrumentation/bullmq.js').createBullMQInstrumentation(...args)
 export type { BullMQInstrumentationOptions } from './instrumentation/bullmq.js'
-export { createAxiosInstrumentation } from './instrumentation/axios.js'
+
+export const createAxiosInstrumentation = (...args: any[]) =>
+  _req('./instrumentation/axios.js').createAxiosInstrumentation(...args)
 export type { AxiosInstrumentationOptions } from './instrumentation/axios.js'
-export { createPgInstrumentation, patchPgPoolConnectOnce } from './instrumentation/pg.js'
+
+export const createPgInstrumentation = (...args: any[]) =>
+  _req('./instrumentation/pg.js').createPgInstrumentation(...args)
+export const patchPgPoolConnectOnce = (...args: any[]) =>
+  _req('./instrumentation/pg.js').patchPgPoolConnectOnce(...args)
 export type { PgInstrumentationOptions } from './instrumentation/pg.js'
-export { createMySQLInstrumentation } from './instrumentation/mysql.js'
+
+export const createMySQLInstrumentation = (...args: any[]) =>
+  _req('./instrumentation/mysql.js').createMySQLInstrumentation(...args)
 export type { MySQLInstrumentationOptions } from './instrumentation/mysql.js'
+
 export { patchEventEmitter, unpatchEventEmitter } from './instrumentation/event-emitter-patch.js'
 export { installHttpLifecycleGuard, uninstallHttpLifecycleGuard, isOtelInstrumentationError } from './instrumentation/http-lifecycle-guard.js'
 export { computeExclusiveDuration, SpanDurationTracker, spanDurationTracker } from './tracing/span-duration.js'
 export type { SpanInterval, DurationBreakdown } from './tracing/span-duration.js'
-export { LynkTraceDrizzleLogger, createDrizzleInstrumentation } from './instrumentation/drizzle.js'
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const LynkTraceDrizzleLogger: any = new Proxy(function () {}, {
+  get: (_, p) => _req('./instrumentation/drizzle.js').LynkTraceDrizzleLogger[p],
+  construct: (_, args) => new (_req('./instrumentation/drizzle.js').LynkTraceDrizzleLogger)(...args),
+})
+export const createDrizzleInstrumentation = (...args: any[]) =>
+  _req('./instrumentation/drizzle.js').createDrizzleInstrumentation(...args)
 export type { DrizzleInstrumentationOptions } from './instrumentation/drizzle.js'
 
 // ─── Logger control & enterprise integrations ──────────────────────────────

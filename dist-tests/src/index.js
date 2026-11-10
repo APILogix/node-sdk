@@ -18,6 +18,8 @@
  *     await init({ apiKey: process.env.LYNKTRACE_API_KEY ?? process.env.PULSE_API_KEY! })
  *     app.use(lynktraceMiddleware())
  */
+import { createRequire } from 'node:module';
+const _req = createRequire(import.meta.url);
 export { init } from './core/init.js';
 export { BACKEND_BASE_URL } from './constants/defaults.js';
 import { init } from './core/init.js';
@@ -37,13 +39,11 @@ import { startDbSpan, withDbSpan, withDbSpanSync } from './tracing/db-span.js';
 import { lynktraceMiddleware, lynktraceExpressErrorHandler, expressErrorHandler } from './instrumentation/express.js';
 import { lynktraceFastifyPlugin } from './instrumentation/fastify.js';
 import { wrapHandler } from './serverless/index.js';
-import { registerBootstrapAutoInstrumentations } from './instrumentation/auto-instrument.js';
-try {
-    registerBootstrapAutoInstrumentations();
-}
-catch {
-    // Safe fail-open: bootstrap auto-instrumentation must never crash host application import (SEC-08)
-}
+// Bootstrap auto-instrumentation is intentionally NOT called here.
+// It is called only from:
+//   1. init() in src/core/init.ts (after config is validated)
+//   2. src/register.ts (the --import @lynktrace/node/register preload entry)
+// This keeps the main import side-effect-free (P0-1).
 // ─── Lifecycle ──────────────────────────────────────────────────────────────
 export { flush, shutdown, emergencyFlush } from './core/lifecycle.js';
 export { wrapHandler } from './serverless/index.js';
@@ -77,19 +77,34 @@ export { lynktraceMiddleware, lynktraceExpressErrorHandler, expressErrorHandler,
 export { lynktraceFastifyPlugin } from './instrumentation/fastify.js';
 export { registerAutoInstrumentations } from './instrumentation/auto-instrument.js';
 export { registerEsmLoaderHooks } from './instrumentation/esm-loader.js';
-export { createGraphQLInstrumentation } from './instrumentation/graphql.js';
-export { createPrismaInstrumentation, lynktracePrismaExtension, instrumentPrismaClientInstance } from './instrumentation/prisma.js';
-export { createMongoDBInstrumentation } from './instrumentation/mongodb.js';
-export { createMongooseInstrumentation, MongooseInstrumentation, LynkTraceMongooseInstrumentation } from './instrumentation/mongoose.js';
-export { createRedisInstrumentation } from './instrumentation/redis.js';
-export { createBullMQInstrumentation } from './instrumentation/bullmq.js';
-export { createAxiosInstrumentation } from './instrumentation/axios.js';
-export { createPgInstrumentation, patchPgPoolConnectOnce } from './instrumentation/pg.js';
-export { createMySQLInstrumentation } from './instrumentation/mysql.js';
+// Lazy framework instrumentation factory exports — loaded only when invoked
+export const createGraphQLInstrumentation = (...args) => _req('./instrumentation/graphql.js').createGraphQLInstrumentation(...args);
+export const createPrismaInstrumentation = (...args) => _req('./instrumentation/prisma.js').createPrismaInstrumentation(...args);
+export const lynktracePrismaExtension = (...args) => _req('./instrumentation/prisma.js').lynktracePrismaExtension(...args);
+export const instrumentPrismaClientInstance = (...args) => _req('./instrumentation/prisma.js').instrumentPrismaClientInstance(...args);
+export const createMongoDBInstrumentation = (...args) => _req('./instrumentation/mongodb.js').createMongoDBInstrumentation(...args);
+export const createMongooseInstrumentation = (...args) => _req('./instrumentation/mongoose.js').createMongooseInstrumentation(...args);
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const MongooseInstrumentation = new Proxy(function () { }, {
+    get: (_, p) => _req('./instrumentation/mongoose.js').MongooseInstrumentation[p],
+    construct: (_, args) => new (_req('./instrumentation/mongoose.js').MongooseInstrumentation)(...args),
+});
+export const LynkTraceMongooseInstrumentation = MongooseInstrumentation;
+export const createRedisInstrumentation = (...args) => _req('./instrumentation/redis.js').createRedisInstrumentation(...args);
+export const createBullMQInstrumentation = (...args) => _req('./instrumentation/bullmq.js').createBullMQInstrumentation(...args);
+export const createAxiosInstrumentation = (...args) => _req('./instrumentation/axios.js').createAxiosInstrumentation(...args);
+export const createPgInstrumentation = (...args) => _req('./instrumentation/pg.js').createPgInstrumentation(...args);
+export const patchPgPoolConnectOnce = (...args) => _req('./instrumentation/pg.js').patchPgPoolConnectOnce(...args);
+export const createMySQLInstrumentation = (...args) => _req('./instrumentation/mysql.js').createMySQLInstrumentation(...args);
 export { patchEventEmitter, unpatchEventEmitter } from './instrumentation/event-emitter-patch.js';
 export { installHttpLifecycleGuard, uninstallHttpLifecycleGuard, isOtelInstrumentationError } from './instrumentation/http-lifecycle-guard.js';
 export { computeExclusiveDuration, SpanDurationTracker, spanDurationTracker } from './tracing/span-duration.js';
-export { LynkTraceDrizzleLogger, createDrizzleInstrumentation } from './instrumentation/drizzle.js';
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const LynkTraceDrizzleLogger = new Proxy(function () { }, {
+    get: (_, p) => _req('./instrumentation/drizzle.js').LynkTraceDrizzleLogger[p],
+    construct: (_, args) => new (_req('./instrumentation/drizzle.js').LynkTraceDrizzleLogger)(...args),
+});
+export const createDrizzleInstrumentation = (...args) => _req('./instrumentation/drizzle.js').createDrizzleInstrumentation(...args);
 // ─── Logger control & enterprise integrations ──────────────────────────────
 export { setLogger, setDebugMode, setLogLevel, setLogFormat, getLogFormat, getLogger, isDebugMode, getLogLevel, setLogPrefix, getLogPrefix, getLoggerWriterStats, } from './utils/logger.js';
 export { createWinstonTransport, LynkTraceWinstonTransport } from './instrumentation/winston.js';

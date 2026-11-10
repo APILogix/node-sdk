@@ -1,3 +1,4 @@
+const { pathToFileURL } = require('node:url');
 "use strict";
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -18,63 +19,202 @@ var __copyProps = (to, from, except, desc) => {
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var auto_instrument_exports = {};
 __export(auto_instrument_exports, {
-  BullMQInstrumentation: () => import_opentelemetry_instrumentation_bullmq.BullMQInstrumentation,
-  GraphQLInstrumentation: () => import_instrumentation_graphql.GraphQLInstrumentation,
-  MongoDBInstrumentation: () => import_instrumentation_mongodb.MongoDBInstrumentation,
-  PrismaInstrumentation: () => import_instrumentation2.PrismaInstrumentation,
-  RedisInstrumentation: () => import_instrumentation_redis.RedisInstrumentation,
+  BullMQInstrumentation: () => BullMQInstrumentation,
+  GraphQLInstrumentation: () => GraphQLInstrumentation,
+  MongoDBInstrumentation: () => MongoDBInstrumentation,
+  PrismaInstrumentation: () => PrismaInstrumentation,
+  RedisInstrumentation: () => RedisInstrumentation,
+  SUPPRESS_INNER_HTTP: () => import_axios2.SUPPRESS_INNER_HTTP,
+  SUPPRESS_INNER_HTTP_LYNKTRACE: () => import_axios2.SUPPRESS_INNER_HTTP_LYNKTRACE,
   registerAutoInstrumentations: () => registerAutoInstrumentations,
   registerBootstrapAutoInstrumentations: () => registerBootstrapAutoInstrumentations,
   resetAutoInstrumentations: () => resetAutoInstrumentations,
   waitForPendingInstrumentations: () => waitForPendingInstrumentations
 });
 module.exports = __toCommonJS(auto_instrument_exports);
-var import_api = require("@opentelemetry/api");
-var import_trace_aggregator = require("../tracing/trace-aggregator.js");
-var import_instrumentation = require("@opentelemetry/instrumentation");
-var import_instrumentation_http = require("@opentelemetry/instrumentation-http");
-var import_instrumentation_express = require("@opentelemetry/instrumentation-express");
-var import_otel = require("@fastify/otel");
-var import_instrumentation_undici = require("@opentelemetry/instrumentation-undici");
-var import_instrumentation_graphql = require("@opentelemetry/instrumentation-graphql");
-var import_instrumentation_mongodb = require("@opentelemetry/instrumentation-mongodb");
-var import_instrumentation_redis = require("@opentelemetry/instrumentation-redis");
-var import_instrumentation2 = require("@prisma/instrumentation");
-var import_opentelemetry_instrumentation_bullmq = require("opentelemetry-instrumentation-bullmq");
+var import_node_module = require("node:module");
 var import_client = require("../core/client.js");
 var import_logger = require("../utils/logger.js");
 var import_config_manager = require("../core/config-manager.js");
 var import_entitlement_gate = require("../core/entitlement-gate.js");
-var import_axios = require("./axios.js");
-var import_pg = require("./pg.js");
-var import_mysql = require("./mysql.js");
-var import_mongodb = require("./mongodb.js");
-var import_mongoose = require("./mongoose.js");
-var import_redis = require("./redis.js");
-var import_bullmq = require("./bullmq.js");
-var import_graphql = require("./graphql.js");
-var import_prisma = require("./prisma.js");
-var import_nodemailer = require("./nodemailer.js");
-var import_dynamodb = require("./dynamodb.js");
-var import_cassandra = require("./cassandra.js");
-var import_elasticsearch = require("./elasticsearch.js");
-var import_mssql = require("./mssql.js");
-var import_sqlite = require("./sqlite.js");
-var import_typeorm = require("./typeorm.js");
-var import_drizzle = require("./drizzle.js");
-var import_mikro_orm = require("./mikro-orm.js");
-var import_sequelize = require("./sequelize.js");
-var import_knex = require("./knex.js");
-var import_kafka = require("./kafka.js");
-var import_amqplib = require("./amqplib.js");
-var import_sqs_sns = require("./sqs-sns.js");
-var import_pubsub = require("./pubsub.js");
-var import_grpc = require("./grpc.js");
-var import_nestjs = require("./nestjs.js");
-var import_dns = require("./dns.js");
 var import_event_emitter_patch = require("./event-emitter-patch.js");
 var import_http_lifecycle_guard = require("./http-lifecycle-guard.js");
 var import_esm_loader = require("./esm-loader.js");
+var import_api = require("@opentelemetry/api");
+var import_axios = require("./axios.js");
+var import_axios2 = require("./axios.js");
+const import_meta = { url: pathToFileURL(__filename).href };
+const _req = (0, import_node_module.createRequire)(import_meta.url);
+function lazyRequire(specifier) {
+  return _req(specifier);
+}
+function getRegisterInstrumentations() {
+  return lazyRequire("@opentelemetry/instrumentation").registerInstrumentations;
+}
+function getHttpInstrumentation() {
+  return lazyRequire("@opentelemetry/instrumentation-http").HttpInstrumentation;
+}
+function getExpressInstrumentation() {
+  return lazyRequire("@opentelemetry/instrumentation-express").ExpressInstrumentation;
+}
+function getFastifyOtelInstrumentation() {
+  return lazyRequire("@fastify/otel").FastifyOtelInstrumentation;
+}
+function getUndiciInstrumentation() {
+  return lazyRequire("@opentelemetry/instrumentation-undici").UndiciInstrumentation;
+}
+function getMongoDBInstrumentation() {
+  return lazyRequire("@opentelemetry/instrumentation-mongodb").MongoDBInstrumentation;
+}
+function getRedisInstrumentation() {
+  return lazyRequire("@opentelemetry/instrumentation-redis").RedisInstrumentation;
+}
+function getPrismaInstrumentation() {
+  return lazyRequire("@prisma/instrumentation").PrismaInstrumentation;
+}
+function getBullMQInstrumentation() {
+  return lazyRequire("opentelemetry-instrumentation-bullmq").BullMQInstrumentation;
+}
+let _axiosMod = null;
+function getAxiosMod() {
+  if (!_axiosMod) _axiosMod = lazyRequire("./axios.js");
+  return _axiosMod;
+}
+let _pgMod = null;
+function getPgMod() {
+  if (!_pgMod) _pgMod = lazyRequire("./pg.js");
+  return _pgMod;
+}
+let _mysqlMod = null;
+function getMysqlMod() {
+  if (!_mysqlMod) _mysqlMod = lazyRequire("./mysql.js");
+  return _mysqlMod;
+}
+let _mongodbMod = null;
+function getMongodbMod() {
+  if (!_mongodbMod) _mongodbMod = lazyRequire("./mongodb.js");
+  return _mongodbMod;
+}
+let _mongooseMod = null;
+function getMongooseMod() {
+  if (!_mongooseMod) _mongooseMod = lazyRequire("./mongoose.js");
+  return _mongooseMod;
+}
+let _redisMod = null;
+function getRedisMod() {
+  if (!_redisMod) _redisMod = lazyRequire("./redis.js");
+  return _redisMod;
+}
+let _bullmqMod = null;
+function getBullmqMod() {
+  if (!_bullmqMod) _bullmqMod = lazyRequire("./bullmq.js");
+  return _bullmqMod;
+}
+let _graphqlMod = null;
+function getGraphqlMod() {
+  if (!_graphqlMod) _graphqlMod = lazyRequire("./graphql.js");
+  return _graphqlMod;
+}
+let _prismaMod = null;
+function getPrismaMod() {
+  if (!_prismaMod) _prismaMod = lazyRequire("./prisma.js");
+  return _prismaMod;
+}
+let _nodemailerMod = null;
+function getNodemailerMod() {
+  if (!_nodemailerMod) _nodemailerMod = lazyRequire("./nodemailer.js");
+  return _nodemailerMod;
+}
+let _dynamodbMod = null;
+function getDynamodbMod() {
+  if (!_dynamodbMod) _dynamodbMod = lazyRequire("./dynamodb.js");
+  return _dynamodbMod;
+}
+let _cassandraMod = null;
+function getCassandraMod() {
+  if (!_cassandraMod) _cassandraMod = lazyRequire("./cassandra.js");
+  return _cassandraMod;
+}
+let _elasticsearchMod = null;
+function getElasticsearchMod() {
+  if (!_elasticsearchMod) _elasticsearchMod = lazyRequire("./elasticsearch.js");
+  return _elasticsearchMod;
+}
+let _mssqlMod = null;
+function getMssqlMod() {
+  if (!_mssqlMod) _mssqlMod = lazyRequire("./mssql.js");
+  return _mssqlMod;
+}
+let _sqliteMod = null;
+function getSqliteMod() {
+  if (!_sqliteMod) _sqliteMod = lazyRequire("./sqlite.js");
+  return _sqliteMod;
+}
+let _typeormMod = null;
+function getTypeormMod() {
+  if (!_typeormMod) _typeormMod = lazyRequire("./typeorm.js");
+  return _typeormMod;
+}
+let _drizzleMod = null;
+function getDrizzleMod() {
+  if (!_drizzleMod) _drizzleMod = lazyRequire("./drizzle.js");
+  return _drizzleMod;
+}
+let _mikroOrmMod = null;
+function getMikroOrmMod() {
+  if (!_mikroOrmMod) _mikroOrmMod = lazyRequire("./mikro-orm.js");
+  return _mikroOrmMod;
+}
+let _sequelizeMod = null;
+function getSequelizeMod() {
+  if (!_sequelizeMod) _sequelizeMod = lazyRequire("./sequelize.js");
+  return _sequelizeMod;
+}
+let _knexMod = null;
+function getKnexMod() {
+  if (!_knexMod) _knexMod = lazyRequire("./knex.js");
+  return _knexMod;
+}
+let _kafkaMod = null;
+function getKafkaMod() {
+  if (!_kafkaMod) _kafkaMod = lazyRequire("./kafka.js");
+  return _kafkaMod;
+}
+let _amqplibMod = null;
+function getAmqplibMod() {
+  if (!_amqplibMod) _amqplibMod = lazyRequire("./amqplib.js");
+  return _amqplibMod;
+}
+let _sqsSnsMod = null;
+function getSqsSnsMod() {
+  if (!_sqsSnsMod) _sqsSnsMod = lazyRequire("./sqs-sns.js");
+  return _sqsSnsMod;
+}
+let _pubsubMod = null;
+function getPubsubMod() {
+  if (!_pubsubMod) _pubsubMod = lazyRequire("./pubsub.js");
+  return _pubsubMod;
+}
+let _grpcMod = null;
+function getGrpcMod() {
+  if (!_grpcMod) _grpcMod = lazyRequire("./grpc.js");
+  return _grpcMod;
+}
+let _nestjsMod = null;
+function getNestjsMod() {
+  if (!_nestjsMod) _nestjsMod = lazyRequire("./nestjs.js");
+  return _nestjsMod;
+}
+let _dnsMod = null;
+function getDnsMod() {
+  if (!_dnsMod) _dnsMod = lazyRequire("./dns.js");
+  return _dnsMod;
+}
+let _traceAggregatorMod = null;
+function getTraceAggregator() {
+  if (!_traceAggregatorMod) _traceAggregatorMod = lazyRequire("../tracing/trace-aggregator.js");
+  return _traceAggregatorMod.getTraceAggregator();
+}
 const INSTRUMENTATION_GUARD = /* @__PURE__ */ Symbol.for("lynktrace.auto-instrumentation.registered");
 const INSTRUMENTATION_GUARD_LEGACY = /* @__PURE__ */ Symbol.for("pulse-sdk.auto-instrumentation.registered");
 const TEARDOWN_REGISTRY = /* @__PURE__ */ Symbol.for("lynktrace.auto-instrumentation.teardowns");
@@ -236,7 +376,8 @@ function resolveInstrumentationOptions() {
   };
 }
 function createHttpInstrumentationInstance(httpEnabled, httpsEnabled) {
-  return new import_instrumentation_http.HttpInstrumentation({
+  const HttpInstrumentation = getHttpInstrumentation();
+  return new HttpInstrumentation({
     ignoreOutgoingRequestHook: (request) => {
       const activeCtx = import_api.context.active();
       if (activeCtx.getValue(import_axios.SUPPRESS_INNER_HTTP_LYNKTRACE) === true || activeCtx.getValue(import_axios.SUPPRESS_INNER_HTTP) === true) return true;
@@ -310,7 +451,7 @@ function createHttpInstrumentationInstance(httpEnabled, httpsEnabled) {
             let ended = false;
             span.end = function lynktraceInterceptedRootSpanEnd(...args) {
               if (ended) return;
-              const aggregator = (0, import_trace_aggregator.getTraceAggregator)();
+              const aggregator = getTraceAggregator();
               const activeCount = aggregator.getActiveSpanCount(traceId);
               const executeEnd = (delayed = false) => {
                 if (ended) return;
@@ -345,7 +486,8 @@ function createHttpInstrumentationInstance(httpEnabled, httpsEnabled) {
   });
 }
 function createUndiciInstrumentationInstance() {
-  return new import_instrumentation_undici.UndiciInstrumentation({
+  const UndiciInstrumentation = getUndiciInstrumentation();
+  return new UndiciInstrumentation({
     ignoreRequestHook: (request) => {
       const activeCtx = import_api.context.active();
       if (activeCtx.getValue(import_axios.SUPPRESS_INNER_HTTP_LYNKTRACE) === true || activeCtx.getValue(import_axios.SUPPRESS_INNER_HTTP) === true) return true;
@@ -455,7 +597,7 @@ function registerAutoInstrumentations() {
       }
     }
     if (resolved.axios && !registry2.axios) {
-      const axiosInstrumentation = (0, import_axios.createAxiosInstrumentation)(true, {
+      const axiosInstrumentation = getAxiosMod().createAxiosInstrumentation(true, {
         captureRequestData: resolved.captureConfig.body,
         captureResponseData: resolved.captureConfig.response
       }, resolved.captureConfig);
@@ -503,41 +645,47 @@ function registerAutoInstrumentations() {
     safeRegister("http", () => createHttpInstrumentationInstance(resolved.http, resolved.https));
   }
   if (resolved.express) {
-    safeRegister("express", () => new import_instrumentation_express.ExpressInstrumentation());
+    safeRegister("express", () => {
+      const ExpressInstrumentation = getExpressInstrumentation();
+      return new ExpressInstrumentation();
+    });
   }
   if (resolved.fastify) {
-    safeRegister("fastify", () => new import_otel.FastifyOtelInstrumentation({
-      registerOnInitialization: true,
-      instrumentHooks: resolved.fastifyConfig.captureHooks
-    }));
+    safeRegister("fastify", () => {
+      const FastifyOtelInstrumentation = getFastifyOtelInstrumentation();
+      return new FastifyOtelInstrumentation({
+        registerOnInitialization: true,
+        instrumentHooks: resolved.fastifyConfig.captureHooks
+      });
+    });
   }
   if (resolved.undici) {
     safeRegister("undici", () => createUndiciInstrumentationInstance());
   }
   if (resolved.graphql) {
-    safeRegister("graphql", () => (0, import_graphql.createGraphQLInstrumentation)(resolved.graphqlConfig, resolved.graphqlConfig));
+    safeRegister("graphql", () => getGraphqlMod().createGraphQLInstrumentation(resolved.graphqlConfig, resolved.graphqlConfig));
   }
   if (resolved.prisma) {
-    safeRegister("prisma", () => (0, import_prisma.createPrismaInstrumentation)(resolved.prismaConfig, resolved.prismaConfig));
+    safeRegister("prisma", () => getPrismaMod().createPrismaInstrumentation(resolved.prismaConfig, resolved.prismaConfig));
   }
   if (resolved.mongodb) {
-    safeRegister("mongodb", () => (0, import_mongodb.createMongoDBInstrumentation)(
+    safeRegister("mongodb", () => getMongodbMod().createMongoDBInstrumentation(
       true,
       { enhancedDatabaseReporting: resolved.captureConfig.body, requireParentSpan: false },
       resolved.captureConfig
     ));
-    safeRegister("mongoose", () => (0, import_mongoose.createMongooseInstrumentation)(true, resolved.captureConfig));
+    safeRegister("mongoose", () => getMongooseMod().createMongooseInstrumentation(true, resolved.captureConfig));
   }
   if (resolved.redis) {
-    safeRegister("redis", () => (0, import_redis.createRedisInstrumentation)(true, resolved.redisConfig, resolved.captureConfig));
-    safeRegister("ioredis", () => (0, import_redis.createIORedisInstrumentation)(true, resolved.redisConfig, resolved.captureConfig));
+    safeRegister("redis", () => getRedisMod().createRedisInstrumentation(true, resolved.redisConfig, resolved.captureConfig));
+    safeRegister("ioredis", () => getRedisMod().createIORedisInstrumentation(true, resolved.redisConfig, resolved.captureConfig));
   }
   if (resolved.bullmq) {
-    safeRegister("bullmq", () => (0, import_bullmq.createBullMQInstrumentation)(true, resolved.bullmqConfig, resolved.captureConfig));
+    safeRegister("bullmq", () => getBullmqMod().createBullMQInstrumentation(true, resolved.bullmqConfig, resolved.captureConfig));
   }
   if (resolved.axios) {
     try {
-      const axiosInstrumentation = (0, import_axios.createAxiosInstrumentation)(true, {
+      const axiosInstrumentation = getAxiosMod().createAxiosInstrumentation(true, {
         captureRequestData: resolved.captureConfig.body,
         captureResponseData: resolved.captureConfig.response
       }, resolved.captureConfig);
@@ -553,74 +701,74 @@ function registerAutoInstrumentations() {
     }
   }
   if (resolved.pg) {
-    safeRegister("pg", () => (0, import_pg.createPgInstrumentation)(
+    safeRegister("pg", () => getPgMod().createPgInstrumentation(
       true,
       { captureQueries: resolved.pgConfig.captureQueries, captureParams: resolved.pgConfig.captureParams, requireParentSpan: false },
       resolved.captureConfig
     ));
   }
   if (resolved.mysql2) {
-    safeRegister("mysql2", () => (0, import_mysql.createMySQLInstrumentation)(
+    safeRegister("mysql2", () => getMysqlMod().createMySQLInstrumentation(
       true,
       { captureQueries: resolved.mysql2Config.captureQueries },
       resolved.captureConfig
     ));
   }
-  safeRegister("nodemailer", () => (0, import_nodemailer.createNodemailerInstrumentation)(
+  safeRegister("nodemailer", () => getNodemailerMod().createNodemailerInstrumentation(
     true,
     {},
     resolved.captureConfig
   ));
   if (resolved.dynamodb) {
-    safeRegister("dynamodb", () => (0, import_dynamodb.createDynamoDBInstrumentation)(true, resolved.dynamodbConfig, resolved.captureConfig));
+    safeRegister("dynamodb", () => getDynamodbMod().createDynamoDBInstrumentation(true, resolved.dynamodbConfig, resolved.captureConfig));
   }
   if (resolved.cassandra) {
-    safeRegister("cassandra", () => (0, import_cassandra.createCassandraInstrumentation)(true, resolved.cassandraConfig, resolved.captureConfig));
+    safeRegister("cassandra", () => getCassandraMod().createCassandraInstrumentation(true, resolved.cassandraConfig, resolved.captureConfig));
   }
   if (resolved.elasticsearch) {
-    safeRegister("elasticsearch", () => (0, import_elasticsearch.createElasticsearchInstrumentation)(true, resolved.elasticsearchConfig, resolved.captureConfig));
+    safeRegister("elasticsearch", () => getElasticsearchMod().createElasticsearchInstrumentation(true, resolved.elasticsearchConfig, resolved.captureConfig));
   }
   if (resolved.mssql) {
-    safeRegister("mssql", () => (0, import_mssql.createMSSQLInstrumentation)(true, resolved.mssqlConfig, resolved.captureConfig));
+    safeRegister("mssql", () => getMssqlMod().createMSSQLInstrumentation(true, resolved.mssqlConfig, resolved.captureConfig));
   }
   if (resolved.sqlite) {
-    safeRegister("sqlite", () => (0, import_sqlite.createSQLiteInstrumentation)(true, resolved.sqliteConfig, resolved.captureConfig));
+    safeRegister("sqlite", () => getSqliteMod().createSQLiteInstrumentation(true, resolved.sqliteConfig, resolved.captureConfig));
   }
   if (resolved.typeorm) {
-    safeRegister("typeorm", () => (0, import_typeorm.createTypeORMInstrumentation)(true, resolved.typeormConfig, resolved.captureConfig));
+    safeRegister("typeorm", () => getTypeormMod().createTypeORMInstrumentation(true, resolved.typeormConfig, resolved.captureConfig));
   }
   if (resolved.drizzle) {
-    safeRegister("drizzle", () => (0, import_drizzle.createDrizzleInstrumentation)(true, resolved.drizzleConfig, resolved.captureConfig));
+    safeRegister("drizzle", () => getDrizzleMod().createDrizzleInstrumentation(true, resolved.drizzleConfig, resolved.captureConfig));
   }
   if (resolved.mikroorm) {
-    safeRegister("mikroorm", () => (0, import_mikro_orm.createMikroORMInstrumentation)(true));
+    safeRegister("mikroorm", () => getMikroOrmMod().createMikroORMInstrumentation(true));
   }
   if (resolved.sequelize) {
-    safeRegister("sequelize", () => (0, import_sequelize.createSequelizeInstrumentation)(true));
+    safeRegister("sequelize", () => getSequelizeMod().createSequelizeInstrumentation(true));
   }
   if (resolved.knex) {
-    safeRegister("knex", () => (0, import_knex.createKnexInstrumentation)(true));
+    safeRegister("knex", () => getKnexMod().createKnexInstrumentation(true));
   }
   if (resolved.kafkajs) {
-    safeRegister("kafkajs", () => (0, import_kafka.createKafkaInstrumentation)(true, resolved.kafkaConfig, resolved.captureConfig));
+    safeRegister("kafkajs", () => getKafkaMod().createKafkaInstrumentation(true, resolved.kafkaConfig, resolved.captureConfig));
   }
   if (resolved.amqplib) {
-    safeRegister("amqplib", () => (0, import_amqplib.createAMQPInstrumentation)(true, resolved.amqpConfig, resolved.captureConfig));
+    safeRegister("amqplib", () => getAmqplibMod().createAMQPInstrumentation(true, resolved.amqpConfig, resolved.captureConfig));
   }
   if (resolved.sqs || resolved.sns) {
-    safeRegister("sqs_sns", () => (0, import_sqs_sns.createSqsSnsInstrumentation)(resolved.sqs, resolved.sns));
+    safeRegister("sqs_sns", () => getSqsSnsMod().createSqsSnsInstrumentation(resolved.sqs, resolved.sns));
   }
   if (resolved.pubsub) {
-    safeRegister("pubsub", () => (0, import_pubsub.createPubSubInstrumentation)(true));
+    safeRegister("pubsub", () => getPubsubMod().createPubSubInstrumentation(true));
   }
   if (resolved.grpc) {
-    safeRegister("grpc", () => (0, import_grpc.createGrpcInstrumentation)(true));
+    safeRegister("grpc", () => getGrpcMod().createGrpcInstrumentation(true));
   }
   if (resolved.nestjs) {
-    safeRegister("nestjs", () => (0, import_nestjs.createNestJSInstrumentation)(true));
+    safeRegister("nestjs", () => getNestjsMod().createNestJSInstrumentation(true));
   }
   if (resolved.dns) {
-    safeRegister("dns", () => (0, import_dns.createDNSInstrumentation)(true));
+    safeRegister("dns", () => getDnsMod().createDNSInstrumentation(true));
   }
   g[ACTIVE_REGISTRY] = registry;
   g[ACTIVE_REGISTRY_LEGACY] = registry;
@@ -629,7 +777,8 @@ function registerAutoInstrumentations() {
   );
   if (otelInstrumentations.length > 0) {
     try {
-      const unreg = (0, import_instrumentation.registerInstrumentations)({
+      const registerInstrumentations = getRegisterInstrumentations();
+      const unreg = registerInstrumentations({
         instrumentations: otelInstrumentations,
         tracerProvider: activeTracerProvider
       });
@@ -691,19 +840,25 @@ function registerBootstrapAutoInstrumentations() {
       }
     };
     safeRegister("http", () => createHttpInstrumentationInstance(true, true));
-    safeRegister("express", () => new import_instrumentation_express.ExpressInstrumentation());
-    safeRegister("fastify", () => new import_otel.FastifyOtelInstrumentation({
-      registerOnInitialization: true,
-      instrumentHooks: true
-    }));
+    safeRegister("express", () => {
+      const ExpressInstrumentation = getExpressInstrumentation();
+      return new ExpressInstrumentation();
+    });
+    safeRegister("fastify", () => {
+      const FastifyOtelInstrumentation = getFastifyOtelInstrumentation();
+      return new FastifyOtelInstrumentation({
+        registerOnInitialization: true,
+        instrumentHooks: true
+      });
+    });
     safeRegister("undici", () => createUndiciInstrumentationInstance());
-    safeRegister("graphql", () => (0, import_graphql.createGraphQLInstrumentation)(true, { enabled: true, captureResolvers: true }));
-    safeRegister("prisma", () => (0, import_prisma.createPrismaInstrumentation)(true, { enabled: true, captureQueries: true, captureParams: false }));
-    safeRegister("mongodb", () => (0, import_mongodb.createMongoDBInstrumentation)(true, { enhancedDatabaseReporting: false, requireParentSpan: false }, captureConfig));
-    safeRegister("mongoose", () => (0, import_mongoose.createMongooseInstrumentation)(true, captureConfig));
-    safeRegister("redis", () => (0, import_redis.createRedisInstrumentation)(true, {}, captureConfig));
-    safeRegister("ioredis", () => (0, import_redis.createIORedisInstrumentation)(true, {}, captureConfig));
-    safeRegister("bullmq", () => (0, import_bullmq.createBullMQInstrumentation)(
+    safeRegister("graphql", () => getGraphqlMod().createGraphQLInstrumentation(true, { enabled: true, captureResolvers: true }));
+    safeRegister("prisma", () => getPrismaMod().createPrismaInstrumentation(true, { enabled: true, captureQueries: true, captureParams: false }));
+    safeRegister("mongodb", () => getMongodbMod().createMongoDBInstrumentation(true, { enhancedDatabaseReporting: false, requireParentSpan: false }, captureConfig));
+    safeRegister("mongoose", () => getMongooseMod().createMongooseInstrumentation(true, captureConfig));
+    safeRegister("redis", () => getRedisMod().createRedisInstrumentation(true, {}, captureConfig));
+    safeRegister("ioredis", () => getRedisMod().createIORedisInstrumentation(true, {}, captureConfig));
+    safeRegister("bullmq", () => getBullmqMod().createBullMQInstrumentation(
       true,
       {
         enabled: true,
@@ -713,32 +868,33 @@ function registerBootstrapAutoInstrumentations() {
       },
       captureConfig
     ));
-    safeRegister("pg", () => (0, import_pg.createPgInstrumentation)(true, { captureQueries: false, captureParams: false, requireParentSpan: false }, captureConfig));
-    safeRegister("mysql2", () => (0, import_mysql.createMySQLInstrumentation)(true, { captureQueries: false }, captureConfig));
-    safeRegister("nodemailer", () => (0, import_nodemailer.createNodemailerInstrumentation)(true, {}, captureConfig));
-    safeRegister("dynamodb", () => (0, import_dynamodb.createDynamoDBInstrumentation)(true, { captureQueries: false, captureParams: false }, captureConfig));
-    safeRegister("cassandra", () => (0, import_cassandra.createCassandraInstrumentation)(true, { captureQueries: false, captureParams: false }, captureConfig));
-    safeRegister("elasticsearch", () => (0, import_elasticsearch.createElasticsearchInstrumentation)(true, { captureQueries: false }, captureConfig));
-    safeRegister("mssql", () => (0, import_mssql.createMSSQLInstrumentation)(true, { captureQueries: false, captureParams: false }, captureConfig));
-    safeRegister("sqlite", () => (0, import_sqlite.createSQLiteInstrumentation)(true, { captureQueries: false, captureParams: false }, captureConfig));
-    safeRegister("typeorm", () => (0, import_typeorm.createTypeORMInstrumentation)(true, { captureQueries: false, captureParams: false }, captureConfig));
-    safeRegister("drizzle", () => (0, import_drizzle.createDrizzleInstrumentation)(true, { captureQueries: false, captureParams: false }, captureConfig));
-    safeRegister("mikroorm", () => (0, import_mikro_orm.createMikroORMInstrumentation)(true));
-    safeRegister("sequelize", () => (0, import_sequelize.createSequelizeInstrumentation)(true));
-    safeRegister("knex", () => (0, import_knex.createKnexInstrumentation)(true));
-    safeRegister("kafkajs", () => (0, import_kafka.createKafkaInstrumentation)(true, { emitConsumerBatchSpans: true, captureMessageKey: false }, captureConfig));
-    safeRegister("amqplib", () => (0, import_amqplib.createAMQPInstrumentation)(true, { captureMessageData: false }, captureConfig));
-    safeRegister("sqs_sns", () => (0, import_sqs_sns.createSqsSnsInstrumentation)(true, true));
-    safeRegister("pubsub", () => (0, import_pubsub.createPubSubInstrumentation)(true));
-    safeRegister("grpc", () => (0, import_grpc.createGrpcInstrumentation)(true));
-    safeRegister("nestjs", () => (0, import_nestjs.createNestJSInstrumentation)(true));
-    safeRegister("dns", () => (0, import_dns.createDNSInstrumentation)(false));
+    safeRegister("pg", () => getPgMod().createPgInstrumentation(true, { captureQueries: false, captureParams: false, requireParentSpan: false }, captureConfig));
+    safeRegister("mysql2", () => getMysqlMod().createMySQLInstrumentation(true, { captureQueries: false }, captureConfig));
+    safeRegister("nodemailer", () => getNodemailerMod().createNodemailerInstrumentation(true, {}, captureConfig));
+    safeRegister("dynamodb", () => getDynamodbMod().createDynamoDBInstrumentation(true, { captureQueries: false, captureParams: false }, captureConfig));
+    safeRegister("cassandra", () => getCassandraMod().createCassandraInstrumentation(true, { captureQueries: false, captureParams: false }, captureConfig));
+    safeRegister("elasticsearch", () => getElasticsearchMod().createElasticsearchInstrumentation(true, { captureQueries: false }, captureConfig));
+    safeRegister("mssql", () => getMssqlMod().createMSSQLInstrumentation(true, { captureQueries: false, captureParams: false }, captureConfig));
+    safeRegister("sqlite", () => getSqliteMod().createSQLiteInstrumentation(true, { captureQueries: false, captureParams: false }, captureConfig));
+    safeRegister("typeorm", () => getTypeormMod().createTypeORMInstrumentation(true, { captureQueries: false, captureParams: false }, captureConfig));
+    safeRegister("drizzle", () => getDrizzleMod().createDrizzleInstrumentation(true, { captureQueries: false, captureParams: false }, captureConfig));
+    safeRegister("mikroorm", () => getMikroOrmMod().createMikroORMInstrumentation(true));
+    safeRegister("sequelize", () => getSequelizeMod().createSequelizeInstrumentation(true));
+    safeRegister("knex", () => getKnexMod().createKnexInstrumentation(true));
+    safeRegister("kafkajs", () => getKafkaMod().createKafkaInstrumentation(true, { emitConsumerBatchSpans: true, captureMessageKey: false }, captureConfig));
+    safeRegister("amqplib", () => getAmqplibMod().createAMQPInstrumentation(true, { captureMessageData: false }, captureConfig));
+    safeRegister("sqs_sns", () => getSqsSnsMod().createSqsSnsInstrumentation(true, true));
+    safeRegister("pubsub", () => getPubsubMod().createPubSubInstrumentation(true));
+    safeRegister("grpc", () => getGrpcMod().createGrpcInstrumentation(true));
+    safeRegister("nestjs", () => getNestjsMod().createNestJSInstrumentation(true));
+    safeRegister("dns", () => getDnsMod().createDNSInstrumentation(false));
     const instrumentations = Object.values(registry).filter(
       (inst) => Boolean(inst && typeof inst.setTracerProvider === "function")
     );
     if (instrumentations.length > 0) {
       try {
-        const unreg = (0, import_instrumentation.registerInstrumentations)({
+        const registerInstrumentations = getRegisterInstrumentations();
+        const unreg = registerInstrumentations({
           instrumentations
         });
         g[UNREGISTER_FN] = unreg;
@@ -836,6 +992,11 @@ function isRequestProtocolEnabled(request, httpEnabled, httpsEnabled) {
 function isInternalSdkUrl(target, ingest) {
   return target.origin === ingest.origin && target.pathname === ingest.pathname;
 }
+const GraphQLInstrumentation = new Proxy({}, { get: (_, p) => getGraphqlMod().GraphQLInstrumentation?.[p] });
+const MongoDBInstrumentation = new Proxy({}, { get: (_, p) => getMongoDBInstrumentation()?.[p] });
+const RedisInstrumentation = new Proxy({}, { get: (_, p) => getRedisInstrumentation()?.[p] });
+const PrismaInstrumentation = new Proxy({}, { get: (_, p) => getPrismaInstrumentation()?.[p] });
+const BullMQInstrumentation = new Proxy({}, { get: (_, p) => getBullMQInstrumentation()?.[p] });
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   BullMQInstrumentation,
@@ -843,6 +1004,8 @@ function isInternalSdkUrl(target, ingest) {
   MongoDBInstrumentation,
   PrismaInstrumentation,
   RedisInstrumentation,
+  SUPPRESS_INNER_HTTP,
+  SUPPRESS_INNER_HTTP_LYNKTRACE,
   registerAutoInstrumentations,
   registerBootstrapAutoInstrumentations,
   resetAutoInstrumentations,

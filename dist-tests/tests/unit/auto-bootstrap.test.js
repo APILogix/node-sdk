@@ -1,5 +1,6 @@
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import '../../src/register.js';
 import { init, shutdown } from '../../src/index.js';
 import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js';
 const originalFetch = globalThis.fetch;

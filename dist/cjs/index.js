@@ -1,3 +1,4 @@
+const { pathToFileURL } = require('node:url');
 "use strict";
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -22,12 +23,12 @@ __export(index_exports, {
   LogRateLimiter: () => import_logging_subsystem.LogRateLimiter,
   LoggingSubsystem: () => import_logging_subsystem.LoggingSubsystem,
   LynkTrace: () => LynkTrace,
-  LynkTraceDrizzleLogger: () => import_drizzle.LynkTraceDrizzleLogger,
-  LynkTraceMongooseInstrumentation: () => import_mongoose.LynkTraceMongooseInstrumentation,
+  LynkTraceDrizzleLogger: () => LynkTraceDrizzleLogger,
+  LynkTraceMongooseInstrumentation: () => LynkTraceMongooseInstrumentation,
   LynkTracePinoStream: () => import_pino.LynkTracePinoStream,
   LynkTraceSpan: () => import_span.LynkTraceSpan,
   LynkTraceWinstonTransport: () => import_winston.LynkTraceWinstonTransport,
-  MongooseInstrumentation: () => import_mongoose.MongooseInstrumentation,
+  MongooseInstrumentation: () => MongooseInstrumentation,
   SDKError: () => import_errors.SDKError,
   SDK_NAME: () => import_version.SDK_NAME,
   SDK_VERSION: () => import_version.SDK_VERSION,
@@ -48,18 +49,18 @@ __export(index_exports, {
   clearScope: () => import_scope2.clearScope,
   computeExclusiveDuration: () => import_span_duration.computeExclusiveDuration,
   cpuMonitor: () => import_cpu_monitor.cpuMonitor,
-  createAxiosInstrumentation: () => import_axios.createAxiosInstrumentation,
-  createBullMQInstrumentation: () => import_bullmq.createBullMQInstrumentation,
+  createAxiosInstrumentation: () => createAxiosInstrumentation,
+  createBullMQInstrumentation: () => createBullMQInstrumentation,
   createContextStore: () => import_context2.createContextStore,
-  createDrizzleInstrumentation: () => import_drizzle.createDrizzleInstrumentation,
-  createGraphQLInstrumentation: () => import_graphql.createGraphQLInstrumentation,
-  createMongoDBInstrumentation: () => import_mongodb.createMongoDBInstrumentation,
-  createMongooseInstrumentation: () => import_mongoose.createMongooseInstrumentation,
-  createMySQLInstrumentation: () => import_mysql.createMySQLInstrumentation,
-  createPgInstrumentation: () => import_pg.createPgInstrumentation,
+  createDrizzleInstrumentation: () => createDrizzleInstrumentation,
+  createGraphQLInstrumentation: () => createGraphQLInstrumentation,
+  createMongoDBInstrumentation: () => createMongoDBInstrumentation,
+  createMongooseInstrumentation: () => createMongooseInstrumentation,
+  createMySQLInstrumentation: () => createMySQLInstrumentation,
+  createPgInstrumentation: () => createPgInstrumentation,
   createPinoStream: () => import_pino.createPinoStream,
-  createPrismaInstrumentation: () => import_prisma.createPrismaInstrumentation,
-  createRedisInstrumentation: () => import_redis.createRedisInstrumentation,
+  createPrismaInstrumentation: () => createPrismaInstrumentation,
+  createRedisInstrumentation: () => createRedisInstrumentation,
   createWinstonTransport: () => import_winston.createWinstonTransport,
   default: () => index_default,
   doesSeverityMeetThreshold: () => import_severity.doesSeverityMeetThreshold,
@@ -90,7 +91,7 @@ __export(index_exports, {
   injectTraceContext: () => import_context_propagation.injectTraceContext,
   installHttpLifecycleGuard: () => import_http_lifecycle_guard.installHttpLifecycleGuard,
   instrumentExpress: () => import_express2.instrumentExpress,
-  instrumentPrismaClientInstance: () => import_prisma.instrumentPrismaClientInstance,
+  instrumentPrismaClientInstance: () => instrumentPrismaClientInstance,
   isDebugMode: () => import_logger.isDebugMode,
   isOtelInstrumentationError: () => import_http_lifecycle_guard.isOtelInstrumentationError,
   isSeverityGte: () => import_severity.isSeverityGte,
@@ -99,12 +100,12 @@ __export(index_exports, {
   lynktraceExpressErrorHandler: () => import_express2.lynktraceExpressErrorHandler,
   lynktraceFastifyPlugin: () => import_fastify2.lynktraceFastifyPlugin,
   lynktraceMiddleware: () => import_express2.lynktraceMiddleware,
-  lynktracePrismaExtension: () => import_prisma.lynktracePrismaExtension,
+  lynktracePrismaExtension: () => lynktracePrismaExtension,
   patchEventEmitter: () => import_event_emitter_patch.patchEventEmitter,
-  patchPgPoolConnectOnce: () => import_pg.patchPgPoolConnectOnce,
+  patchPgPoolConnectOnce: () => patchPgPoolConnectOnce,
   pinoTraceMixin: () => import_pino.pinoTraceMixin,
   recordHistogram: () => import_captureMetric3.recordHistogram,
-  registerAutoInstrumentations: () => import_auto_instrument2.registerAutoInstrumentations,
+  registerAutoInstrumentations: () => import_auto_instrument.registerAutoInstrumentations,
   registerEsmLoaderHooks: () => import_esm_loader.registerEsmLoaderHooks,
   removeExtra: () => import_scope2.removeExtra,
   removeTag: () => import_scope2.removeTag,
@@ -144,6 +145,7 @@ __export(index_exports, {
   wrapHandler: () => import_serverless2.wrapHandler
 });
 module.exports = __toCommonJS(index_exports);
+var import_node_module = require("node:module");
 var import_init = require("./core/init.js");
 var import_defaults = require("./constants/defaults.js");
 var import_init2 = require("./core/init.js");
@@ -163,7 +165,6 @@ var import_db_span = require("./tracing/db-span.js");
 var import_express = require("./instrumentation/express.js");
 var import_fastify = require("./instrumentation/fastify.js");
 var import_serverless = require("./serverless/index.js");
-var import_auto_instrument = require("./instrumentation/auto-instrument.js");
 var import_lifecycle2 = require("./core/lifecycle.js");
 var import_serverless2 = require("./serverless/index.js");
 var import_config = require("./core/config.js");
@@ -189,21 +190,11 @@ var import_context_propagation = require("./tracing/context-propagation.js");
 var import_span = require("./tracing/span.js");
 var import_express2 = require("./instrumentation/express.js");
 var import_fastify2 = require("./instrumentation/fastify.js");
-var import_auto_instrument2 = require("./instrumentation/auto-instrument.js");
+var import_auto_instrument = require("./instrumentation/auto-instrument.js");
 var import_esm_loader = require("./instrumentation/esm-loader.js");
-var import_graphql = require("./instrumentation/graphql.js");
-var import_prisma = require("./instrumentation/prisma.js");
-var import_mongodb = require("./instrumentation/mongodb.js");
-var import_mongoose = require("./instrumentation/mongoose.js");
-var import_redis = require("./instrumentation/redis.js");
-var import_bullmq = require("./instrumentation/bullmq.js");
-var import_axios = require("./instrumentation/axios.js");
-var import_pg = require("./instrumentation/pg.js");
-var import_mysql = require("./instrumentation/mysql.js");
 var import_event_emitter_patch = require("./instrumentation/event-emitter-patch.js");
 var import_http_lifecycle_guard = require("./instrumentation/http-lifecycle-guard.js");
 var import_span_duration = require("./tracing/span-duration.js");
-var import_drizzle = require("./instrumentation/drizzle.js");
 var import_logger = require("./utils/logger.js");
 var import_winston = require("./instrumentation/winston.js");
 var import_pino = require("./instrumentation/pino.js");
@@ -222,10 +213,32 @@ var import_registry = require("./metrics/registry.js");
 var import_adaptive_pressure = require("./utils/adaptive-pressure.js");
 var import_quota_controller = require("./core/quota-controller.js");
 var import_load_shedder = require("./transport/load-shedder.js");
-try {
-  (0, import_auto_instrument.registerBootstrapAutoInstrumentations)();
-} catch {
-}
+const import_meta = { url: pathToFileURL(__filename).href };
+const _req = (0, import_node_module.createRequire)(import_meta.url);
+const createGraphQLInstrumentation = (...args) => _req("./instrumentation/graphql.js").createGraphQLInstrumentation(...args);
+const createPrismaInstrumentation = (...args) => _req("./instrumentation/prisma.js").createPrismaInstrumentation(...args);
+const lynktracePrismaExtension = (...args) => _req("./instrumentation/prisma.js").lynktracePrismaExtension(...args);
+const instrumentPrismaClientInstance = (...args) => _req("./instrumentation/prisma.js").instrumentPrismaClientInstance(...args);
+const createMongoDBInstrumentation = (...args) => _req("./instrumentation/mongodb.js").createMongoDBInstrumentation(...args);
+const createMongooseInstrumentation = (...args) => _req("./instrumentation/mongoose.js").createMongooseInstrumentation(...args);
+const MongooseInstrumentation = new Proxy(function() {
+}, {
+  get: (_, p) => _req("./instrumentation/mongoose.js").MongooseInstrumentation[p],
+  construct: (_, args) => new (_req("./instrumentation/mongoose.js")).MongooseInstrumentation(...args)
+});
+const LynkTraceMongooseInstrumentation = MongooseInstrumentation;
+const createRedisInstrumentation = (...args) => _req("./instrumentation/redis.js").createRedisInstrumentation(...args);
+const createBullMQInstrumentation = (...args) => _req("./instrumentation/bullmq.js").createBullMQInstrumentation(...args);
+const createAxiosInstrumentation = (...args) => _req("./instrumentation/axios.js").createAxiosInstrumentation(...args);
+const createPgInstrumentation = (...args) => _req("./instrumentation/pg.js").createPgInstrumentation(...args);
+const patchPgPoolConnectOnce = (...args) => _req("./instrumentation/pg.js").patchPgPoolConnectOnce(...args);
+const createMySQLInstrumentation = (...args) => _req("./instrumentation/mysql.js").createMySQLInstrumentation(...args);
+const LynkTraceDrizzleLogger = new Proxy(function() {
+}, {
+  get: (_, p) => _req("./instrumentation/drizzle.js").LynkTraceDrizzleLogger[p],
+  construct: (_, args) => new (_req("./instrumentation/drizzle.js")).LynkTraceDrizzleLogger(...args)
+});
+const createDrizzleInstrumentation = (...args) => _req("./instrumentation/drizzle.js").createDrizzleInstrumentation(...args);
 let sharedMemoryMonitor = null;
 function getSharedMemoryMonitor() {
   if (!sharedMemoryMonitor) {

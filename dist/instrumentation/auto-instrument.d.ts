@@ -15,12 +15,12 @@
  *
  * Architecture:
  *   OTel Instrumentation → Pulse SpanProcessor → PipelineSpanExporter → EventPipeline
+ *
+ * P0-1 FIX: All heavy OTel package imports are now LAZY — loaded on first call
+ * to registerBootstrapAutoInstrumentations() or registerAutoInstrumentations().
+ * The module-level import list contains only lightweight SDK-internal imports.
  */
-import { GraphQLInstrumentation } from '@opentelemetry/instrumentation-graphql';
-import { MongoDBInstrumentation } from '@opentelemetry/instrumentation-mongodb';
-import { RedisInstrumentation } from '@opentelemetry/instrumentation-redis';
-import { PrismaInstrumentation } from '@prisma/instrumentation';
-import { BullMQInstrumentation } from 'opentelemetry-instrumentation-bullmq';
+export { SUPPRESS_INNER_HTTP_LYNKTRACE, SUPPRESS_INNER_HTTP } from './axios.js';
 /**
  * Wait for any asynchronous instrumentation setup (such as Axios ESM loader)
  * to complete before application code executes.
@@ -61,4 +61,8 @@ export declare function registerBootstrapAutoInstrumentations(): void;
  * always succeed so a failed instrumentation cannot block SDK reinit.
  */
 export declare function resetAutoInstrumentations(): void;
-export { GraphQLInstrumentation, MongoDBInstrumentation, RedisInstrumentation, PrismaInstrumentation, BullMQInstrumentation };
+export declare const GraphQLInstrumentation: any;
+export declare const MongoDBInstrumentation: any;
+export declare const RedisInstrumentation: any;
+export declare const PrismaInstrumentation: any;
+export declare const BullMQInstrumentation: any;
