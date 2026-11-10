@@ -8,4 +8,6 @@ cubicle/
 *.env
 !.env.example
 .pulse/
-dist-tests/
+dist-tests/
+.tmp/
+

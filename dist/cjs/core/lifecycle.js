@@ -210,42 +210,38 @@ function registerSignalHandlers() {
   if (signalHandlersRegistered) return;
   const logger = (0, import_logger.getLogger)();
   const handleSignal = async (signal) => {
-    const hasHostListeners = process.listenerCount(signal) > 1;
+    if (process.listenerCount(signal) > 1) {
+      return;
+    }
     const exitCode = 128 + (signal === "SIGINT" ? 2 : 15);
     if (signalShutdownInFlight) {
-      if (!hasHostListeners) {
-        logger.warn(`Received secondary ${signal} during active shutdown \u2014 forcing immediate exit`);
-        if (typeof process.exit === "function") {
-          process.exit(exitCode);
-        }
+      logger.warn(`Received secondary ${signal} during active shutdown \u2014 forcing immediate exit`);
+      if (typeof process.exit === "function") {
+        process.exit(exitCode);
       }
       return;
     }
     signalShutdownInFlight = true;
     logger.info(`Received ${signal} \u2014 initiating graceful shutdown`);
-    let watchdogTimer;
-    if (!hasHostListeners) {
-      watchdogTimer = setTimeout(() => {
-        logger.error(`Shutdown watchdog timed out after ${signal} \u2014 forcing exit`);
-        resetSignalHandlers();
-        if (typeof process.exit === "function") {
-          process.exit(exitCode);
-        }
-      }, 5e3);
-      if (typeof watchdogTimer.unref === "function") {
-        watchdogTimer.unref();
+    const watchdogTimer = setTimeout(() => {
+      logger.error(`Shutdown watchdog timed out after ${signal} \u2014 forcing exit`);
+      resetSignalHandlers();
+      if (typeof process.exit === "function") {
+        process.exit(exitCode);
       }
+    }, 5e3);
+    if (typeof watchdogTimer.unref === "function") {
+      watchdogTimer.unref();
     }
     try {
       await shutdown(4e3);
     } catch (err) {
       logger.error("Shutdown failed after signal", { signal, error: err });
     } finally {
-      if (watchdogTimer) {
-        clearTimeout(watchdogTimer);
-      }
+      clearTimeout(watchdogTimer);
+      const remainingListeners = process.listenerCount(signal);
       resetSignalHandlers();
-      if (!hasHostListeners) {
+      if (remainingListeners <= 1) {
         if (typeof process.exit === "function") {
           process.exit(exitCode);
         }
