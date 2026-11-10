@@ -84,6 +84,8 @@ export async function initializePlugins(plugins, config, metadata) {
                             timedOut = true;
                             reject(new Error(`Plugin setup timed out after ${Math.min(PLUGIN_SETUP_TIMEOUT_MS, remainingMs)}ms`));
                         }, Math.min(PLUGIN_SETUP_TIMEOUT_MS, remainingMs));
+                        if (typeof timer?.unref === 'function')
+                            timer.unref();
                     }),
                 ]);
                 logger.debug('Plugin initialized', {

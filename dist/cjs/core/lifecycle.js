@@ -168,6 +168,7 @@ async function emergencyFlush(timeoutMs = 2e3) {
     let timer;
     const timeoutPromise = new Promise((resolve) => {
       timer = setTimeout(resolve, timeoutMs);
+      if (typeof timer?.unref === "function") timer.unref();
     });
     const drainPromise = (async () => {
       try {
@@ -286,6 +287,7 @@ async function runShutdown(timeoutMs) {
   let timer;
   const timeoutPromise = new Promise((resolve) => {
     timer = setTimeout(() => resolve("timeout"), timeout);
+    if (typeof timer?.unref === "function") timer.unref();
   });
   const completion = (async () => {
     try {
@@ -511,6 +513,7 @@ async function withTimeout(promise, timeoutMs, message) {
       Promise.resolve(promise),
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+        if (typeof timer?.unref === "function") timer.unref();
       })
     ]);
   } finally {

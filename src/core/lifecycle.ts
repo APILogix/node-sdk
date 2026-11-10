@@ -242,6 +242,7 @@ export async function emergencyFlush(timeoutMs = 2_000): Promise<void> {
     let timer: NodeJS.Timeout | undefined
     const timeoutPromise = new Promise<void>(resolve => {
       timer = setTimeout(resolve, timeoutMs)
+      if (typeof timer?.unref === 'function') timer.unref()
     })
 
     const drainPromise = (async () => {
@@ -400,6 +401,7 @@ async function runShutdown(timeoutMs?: number): Promise<ShutdownResult> {
   let timer: NodeJS.Timeout | undefined
   const timeoutPromise = new Promise<'timeout'>(resolve => {
     timer = setTimeout(() => resolve('timeout'), timeout)
+    if (typeof timer?.unref === 'function') timer.unref()
   })
 
   // Cleanup owns SDK resources until it settles. The public deadline may win
@@ -704,6 +706,7 @@ async function withTimeout<T>(
       Promise.resolve(promise),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(message)), timeoutMs)
+        if (typeof timer?.unref === 'function') timer.unref()
       }),
     ])
   } finally {

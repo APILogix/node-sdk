@@ -382,6 +382,8 @@ export class BatchManager {
             const timeout = setTimeout(() => {
                 controller.abort();
             }, this.options.socketTimeoutMs);
+            if (typeof timeout?.unref === 'function')
+                timeout.unref();
             // This timer bounds an active request whose promise may be awaited by
             // flush()/shutdown(). Keep it referenced so Node cannot exit while the
             // lifecycle is waiting for the request to settle.

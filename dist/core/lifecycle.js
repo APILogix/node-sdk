@@ -222,6 +222,8 @@ export async function emergencyFlush(timeoutMs = 2_000) {
         let timer;
         const timeoutPromise = new Promise(resolve => {
             timer = setTimeout(resolve, timeoutMs);
+            if (typeof timer?.unref === 'function')
+                timer.unref();
         });
         const drainPromise = (async () => {
             try {
@@ -367,6 +369,8 @@ async function runShutdown(timeoutMs) {
     let timer;
     const timeoutPromise = new Promise(resolve => {
         timer = setTimeout(() => resolve('timeout'), timeout);
+        if (typeof timer?.unref === 'function')
+            timer.unref();
     });
     // Cleanup owns SDK resources until it settles. The public deadline may win
     // the race, but no second cleanup or re-init can begin while this promise is
@@ -618,6 +622,8 @@ async function withTimeout(promise, timeoutMs, message) {
             Promise.resolve(promise),
             new Promise((_, reject) => {
                 timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+                if (typeof timer?.unref === 'function')
+                    timer.unref();
             }),
         ]);
     }

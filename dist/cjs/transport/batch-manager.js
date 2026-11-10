@@ -376,6 +376,7 @@ class BatchManager {
       const timeout = setTimeout(() => {
         controller.abort();
       }, this.options.socketTimeoutMs);
+      if (typeof timeout?.unref === "function") timeout.unref();
       try {
         const requestBody = new Uint8Array(wireBody.buffer, wireBody.byteOffset, wireBody.byteLength);
         (0, import_logger.getLogger)().debug("[TransportRouter] Sending batch", {

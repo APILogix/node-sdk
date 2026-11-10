@@ -176,6 +176,7 @@ class RemoteConfigClient {
         reject(new import_errors.SDKError("Control-plane request timed out", "NETWORK_ERROR", { reason: "timeout", timeoutMs }));
         controller.abort();
       }, timeoutMs);
+      if (typeof timer?.unref === "function") timer.unref();
     });
     const url = `${this.baseUrl}${CONTROL_PLANE_PATH_PREFIX}${path}`;
     const requestBody = JSON.stringify({});
