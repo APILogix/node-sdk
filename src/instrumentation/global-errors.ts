@@ -335,20 +335,18 @@ function wrapConsoleError(): void {
   }
 
   const wrapped: MarkedConsoleError = function (this: unknown, ...args: unknown[]) {
-    // Always run the host's console.error first and preserve its behaviour
-    // (return value, thrown errors) exactly.
-    const result = state.target.apply(this ?? console, args)
+    if (!state.active || consoleErrorReentry) {
+      return state.target.apply(this ?? console, args)
+    }
 
-    if (!state.active) return result
-
-    // Re-entry guard. If captureException below logs anything via the SDK
-    // logger (which writes directly to process.stderr), or if a plugin in the
-    // pipeline calls console.error during processing, we'd recurse here.
-    if (consoleErrorReentry) return result
     consoleErrorReentry = true
-
-    // Create an error event from the console.error call
+    let result: unknown
     try {
+      // Always run the host's console.error first and preserve its behaviour
+      // (return value, thrown errors) exactly.
+      result = state.target.apply(this ?? console, args)
+
+      // Create an error event from the console.error call
       const store = getRequestContext()
 
       // Scrub args before stringifying — `console.error('creds', { password })`

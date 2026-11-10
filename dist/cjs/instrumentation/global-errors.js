@@ -261,11 +261,13 @@ function wrapConsoleError() {
     active: true
   };
   const wrapped = function(...args) {
-    const result = state.target.apply(this ?? console, args);
-    if (!state.active) return result;
-    if (consoleErrorReentry) return result;
+    if (!state.active || consoleErrorReentry) {
+      return state.target.apply(this ?? console, args);
+    }
     consoleErrorReentry = true;
+    let result;
     try {
+      result = state.target.apply(this ?? console, args);
       const store = (0, import_context.getRequestContext)();
       const scrubber = import_security_scrubber.SecurityScrubber.getInstance();
       const scrubbedArgs = scrubber ? args.map((a) => a instanceof Error ? a : scrubber.scrubValue(a)) : args.map((a) => a instanceof Error ? a : "[Redacted]");

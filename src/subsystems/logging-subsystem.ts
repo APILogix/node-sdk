@@ -254,11 +254,13 @@ export class LoggingSubsystem {
       this.originals.set(level, original)
 
       const wrapper: MarkedWrapper = (...args: unknown[]) => {
-        original.apply(console, args)
-        if (args.some(isSdkConsoleBypass)) return
-        if (LoggingSubsystem.captureReentry) return
+        if (LoggingSubsystem.captureReentry) {
+          return original.apply(console, args)
+        }
         LoggingSubsystem.captureReentry = true
         try {
+          original.apply(console, args)
+          if (args.some(isSdkConsoleBypass)) return
           const mappedLevel = level === 'log' ? 'info' : level === 'warn' ? 'warning' : level
           if (this.isLevelAllowed(mappedLevel) && !this.destroyed && this.config.enabled) {
             const shallowArgs = args.length > 0 ? args.slice(0, 10) : undefined
