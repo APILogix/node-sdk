@@ -298,18 +298,17 @@ export function registerSignalHandlers(): void {
   const logger = getLogger()
 
   const handleSignal = async (signal: NodeJS.Signals) => {
-    // If the host application registered its own handler for this signal (graceful drain handler),
-    // allow the host to control process lifecycle.
-    if (process.listenerCount(signal) > 1) {
-      return
-    }
+    // Evaluate host listeners dynamically at signal time
+    const hasHostListeners = process.listenerCount(signal) > 1
 
     const exitCode = 128 + (signal === 'SIGINT' ? 2 : 15)
 
     if (signalShutdownInFlight) {
-      logger.warn(`Received secondary ${signal} during active shutdown — forcing immediate exit`)
-      if (typeof process.exit === 'function') {
-        process.exit(exitCode)
+      if (!hasHostListeners) {
+        logger.warn(`Received secondary ${signal} during active shutdown — forcing immediate exit`)
+        if (typeof process.exit === 'function') {
+          process.exit(exitCode)
+        }
       }
       return
     }
@@ -318,27 +317,36 @@ export function registerSignalHandlers(): void {
     logger.info(`Received ${signal} — initiating graceful shutdown`)
 
     // Enforce a hard maximum shutdown watchdog so deployments never hang
-    const watchdogTimer = setTimeout(() => {
-      logger.error(`Shutdown watchdog timed out after ${signal} — forcing exit`)
-      resetSignalHandlers()
-      if (typeof process.exit === 'function') {
-        process.exit(exitCode)
+    // only if the SDK is managing process exit (no host handlers)
+    let watchdogTimer: NodeJS.Timeout | undefined
+    if (!hasHostListeners) {
+      watchdogTimer = setTimeout(() => {
+        logger.error(`Shutdown watchdog timed out after ${signal} — forcing exit`)
+        resetSignalHandlers()
+        if (typeof process.exit === 'function') {
+          process.exit(exitCode)
+        }
+      }, 5000)
+      if (typeof watchdogTimer.unref === 'function') {
+        watchdogTimer.unref()
       }
-    }, 5000)
+    }
 
     try {
       await shutdown(4000)
     } catch (err) {
       logger.error('Shutdown failed after signal', { signal, error: err })
     } finally {
-      clearTimeout(watchdogTimer)
-      const remainingListeners = process.listenerCount(signal)
+      if (watchdogTimer) {
+        clearTimeout(watchdogTimer)
+      }
       resetSignalHandlers()
 
       // If the SDK was the only listener for this signal, Node won't exit by itself.
       // We must exit with the standard 128 + signal code so container orchestrators (k8s/docker)
       // see the clean shutdown immediately instead of hanging until SIGKILL.
-      if (remainingListeners <= 1) {
+      // If the host application registered its own handler, do NOT call process.exit().
+      if (!hasHostListeners) {
         if (typeof process.exit === 'function') {
           process.exit(exitCode)
         }
