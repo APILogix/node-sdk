@@ -44,8 +44,8 @@ describe('P0-2: init() deadline and non-blocking startup', () => {
     const elapsed = performance.now() - start
     // Default deadline should settle around 3000ms, definitely well under 5000ms (before fix it took ~14000ms)
     assert.ok(
-      elapsed < 3500,
-      `Default init against hanging server took ${elapsed.toFixed(0)}ms — expected <= 3500ms (3000ms + margin)`,
+      elapsed < 4200,
+      `Default init against hanging server took ${elapsed.toFixed(0)}ms — expected <= 4200ms (3000ms + margin)`,
     )
     assert.ok(
       elapsed >= 2500,

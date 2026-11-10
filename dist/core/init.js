@@ -149,10 +149,8 @@ export async function init(options) {
         client.setInitPromise(operation);
         return DEFAULT_REMOTE_CONFIG;
     }
-    const elapsedBeforeInit = Date.now() - initStartTime;
-    const remainingBudgetMs = Math.max(50, overallDeadlineMs - elapsedBeforeInit);
     client.setPendingIdentity(normalizedOptions);
-    const operation = initialize(normalizedOptions, remainingBudgetMs);
+    const operation = initialize(normalizedOptions, overallDeadlineMs);
     client.setInitPromise(operation);
     try {
         return await operation;
