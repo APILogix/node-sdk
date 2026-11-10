@@ -15,9 +15,112 @@
  *   - Drop handler callbacks
  */
 import { persistentStorage } from '../storage/persistent-storage.js';
+/** Growable circular FIFO: front drains and overflow shedding do not shift the remaining queue. */
+class FifoQueue {
+    items = [];
+    head = 0;
+    count = 0;
+    constructor(initial = []) {
+        for (const item of initial)
+            this.push(item);
+    }
+    get length() {
+        return this.count;
+    }
+    push(item) {
+        this.ensureCapacity();
+        const capacity = this.items.length;
+        this.items[(this.head + this.count) % capacity] = item;
+        this.count++;
+    }
+    shift() {
+        if (this.count === 0)
+            return undefined;
+        const item = this.items[this.head];
+        this.items[this.head] = undefined;
+        this.head = (this.head + 1) % this.items.length;
+        this.count--;
+        if (this.count === 0) {
+            this.items = [];
+            this.head = 0;
+        }
+        else if (this.head >= this.items.length / 2 && this.count <= this.items.length / 4) {
+            this.items = this.toArray();
+            this.head = 0;
+        }
+        return item;
+    }
+    splice(start, deleteCount) {
+        const length = this.count;
+        const normalizedStart = start < 0 ? Math.max(0, length + start) : Math.min(length, Math.floor(start));
+        const normalizedCount = Math.min(Math.max(0, Math.floor(deleteCount)), length - normalizedStart);
+        if (normalizedCount === 0)
+            return [];
+        if (normalizedStart === 0) {
+            const removed = [];
+            for (let index = 0; index < normalizedCount; index++) {
+                const item = this.shift();
+                if (item !== undefined)
+                    removed.push(item);
+            }
+            return removed;
+        }
+        if (normalizedStart + normalizedCount === length) {
+            const removed = new Array(normalizedCount);
+            for (let index = normalizedCount - 1; index >= 0; index--) {
+                removed[index] = this.pop();
+            }
+            return removed;
+        }
+        const values = this.toArray();
+        const removed = values.splice(normalizedStart, normalizedCount);
+        this.replace(values);
+        return removed;
+    }
+    filter(predicate) {
+        return new FifoQueue(this.toArray().filter(predicate));
+    }
+    toArray() {
+        const result = new Array(this.count);
+        for (let index = 0; index < this.count; index++) {
+            result[index] = this.items[(this.head + index) % this.items.length];
+        }
+        return result;
+    }
+    clear() {
+        this.items = [];
+        this.head = 0;
+        this.count = 0;
+    }
+    pop() {
+        if (this.count === 0)
+            return undefined;
+        const index = (this.head + this.count - 1) % this.items.length;
+        const item = this.items[index];
+        this.items[index] = undefined;
+        this.count--;
+        if (this.count === 0) {
+            this.items = [];
+            this.head = 0;
+        }
+        return item;
+    }
+    replace(values) {
+        this.items = [...values];
+        this.head = 0;
+        this.count = values.length;
+    }
+    ensureCapacity() {
+        if (this.count < this.items.length)
+            return;
+        const capacity = Math.max(4, this.items.length * 2, this.count + 1);
+        this.items = [...this.toArray(), ...new Array(capacity - this.count)];
+        this.head = 0;
+    }
+}
 export class EventQueue {
     tiers;
-    retryQueue = [];
+    retryQueue = new FifoQueue();
     maxSize;
     deadLetterCount = 0;
     shuttingDown = false;
@@ -25,9 +128,9 @@ export class EventQueue {
     constructor(maxSize = 1000) {
         this.maxSize = maxSize;
         this.tiers = {
-            critical: { events: [], maxSize: Math.floor(maxSize * 0.4), droppedCount: 0 },
-            high: { events: [], maxSize: Math.floor(maxSize * 0.4), droppedCount: 0 },
-            normal: { events: [], maxSize: Math.floor(maxSize * 0.2), droppedCount: 0 },
+            critical: { events: new FifoQueue(), maxSize: Math.floor(maxSize * 0.4), droppedCount: 0 },
+            high: { events: new FifoQueue(), maxSize: Math.floor(maxSize * 0.4), droppedCount: 0 },
+            normal: { events: new FifoQueue(), maxSize: Math.floor(maxSize * 0.2), droppedCount: 0 },
         };
     }
     configure(maxSize) {
@@ -109,7 +212,8 @@ export class EventQueue {
         // Retry first
         if (this.retryQueue.length > 0 && remaining > 0) {
             const batch = this.retryQueue.splice(0, remaining);
-            result.push(...batch);
+            for (const event of batch)
+                result.push(event);
             remaining -= batch.length;
         }
         // Then by priority: critical > high > normal
@@ -119,7 +223,8 @@ export class EventQueue {
             const tier = this.tiers[priority];
             if (tier.events.length > 0) {
                 const batch = tier.events.splice(0, remaining);
-                result.push(...batch);
+                for (const event of batch)
+                    result.push(event);
                 remaining -= batch.length;
             }
         }
@@ -171,9 +276,9 @@ export class EventQueue {
         }
     }
     clear() {
-        this.retryQueue = [];
+        this.retryQueue.clear();
         for (const priority of ['critical', 'high', 'normal']) {
-            this.tiers[priority].events = [];
+            this.tiers[priority].events.clear();
             this.tiers[priority].droppedCount = 0;
         }
         this.configure(1000);
@@ -187,7 +292,10 @@ export class EventQueue {
         // single allocation + copy instead. Undefined holes are dropped,
         // matching the old loop's guard.
         if (events.length > 0) {
-            this.retryQueue = events.filter(e => e !== undefined).concat(this.retryQueue);
+            this.retryQueue = new FifoQueue([
+                ...events.filter((event) => event !== undefined),
+                ...this.retryQueue.toArray(),
+            ]);
         }
         // Bound retry queue
         const maxRetry = Math.floor(this.maxSize * 0.5);

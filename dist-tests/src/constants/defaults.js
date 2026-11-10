@@ -1,6 +1,6 @@
 import { SAFETY_CEILINGS } from './limits.js';
-/** Production backend origin used by the SDK control plane. */
-export const BACKEND_BASE_URL = 'https://api.lynktrace.com';
+/** Local backend origin — SDK control plane targets localhost only. */
+export const BACKEND_BASE_URL = 'http://127.0.0.1:5000';
 /** Default control-plane API base URL alias. */
 export const DEFAULT_API_BASE_URL = BACKEND_BASE_URL;
 /** Resolve the control-plane origin with support for environment overrides. */

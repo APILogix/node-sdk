@@ -55,7 +55,7 @@ import {
     suppressTracing,
 } from '@opentelemetry/core'
 import { TRACING_DEFAULTS } from '../constants/internal-defaults.js'
-import { LynkTraceSpan, type SpanOptions, type SpanLink, type SpanKindName } from './span.js'
+import { LynkTraceSpan, boundSpanAttributes, type SpanOptions, type SpanLink, type SpanKindName } from './span.js'
 import { getLogger } from '../utils/logger.js'
 import { generateId } from '../utils/uuid.js'
 import type { RemoteConfigResponse } from '../types/config.js'
@@ -81,7 +81,7 @@ import { SDK_NAME, SDK_VERSION } from '../constants/version.js'
 
 let provider: NodeTracerProvider | null = null
 let tracer: Tracer | null = null
-let noopTracer: Tracer | null = null
+const noopTracer: Tracer | null = null
 let initialized = false
 let ownsProvider = false
 const TRACER_PROVIDER_SYMBOL = Symbol.for('lynktrace.otel.tracer-provider')
@@ -586,8 +586,8 @@ export function startSpan(name: string, options?: SpanOptions): LynkTraceSpan {
         const parentContext = resolveParentContext(options?.parent)
         const parentSpanId = resolveParentSpanId(options, parentContext)
         const span = parentContext
-            ? tracer.startSpan(name, otelOptions, parentContext)
-            : tracer.startSpan(name, otelOptions)
+            ? tracer.startSpan(boundSpanName(name), otelOptions, parentContext)
+            : tracer.startSpan(boundSpanName(name), otelOptions)
         return new LynkTraceSpan(span, parentSpanId)
     } catch (err) {
         logger.warn('Failed to start span', { name, error: err })
@@ -728,8 +728,8 @@ export async function withSpan<T>(
     }
 
     return parentContext
-        ? tracer.startActiveSpan(name, otelOptions, parentContext, runCallback)
-        : tracer.startActiveSpan(name, otelOptions, runCallback)
+        ? tracer.startActiveSpan(boundSpanName(name), otelOptions, parentContext, runCallback)
+        : tracer.startActiveSpan(boundSpanName(name), otelOptions, runCallback)
 }
 
 /**
@@ -802,8 +802,8 @@ export function withSpanSync<T>(
     }
 
     return parentContext
-        ? tracer.startActiveSpan(name, otelOptions, parentContext, runCallback)
-        : tracer.startActiveSpan(name, otelOptions, runCallback)
+        ? tracer.startActiveSpan(boundSpanName(name), otelOptions, parentContext, runCallback)
+        : tracer.startActiveSpan(boundSpanName(name), otelOptions, runCallback)
 }
 
 
@@ -936,8 +936,8 @@ export function trace<T>(
     }
 
     return (parentContext
-        ? tracer.startActiveSpan(name, otelOptions, parentContext, runCallback)
-        : tracer.startActiveSpan(name, otelOptions, runCallback)) as T | Promise<T>
+        ? tracer.startActiveSpan(boundSpanName(name), otelOptions, parentContext, runCallback)
+        : tracer.startActiveSpan(boundSpanName(name), otelOptions, runCallback)) as T | Promise<T>
 }
 
 /**
@@ -984,6 +984,7 @@ export function wrap<F extends (...args: any[]) => any>(
 // ─── Background / Detached Spans ──────────────────────────────────────────
 
 export const MAX_CONCURRENT_BACKGROUND_SPANS = 1000
+const MAX_USER_SPAN_LINKS = 32
 let activeBackgroundSpans = 0
 
 /**
@@ -1135,11 +1136,13 @@ export async function withBackgroundSpan<T>(
         })
     }
     if (options?.links) {
-        links.push(...options.links)
+        for (const link of options.links.slice(0, Math.max(0, MAX_USER_SPAN_LINKS - links.length))) {
+            links.push(link)
+        }
     }
 
     const attributes: Attributes = {
-        ...(options?.attributes ?? {}),
+        ...boundSpanAttributes(options?.attributes),
         'lynktrace.background': true,
         'pulse.background': true,
     }
@@ -1245,7 +1248,7 @@ export async function withBackgroundSpan<T>(
 
     activeBackgroundSpans++
     try {
-        return await tracer.startActiveSpan(name, otelOptions, ROOT_CONTEXT, runCallback)
+        return await tracer.startActiveSpan(boundSpanName(name), otelOptions, ROOT_CONTEXT, runCallback)
     } finally {
         activeBackgroundSpans = Math.max(0, activeBackgroundSpans - 1)
     }
@@ -1316,11 +1319,13 @@ export function startBackgroundSpan(name: string, options?: BackgroundSpanOption
             })
         }
         if (options?.links) {
-            links.push(...options.links)
+            for (const link of options.links.slice(0, Math.max(0, MAX_USER_SPAN_LINKS - links.length))) {
+                links.push(link)
+            }
         }
 
         const attributes: Attributes = {
-            ...(options?.attributes ?? {}),
+            ...boundSpanAttributes(options?.attributes),
             'lynktrace.background': true,
             'pulse.background': true,
         }
@@ -1343,7 +1348,7 @@ export function startBackgroundSpan(name: string, options?: BackgroundSpanOption
             otelOptions.startTime = options.startTime
         }
 
-        const span = tracer.startSpan(name, otelOptions, ROOT_CONTEXT)
+        const span = tracer.startSpan(boundSpanName(name), otelOptions, ROOT_CONTEXT)
         activeBackgroundSpans++
 
         let decremented = false
@@ -1532,6 +1537,10 @@ function hrTimeToMs(hrTime: [number, number]): number {
     return hrTime[0] * 1000 + hrTime[1] / 1e6
 }
 
+function boundSpanName(name: string): string {
+    return name.slice(0, 256)
+}
+
 /**
  * Convert OTel SpanKind enum to a human-readable string for the event payload.
  * Critical for waterfall rendering and service map generation — without this,
@@ -1576,7 +1585,7 @@ function resolveWithSpanSyncArgs<T>(
 
 function toOtelSpanOptions(options?: SpanOptions): OTelSpanOptions {
     const otelOptions: OTelSpanOptions = {}
-    otelOptions.attributes = withRequestContextAttributes(options?.attributes)
+    otelOptions.attributes = withRequestContextAttributes(boundSpanAttributes(options?.attributes))
     if (options?.kind) {
         const kind = toOtelSpanKind(options.kind)
         if (kind !== undefined) {
@@ -1644,11 +1653,11 @@ function resolveParentSpanId(options?: SpanOptions, parentContext?: Context): st
 
 function withRequestContextAttributes(attributes?: Attributes): Attributes {
     const requestCtx = getRequestContext()
-    if (!requestCtx) return attributes ?? {}
+    if (!requestCtx) return boundSpanAttributes(attributes)
 
     const tenantId = requestCtx.extra?.['tenantId']
     const enriched: Attributes = {
-        ...(attributes ?? {}),
+        ...boundSpanAttributes(attributes),
         [PULSE_CONTEXT_ATTRIBUTES.requestId]: requestCtx.requestId,
     }
 

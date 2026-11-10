@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop, pre-production, staging, 'dev/**', 'hotfix/**', 'bugfix/**']
+  pull_request:
+    branches: [main, develop]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Lint, Build & Test (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22, 24]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build (ESM + CJS)
+        run: npm run build
+
+      - name: Unit tests
+        run: npm run test:unit
+
+      - name: Integration tests
+        run: npm run test:integration
+
+  package:
+    name: Package integrity (tarball ships runtime code)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build and pack
+        run: |
+          npm run build
+          npm pack
+
+      - name: Assert tarball contains runtime code (guards empty-release regression)
+        run: |
+          TARBALL=$(ls lynktrace-node-*.tgz)
+          FILES=$(tar -tzf "$TARBALL" | wc -l)
+          echo "$TARBALL contains $FILES files"
+          for required in package/dist/index.js package/dist/index.d.ts package/dist/cjs/index.js package/dist/cjs/package.json package/dist/register.js; do
+            tar -tzf "$TARBALL" | grep -qx "$required" || { echo "MISSING: $required"; exit 1; }
+          done
+          echo "Tarball integrity OK"

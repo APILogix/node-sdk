@@ -14,6 +14,11 @@ import type { EventMetadata } from '../types/event.js'
 import { client } from '../core/client.js'
 import { getLogger } from '../utils/logger.js'
 
+const PLUGIN_SETUP_TIMEOUT_MS = 1_000
+const PLUGIN_SETUP_BUDGET_MS = 3_000
+const MAX_SDK_PLUGINS = 64
+const MAX_PLUGIN_NAME_LENGTH = 128
+
 /**
  * Register and initialize all plugins from SDK options.
  * Called once during SDK initialization after config is resolved.
@@ -25,10 +30,17 @@ export async function initializePlugins(
 ): Promise<void> {
   const logger = getLogger()
 
-  for (const plugin of plugins) {
+  if (plugins.length > MAX_SDK_PLUGINS) {
+    logger.warn('Ignoring SDK plugins beyond the configured maximum', {
+      configuredPlugins: plugins.length,
+      maxPlugins: MAX_SDK_PLUGINS,
+    })
+  }
+
+  for (const plugin of plugins.slice(0, MAX_SDK_PLUGINS)) {
     try {
       // Validate plugin interface
-      if (!plugin.meta?.name) {
+      if (typeof plugin.meta?.name !== 'string' || plugin.meta.name.length === 0 || plugin.meta.name.length > MAX_PLUGIN_NAME_LENGTH) {
         logger.warn('Skipping plugin without meta.name')
         continue
       }
@@ -59,19 +71,62 @@ export async function initializePlugins(
     },
   }
 
-  for (const plugin of client.plugins) {
+  const setupDeadline = Date.now() + PLUGIN_SETUP_BUDGET_MS
+  const registeredPlugins = [...client.plugins]
+  for (let index = 0; index < registeredPlugins.length; index++) {
+    const plugin = registeredPlugins[index]!
     if (plugin.setup) {
+      const remainingMs = setupDeadline - Date.now()
+      if (remainingMs <= 0) {
+        logger.warn('Skipping remaining plugin setup hooks because the startup budget was exhausted', {
+          pluginName: plugin.meta.name,
+          remainingPlugins: registeredPlugins.length - index,
+        })
+        for (const skipped of registeredPlugins.slice(index)) {
+          if (skipped.setup) client.unregisterPlugin(skipped)
+        }
+        break
+      }
+
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let timedOut = false
+      const setupPromise = Promise.resolve().then(() => plugin.setup!(context))
       try {
-        await plugin.setup(context)
+        await Promise.race([
+          setupPromise,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => {
+              timedOut = true
+              reject(new Error(`Plugin setup timed out after ${Math.min(PLUGIN_SETUP_TIMEOUT_MS, remainingMs)}ms`))
+            }, Math.min(PLUGIN_SETUP_TIMEOUT_MS, remainingMs))
+          }),
+        ])
         logger.debug('Plugin initialized', {
           pluginName: plugin.meta.name,
         })
       } catch (error) {
-        // Plugin setup failures are isolated — log and continue
+        if (timedOut) {
+          // A timed-out setup must not receive events before it is ready. Its
+          // promise cannot be cancelled, so remove the plugin now and tear it
+          // down if its setup later completes.
+          client.unregisterPlugin(plugin)
+          void setupPromise.then(
+            () => plugin.teardown?.(),
+            () => undefined,
+          ).catch(teardownError => {
+            logger.warn('Timed-out plugin teardown failed', {
+              pluginName: plugin.meta.name,
+              error: teardownError,
+            })
+          })
+        }
+        // Plugin setup failures are isolated — log and continue.
         logger.warn('Plugin setup failed', {
           pluginName: plugin.meta.name,
           error,
         })
+      } finally {
+        if (timer) clearTimeout(timer)
       }
     }
   }

@@ -83,10 +83,11 @@ export class NodemailerInstrumentation extends InstrumentationBase {
         transporter._pulsePatched = true;
         const self = this;
         const origSendMail = transporter.sendMail;
-        transporter.sendMail = function lynktracePatchedSendMail(mailOptions, callback) {
+        transporter.sendMail = function lynktracePatchedSendMail(...args) {
             if (!self.isEnabled()) {
-                return origSendMail.apply(this, arguments);
+                return origSendMail.apply(this, args);
             }
+            const [mailOptions, callback] = args;
             const tracer = self.tracer;
             const domain = self._extractRecipientDomain(mailOptions?.to);
             const spanName = `email.send ${domain}`;

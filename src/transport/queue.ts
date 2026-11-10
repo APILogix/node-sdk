@@ -21,9 +21,120 @@ import { persistentStorage } from '../storage/persistent-storage.js'
 export type EventPriority = 'critical' | 'high' | 'normal'
 
 interface QueueTier {
-    events: Event[]
+    events: FifoQueue<Event>
     maxSize: number
     droppedCount: number
+}
+
+/** Growable circular FIFO: front drains and overflow shedding do not shift the remaining queue. */
+class FifoQueue<T> {
+    private items: Array<T | undefined> = []
+    private head = 0
+    private count = 0
+
+    constructor(initial: readonly T[] = []) {
+        for (const item of initial) this.push(item)
+    }
+
+    get length(): number {
+        return this.count
+    }
+
+    push(item: T): void {
+        this.ensureCapacity()
+        const capacity = this.items.length
+        this.items[(this.head + this.count) % capacity] = item
+        this.count++
+    }
+
+    shift(): T | undefined {
+        if (this.count === 0) return undefined
+        const item = this.items[this.head]
+        this.items[this.head] = undefined
+        this.head = (this.head + 1) % this.items.length
+        this.count--
+        if (this.count === 0) {
+            this.items = []
+            this.head = 0
+        } else if (this.head >= this.items.length / 2 && this.count <= this.items.length / 4) {
+            this.items = this.toArray()
+            this.head = 0
+        }
+        return item
+    }
+
+    splice(start: number, deleteCount: number): T[] {
+        const length = this.count
+        const normalizedStart = start < 0 ? Math.max(0, length + start) : Math.min(length, Math.floor(start))
+        const normalizedCount = Math.min(Math.max(0, Math.floor(deleteCount)), length - normalizedStart)
+        if (normalizedCount === 0) return []
+
+        if (normalizedStart === 0) {
+            const removed: T[] = []
+            for (let index = 0; index < normalizedCount; index++) {
+                const item = this.shift()
+                if (item !== undefined) removed.push(item)
+            }
+            return removed
+        }
+
+        if (normalizedStart + normalizedCount === length) {
+            const removed = new Array<T>(normalizedCount)
+            for (let index = normalizedCount - 1; index >= 0; index--) {
+                removed[index] = this.pop() as T
+            }
+            return removed
+        }
+
+        const values = this.toArray()
+        const removed = values.splice(normalizedStart, normalizedCount)
+        this.replace(values)
+        return removed
+    }
+
+    filter(predicate: (item: T) => boolean): FifoQueue<T> {
+        return new FifoQueue(this.toArray().filter(predicate))
+    }
+
+    toArray(): T[] {
+        const result = new Array<T>(this.count)
+        for (let index = 0; index < this.count; index++) {
+            result[index] = this.items[(this.head + index) % this.items.length] as T
+        }
+        return result
+    }
+
+    clear(): void {
+        this.items = []
+        this.head = 0
+        this.count = 0
+    }
+
+    private pop(): T | undefined {
+        if (this.count === 0) return undefined
+        const index = (this.head + this.count - 1) % this.items.length
+        const item = this.items[index]
+        this.items[index] = undefined
+        this.count--
+        if (this.count === 0) {
+            this.items = []
+            this.head = 0
+        }
+        return item
+    }
+
+    private replace(values: readonly T[]): void {
+        this.items = [...values]
+        this.head = 0
+        this.count = values.length
+    }
+
+    private ensureCapacity(): void {
+        if (this.count < this.items.length) return
+        const capacity = Math.max(4, this.items.length * 2, this.count + 1)
+        this.items = [...this.toArray(), ...new Array<T | undefined>(capacity - this.count)]
+        this.head = 0
+    }
 }
 
 export interface QueueStats {
@@ -39,7 +150,7 @@ export interface QueueStats {
 
 export class EventQueue {
     private tiers: Record<EventPriority, QueueTier>
-    private retryQueue: Event[] = []
+    private retryQueue = new FifoQueue<Event>()
     private maxSize: number
     private deadLetterCount = 0
     private shuttingDown = false
@@ -48,9 +159,9 @@ export class EventQueue {
     constructor(maxSize = 1000) {
         this.maxSize = maxSize
         this.tiers = {
-            critical: { events: [], maxSize: Math.floor(maxSize * 0.4), droppedCount: 0 },
-            high: { events: [], maxSize: Math.floor(maxSize * 0.4), droppedCount: 0 },
-            normal: { events: [], maxSize: Math.floor(maxSize * 0.2), droppedCount: 0 },
+            critical: { events: new FifoQueue<Event>(), maxSize: Math.floor(maxSize * 0.4), droppedCount: 0 },
+            high: { events: new FifoQueue<Event>(), maxSize: Math.floor(maxSize * 0.4), droppedCount: 0 },
+            normal: { events: new FifoQueue<Event>(), maxSize: Math.floor(maxSize * 0.2), droppedCount: 0 },
         }
     }
 
@@ -140,7 +251,7 @@ export class EventQueue {
         // Retry first
         if (this.retryQueue.length > 0 && remaining > 0) {
             const batch = this.retryQueue.splice(0, remaining)
-            result.push(...batch)
+            for (const event of batch) result.push(event)
             remaining -= batch.length
         }
 
@@ -150,7 +261,7 @@ export class EventQueue {
             const tier = this.tiers[priority]
             if (tier.events.length > 0) {
                 const batch = tier.events.splice(0, remaining)
-                result.push(...batch)
+                for (const event of batch) result.push(event)
                 remaining -= batch.length
             }
         }
@@ -220,9 +331,9 @@ export class EventQueue {
     }
 
     clear() {
-        this.retryQueue = []
+        this.retryQueue.clear()
         for (const priority of ['critical', 'high', 'normal'] as const) {
-            this.tiers[priority].events = []
+            this.tiers[priority].events.clear()
             this.tiers[priority].droppedCount = 0
         }
         this.configure(1000)
@@ -238,7 +349,10 @@ export class EventQueue {
         // single allocation + copy instead. Undefined holes are dropped,
         // matching the old loop's guard.
         if (events.length > 0) {
-            this.retryQueue = events.filter(e => e !== undefined).concat(this.retryQueue)
+            this.retryQueue = new FifoQueue([
+                ...events.filter((event): event is Event => event !== undefined),
+                ...this.retryQueue.toArray(),
+            ])
         }
 
         // Bound retry queue

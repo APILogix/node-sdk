@@ -91,6 +91,7 @@ class PersistentStorage {
     eventTtlMs = DEFAULT_EVENT_TTL_MS;
     ioTimeoutMs = DEFAULT_IO_TIMEOUT_MS;
     buffer = [];
+    bufferHead = 0;
     flushTimer = null;
     eventCount = 0;
     initialized = false;
@@ -109,6 +110,37 @@ class PersistentStorage {
     customDirectoryConfigured = false;
     /** Tracks the whole flush operation, including chunked serialization before disk enqueue. */
     flushChain = Promise.resolve();
+    get bufferLength() {
+        return this.buffer.length - this.bufferHead;
+    }
+    bufferSnapshot() {
+        return this.buffer.slice(this.bufferHead);
+    }
+    detachBuffer() {
+        const events = this.bufferHead === 0 ? this.buffer : this.bufferSnapshot();
+        this.clearBuffer();
+        return events;
+    }
+    clearBuffer() {
+        this.buffer = [];
+        this.bufferHead = 0;
+    }
+    removeBufferFront(count) {
+        this.bufferHead += Math.min(Math.max(0, Math.floor(count)), this.bufferLength);
+        if (this.bufferHead >= this.buffer.length) {
+            this.clearBuffer();
+        }
+        else if (this.bufferHead >= 1_024 && this.bufferHead * 2 >= this.buffer.length) {
+            this.buffer = this.buffer.slice(this.bufferHead);
+            this.bufferHead = 0;
+        }
+    }
+    prependBuffer(events) {
+        if (events.length === 0)
+            return;
+        this.buffer = [...events, ...this.bufferSnapshot()];
+        this.bufferHead = 0;
+    }
     configure(options = {}) {
         if (options.enabled !== undefined) {
             this.enabled = options.enabled;
@@ -191,11 +223,11 @@ class PersistentStorage {
     persist(event) {
         if (!this.initialized || !this.enabled)
             return;
-        if (this.buffer.length >= this.maxEvents) {
-            this.buffer.shift();
+        if (this.bufferLength >= this.maxEvents) {
+            this.removeBufferFront(1);
         }
         this.buffer.push(event);
-        if (this.buffer.length >= FLUSH_STRINGIFY_CHUNK_SIZE) {
+        if (this.bufferLength >= FLUSH_STRINGIFY_CHUNK_SIZE) {
             void this.flush();
         }
         else {
@@ -231,14 +263,14 @@ class PersistentStorage {
         if (!this.initialized || !this.enabled || events.length === 0)
             return;
         const toAdd = events.length > this.maxEvents ? events.slice(-this.maxEvents) : events;
-        const overflow = (this.buffer.length + toAdd.length) - this.maxEvents;
+        const overflow = (this.bufferLength + toAdd.length) - this.maxEvents;
         if (overflow > 0) {
-            this.buffer.splice(0, overflow);
+            this.removeBufferFront(overflow);
         }
         for (const event of toAdd) {
             this.buffer.push(event);
         }
-        if (this.buffer.length >= FLUSH_STRINGIFY_CHUNK_SIZE) {
+        if (this.bufferLength >= FLUSH_STRINGIFY_CHUNK_SIZE) {
             void this.flush();
         }
         else {
@@ -256,8 +288,8 @@ class PersistentStorage {
             clearTimeout(this.flushTimer);
             this.flushTimer = null;
         }
-        const toFlush = [...this.buffer, ...(extraEvents ?? [])];
-        this.buffer.length = 0;
+        const toFlush = [...this.bufferSnapshot(), ...(extraEvents ?? [])];
+        this.clearBuffer();
         if (toFlush.length === 0)
             return;
         try {
@@ -293,12 +325,11 @@ class PersistentStorage {
         await operation;
     }
     async flushBuffer() {
-        if (this.buffer.length === 0)
+        if (this.bufferLength === 0)
             return;
         // Atomically snapshot and drain the buffer so concurrent flush() calls
         // or newly arriving events do not duplicate or get overwritten.
-        const toFlush = this.buffer;
-        this.buffer = [];
+        const toFlush = this.detachBuffer();
         const logger = getLogger();
         const entries = [];
         // Stringify in chunks, yielding to the event loop between them — a
@@ -354,18 +385,18 @@ class PersistentStorage {
                     writeErrors: this.writeErrors,
                 });
                 this.initialized = false;
-                this.buffer.length = 0;
+                this.clearBuffer();
                 this.persistedIds.clear();
                 return;
             }
-            const available = Math.max(0, this.maxEvents - this.buffer.length);
+            const available = Math.max(0, this.maxEvents - this.bufferLength);
             if (available > 0) {
-                this.buffer.unshift(...toFlush.slice(toFlush.length - available));
+                this.prependBuffer(toFlush.slice(toFlush.length - available));
             }
             logger.warn('Persistent storage: write failed', {
                 error,
                 writeErrors: this.writeErrors,
-                bufferedEvents: this.buffer.length,
+                bufferedEvents: this.bufferLength,
             });
         }
     }
@@ -392,9 +423,10 @@ class PersistentStorage {
             .filter((eventId) => typeof eventId === 'string' && eventId.length > 0));
         if (deliveredIds.size === 0)
             return;
-        const beforeBuffer = this.buffer.length;
-        this.buffer = this.buffer.filter(event => !deliveredIds.has(event.eventId ?? ''));
-        const removedFromBuffer = beforeBuffer - this.buffer.length;
+        const beforeBuffer = this.bufferLength;
+        this.buffer = this.bufferSnapshot().filter(event => !deliveredIds.has(event.eventId ?? ''));
+        this.bufferHead = 0;
+        const removedFromBuffer = beforeBuffer - this.bufferLength;
         // In normal operation, batches are delivered without ever being written
         // to disk. Replay and failed sends register IDs here so acknowledged rows
         // can be removed from every rotated or orphaned queue segment.
@@ -477,9 +509,9 @@ class PersistentStorage {
                 for (const id of deliveredIds)
                     this.persistedIds.delete(id);
                 if (activeFileRetained !== null)
-                    this.eventCount = activeFileRetained + this.buffer.length;
+                    this.eventCount = activeFileRetained + this.bufferLength;
                 else if (!existsSync(this.dataFile))
-                    this.eventCount = this.buffer.length;
+                    this.eventCount = this.bufferLength;
                 this.totalDiscarded += removedFromBuffer + removedFromDisk;
                 if (this.persistedIds.size === 0) {
                     // Keep unrelated backlog IDs already represented in the queue by
@@ -724,7 +756,7 @@ class PersistentStorage {
         return {
             initialized: this.initialized,
             eventCount: this.eventCount,
-            bufferedEvents: this.buffer.length,
+            bufferedEvents: this.bufferLength,
             totalPersisted: this.totalPersisted,
             totalReplayed: this.totalReplayed,
             totalExpired: this.totalExpired,
@@ -743,7 +775,7 @@ class PersistentStorage {
             clearTimeout(this.flushTimer);
             this.flushTimer = null;
         }
-        this.buffer = [];
+        this.clearBuffer();
         this.eventCount = 0;
         this.persistedIds.clear();
         try {

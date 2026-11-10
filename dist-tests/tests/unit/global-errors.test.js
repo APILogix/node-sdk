@@ -16,8 +16,8 @@ describe('Global Errors Instrumentation & Process Warning Classification', () =>
         await shutdown();
     });
     it('1. Intercepts standard error strings and errors into captureException', async () => {
-        let capturedErrorCount = 0;
-        let capturedMessageCount = 0;
+        const capturedErrorCount = 0;
+        const capturedMessageCount = 0;
         // Initialize with mock fetch
         const originalFetch = globalThis.fetch;
         globalThis.fetch = (async (url) => {

@@ -253,7 +253,7 @@ describe('Comprehensive Edge Cases — All 10 SDK Subsystems', () => {
     })
 
     it('Fastify lynktrace plugin handles requests with undefined headers safely', () => {
-      let registeredHooks: Record<string, Function> = {}
+      const registeredHooks: Record<string, Function> = {}
       const fakeFastify: any = {
         addHook: (name: string, fn: Function) => {
           registeredHooks[name] = fn

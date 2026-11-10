@@ -22,7 +22,7 @@ import { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION, ATTR_DEPLOYMENT_ENVIRONMENT_NA
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
 import { W3CTraceContextPropagator, CompositePropagator, W3CBaggagePropagator, suppressTracing, } from '@opentelemetry/core';
 import { TRACING_DEFAULTS } from '../constants/internal-defaults.js';
-import { LynkTraceSpan } from './span.js';
+import { LynkTraceSpan, boundSpanAttributes } from './span.js';
 import { getLogger } from '../utils/logger.js';
 import { generateId } from '../utils/uuid.js';
 import { processEvent, drainPendingEventProcessing } from '../core/event-pipeline.js';
@@ -37,7 +37,7 @@ import { SDK_NAME, SDK_VERSION } from '../constants/version.js';
 // ─── State ──────────────────────────────────────────────────────────────────
 let provider = null;
 let tracer = null;
-let noopTracer = null;
+const noopTracer = null;
 let initialized = false;
 let ownsProvider = false;
 const TRACER_PROVIDER_SYMBOL = Symbol.for('lynktrace.otel.tracer-provider');
@@ -487,8 +487,8 @@ export function startSpan(name, options) {
         const parentContext = resolveParentContext(options?.parent);
         const parentSpanId = resolveParentSpanId(options, parentContext);
         const span = parentContext
-            ? tracer.startSpan(name, otelOptions, parentContext)
-            : tracer.startSpan(name, otelOptions);
+            ? tracer.startSpan(boundSpanName(name), otelOptions, parentContext)
+            : tracer.startSpan(boundSpanName(name), otelOptions);
         return new LynkTraceSpan(span, parentSpanId);
     }
     catch (err) {
@@ -628,8 +628,8 @@ export async function withSpan(name, fnOrOptions, optionsOrFn) {
         }
     };
     return parentContext
-        ? tracer.startActiveSpan(name, otelOptions, parentContext, runCallback)
-        : tracer.startActiveSpan(name, otelOptions, runCallback);
+        ? tracer.startActiveSpan(boundSpanName(name), otelOptions, parentContext, runCallback)
+        : tracer.startActiveSpan(boundSpanName(name), otelOptions, runCallback);
 }
 /**
  * Synchronous version of `withSpan`. Same contract, except `fn` may not
@@ -700,8 +700,8 @@ export function withSpanSync(name, fnOrOptions, optionsOrFn) {
         }
     };
     return parentContext
-        ? tracer.startActiveSpan(name, otelOptions, parentContext, runCallback)
-        : tracer.startActiveSpan(name, otelOptions, runCallback);
+        ? tracer.startActiveSpan(boundSpanName(name), otelOptions, parentContext, runCallback)
+        : tracer.startActiveSpan(boundSpanName(name), otelOptions, runCallback);
 }
 /**
  * Execute a synchronous or asynchronous function within an active span.
@@ -832,8 +832,8 @@ export function trace(name, fnOrOptions, optionsOrFn) {
         }
     };
     return (parentContext
-        ? tracer.startActiveSpan(name, otelOptions, parentContext, runCallback)
-        : tracer.startActiveSpan(name, otelOptions, runCallback));
+        ? tracer.startActiveSpan(boundSpanName(name), otelOptions, parentContext, runCallback)
+        : tracer.startActiveSpan(boundSpanName(name), otelOptions, runCallback));
 }
 /**
  * Wrap a function so every invocation runs within an active span.
@@ -869,6 +869,7 @@ export function wrap(name, fn, options) {
 }
 // ─── Background / Detached Spans ──────────────────────────────────────────
 export const MAX_CONCURRENT_BACKGROUND_SPANS = 1000;
+const MAX_USER_SPAN_LINKS = 32;
 let activeBackgroundSpans = 0;
 /**
  * Get the current number of concurrently active background spans.
@@ -980,10 +981,12 @@ export async function withBackgroundSpan(name, fnOrOptions, optionsOrFn) {
         });
     }
     if (options?.links) {
-        links.push(...options.links);
+        for (const link of options.links.slice(0, Math.max(0, MAX_USER_SPAN_LINKS - links.length))) {
+            links.push(link);
+        }
     }
     const attributes = {
-        ...(options?.attributes ?? {}),
+        ...boundSpanAttributes(options?.attributes),
         'lynktrace.background': true,
         'pulse.background': true,
     };
@@ -1084,7 +1087,7 @@ export async function withBackgroundSpan(name, fnOrOptions, optionsOrFn) {
     };
     activeBackgroundSpans++;
     try {
-        return await tracer.startActiveSpan(name, otelOptions, ROOT_CONTEXT, runCallback);
+        return await tracer.startActiveSpan(boundSpanName(name), otelOptions, ROOT_CONTEXT, runCallback);
     }
     finally {
         activeBackgroundSpans = Math.max(0, activeBackgroundSpans - 1);
@@ -1151,10 +1154,12 @@ export function startBackgroundSpan(name, options) {
             });
         }
         if (options?.links) {
-            links.push(...options.links);
+            for (const link of options.links.slice(0, Math.max(0, MAX_USER_SPAN_LINKS - links.length))) {
+                links.push(link);
+            }
         }
         const attributes = {
-            ...(options?.attributes ?? {}),
+            ...boundSpanAttributes(options?.attributes),
             'lynktrace.background': true,
             'pulse.background': true,
         };
@@ -1175,7 +1180,7 @@ export function startBackgroundSpan(name, options) {
         if (options?.startTime !== undefined) {
             otelOptions.startTime = options.startTime;
         }
-        const span = tracer.startSpan(name, otelOptions, ROOT_CONTEXT);
+        const span = tracer.startSpan(boundSpanName(name), otelOptions, ROOT_CONTEXT);
         activeBackgroundSpans++;
         let decremented = false;
         const maxLifetimeMs = options?.timeoutMs && options.timeoutMs > 0
@@ -1357,6 +1362,9 @@ export async function flushTracer() {
 function hrTimeToMs(hrTime) {
     return hrTime[0] * 1000 + hrTime[1] / 1e6;
 }
+function boundSpanName(name) {
+    return name.slice(0, 256);
+}
 /**
  * Convert OTel SpanKind enum to a human-readable string for the event payload.
  * Critical for waterfall rendering and service map generation — without this,
@@ -1392,7 +1400,7 @@ function resolveWithSpanSyncArgs(fnOrOptions, optionsOrFn) {
 }
 function toOtelSpanOptions(options) {
     const otelOptions = {};
-    otelOptions.attributes = withRequestContextAttributes(options?.attributes);
+    otelOptions.attributes = withRequestContextAttributes(boundSpanAttributes(options?.attributes));
     if (options?.kind) {
         const kind = toOtelSpanKind(options.kind);
         if (kind !== undefined) {
@@ -1465,10 +1473,10 @@ function resolveParentSpanId(options, parentContext) {
 function withRequestContextAttributes(attributes) {
     const requestCtx = getRequestContext();
     if (!requestCtx)
-        return attributes ?? {};
+        return boundSpanAttributes(attributes);
     const tenantId = requestCtx.extra?.['tenantId'];
     const enriched = {
-        ...(attributes ?? {}),
+        ...boundSpanAttributes(attributes),
         [PULSE_CONTEXT_ATTRIBUTES.requestId]: requestCtx.requestId,
     };
     if (requestCtx.sessionId)

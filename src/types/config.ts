@@ -730,9 +730,11 @@ export interface SDKInitOptions {
   readonly packageJsonPath?: string | undefined
   readonly plugins?: readonly SDKPlugin[] | undefined
   readonly eventProcessors?: readonly EventProcessor[] | undefined
+  /** Runs synchronously on the host event loop; keep work short. */
   readonly beforeBreadcrumb?: BreadcrumbProcessor | undefined
+  /** The synchronous portion runs inline and cannot be interrupted by beforeSendTimeoutMs. */
   readonly beforeSend?: ((event: Record<string, unknown>) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>) | undefined
-  /** Maximum wait for user/plugin beforeSend hooks (default: 1000ms). Timed-out events are dropped. */
+  /** Maximum wait for returned beforeSend promises (default: 1000ms). Timed-out events are dropped. */
   readonly beforeSendTimeoutMs?: number | undefined
   readonly debug?: boolean | undefined
   readonly logLevel?: SeverityLevel | undefined

@@ -1,0 +1,63 @@
+name: Publish
+
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      id-token: write # npm provenance
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      - run: npm ci
+
+      - name: Verify tag matches package version
+        run: |
+          node -e "
+            const pkg = require('./package.json');
+            const tag = process.env.GITHUB_REF_NAME.slice(1);
+            if (pkg.version !== tag) {
+              console.error('tag v' + tag + ' does not match package.json version ' + pkg.version);
+              process.exit(1);
+            }
+            console.log('Publishing @lynktrace/node@' + pkg.version);
+          "
+
+      # prepublishOnly runs the full build + unit + integration test suite;
+      # prepack verifies the tarball actually contains dist/ runtime code.
+      - name: Publish (test-gated)
+        run: npm publish --provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Verify published package
+        run: |
+          sleep 15
+          node -e "
+            const tag = process.env.GITHUB_REF_NAME.slice(1);
+            fetch('https://registry.npmjs.org/@lynktrace/node/' + tag)
+              .then(r => r.json())
+              .then(meta => {
+                const files = meta.dist ? meta.dist.fileCount : 0;
+                if (!meta.version || files < 100) {
+                  console.error('Published package check failed: version=' + meta.version + ' fileCount=' + files);
+                  process.exit(1);
+                }
+                console.log('Registry verified: @lynktrace/node@' + meta.version + ' ships ' + files + ' files');
+              });
+          "

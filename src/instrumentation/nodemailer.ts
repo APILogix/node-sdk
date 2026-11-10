@@ -112,10 +112,11 @@ export class NodemailerInstrumentation extends InstrumentationBase {
     const self = this
     const origSendMail = transporter.sendMail
 
-    transporter.sendMail = function lynktracePatchedSendMail(this: any, mailOptions: any, callback?: any) {
+    transporter.sendMail = function lynktracePatchedSendMail(this: any, ...args: any[]) {
       if (!self.isEnabled()) {
-        return origSendMail.apply(this, arguments as any)
+        return origSendMail.apply(this, args)
       }
+      const [mailOptions, callback] = args
 
       const tracer = self.tracer
       const domain = self._extractRecipientDomain(mailOptions?.to)

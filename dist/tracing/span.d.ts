@@ -25,6 +25,8 @@
  *   `parentSpanContext` from the OTel `ReadableSpan` directly.
  */
 import { type Span as OTelSpan, type Context, type SpanContext, type Attributes, type TimeInput, type Link } from '@opentelemetry/api';
+/** Bound caller-provided OTel attributes before they enter span storage. */
+export declare function boundSpanAttributes(attributes?: Attributes, maxStringChars?: number): Attributes;
 export type SpanStatus = 'ok' | 'error' | 'unset';
 export type SpanKindName = 'internal' | 'server' | 'client' | 'producer' | 'consumer';
 export interface SpanOptions {
@@ -92,6 +94,9 @@ export declare class LynkTraceSpan implements OTelSpan {
     private readonly _parentSpanId;
     /** Idempotent end guard — prevents double-end. */
     private _ended;
+    private readonly attributeKeys;
+    private eventCount;
+    private linkCount;
     constructor(otelSpan: OTelSpan, parentSpanId?: string);
     /** Span ID — read live from OTel span context. */
     get spanId(): string;

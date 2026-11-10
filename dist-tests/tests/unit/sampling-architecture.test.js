@@ -61,7 +61,7 @@ describe('P1: Sampling Decision Tree & Hybrid Sampling Contract', () => {
         assert.equal(res.decision, SamplingDecision.RECORD, 'Local child must return RECORD to preserve tail sampling capability');
     });
     it('promotes unsampled error trace at tail finalization', () => {
-        let emitted = false;
+        const emitted = false;
         const aggregator = new TraceAggregator();
         const traceId = 'error_candidate_trace_1';
         const rootSpanId = 'root_span_1';

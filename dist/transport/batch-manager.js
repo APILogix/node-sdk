@@ -18,6 +18,7 @@ import { SerializationPool } from './serialization-pool.js';
 import { safeJsonStringify } from '../utils/safe-json.js';
 import { generateId } from '../utils/uuid.js';
 import { client } from '../core/client.js';
+import { canInvokeAsyncHook, observeAsyncResult } from '../utils/observe-async-result.js';
 const WORKER_SERIALIZATION_THRESHOLD_BYTES = 50 * 1024; // 50KB
 const WARMUP_SUCCESS_THRESHOLD = 5;
 const MAX_BATCH_RETENTION_AGE_MS = 300_000; // 5 minutes max retention before dropping stale retries
@@ -473,7 +474,12 @@ export class BatchManager {
                     for (const plugin of client.plugins) {
                         if (typeof plugin.afterSend === 'function') {
                             try {
-                                plugin.afterSend(events);
+                                const hookId = `plugin:${plugin.meta.name}:afterSend`;
+                                if (!canInvokeAsyncHook(hookId))
+                                    continue;
+                                observeAsyncResult(plugin.afterSend(events), 'Plugin afterSend', {
+                                    pluginName: plugin.meta.name,
+                                }, hookId);
                             }
                             catch (pluginErr) {
                                 getLogger().error('Plugin afterSend failed', { plugin: plugin.meta.name, error: pluginErr });
@@ -531,7 +537,12 @@ export class BatchManager {
                     for (const plugin of client.plugins) {
                         if (typeof plugin.onTransportError === 'function') {
                             try {
-                                plugin.onTransportError(nonRetryErr, events);
+                                const hookId = `plugin:${plugin.meta.name}:onTransportError`;
+                                if (!canInvokeAsyncHook(hookId))
+                                    continue;
+                                observeAsyncResult(plugin.onTransportError(nonRetryErr, events), 'Plugin onTransportError', {
+                                    pluginName: plugin.meta.name,
+                                }, hookId);
                             }
                             catch (pluginErr) {
                                 getLogger().error('Plugin onTransportError failed', { plugin: plugin.meta.name, error: pluginErr });
@@ -652,7 +663,12 @@ export class BatchManager {
                 for (const plugin of client.plugins) {
                     if (typeof plugin.onTransportError === 'function') {
                         try {
-                            plugin.onTransportError(exhaustedErr, [event]);
+                            const hookId = `plugin:${plugin.meta.name}:onTransportError`;
+                            if (!canInvokeAsyncHook(hookId))
+                                continue;
+                            observeAsyncResult(plugin.onTransportError(exhaustedErr, [event]), 'Plugin onTransportError', {
+                                pluginName: plugin.meta.name,
+                            }, hookId);
                         }
                         catch (pluginErr) {
                             getLogger().error('Plugin onTransportError failed', { plugin: plugin.meta.name, error: pluginErr });

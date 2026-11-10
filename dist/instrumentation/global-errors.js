@@ -19,6 +19,7 @@ import { SecurityScrubber } from "../processors/security-scrubber.js";
 import { Severity } from "../types/severity.js";
 import { createContextStore, withContext, getRequestContext } from "../core/context.js";
 import { client } from "../core/client.js";
+import { observeAsyncResult } from "../utils/observe-async-result.js";
 import { ConfigManager } from "../core/config-manager.js";
 let registered = false;
 let isCrashing = false;
@@ -140,7 +141,7 @@ export function setupGlobalErrorHandlers() {
                     catch { }
                     if (typeof onFatalError === 'function') {
                         try {
-                            onFatalError(err);
+                            observeAsyncResult(onFatalError(err), 'onFatalError hook failed');
                         }
                         catch { }
                     }
@@ -166,7 +167,7 @@ export function setupGlobalErrorHandlers() {
                     }
                     if (typeof onFatalError === 'function') {
                         try {
-                            onFatalError(err);
+                            observeAsyncResult(onFatalError(err), 'onFatalError hook failed');
                         }
                         catch { }
                     }

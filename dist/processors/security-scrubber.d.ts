@@ -18,7 +18,6 @@ export declare class SecurityScrubber {
     private scrubbingConfig;
     private piiConfig;
     private destroyed;
-    private hasScrubRules;
     private sensitiveHeaders;
     private sensitiveFields;
     private normalizedHeaders;
@@ -39,7 +38,6 @@ export declare class SecurityScrubber {
     static isValidLuhn(digits: string): boolean;
     private constructor();
     getPrivacyConfig(): PrivacyConfig;
-    private updateHasScrubRules;
     static initialize(config: PrivacyConfig): SecurityScrubber;
     static getInstance(): SecurityScrubber | null;
     /**
@@ -61,6 +59,7 @@ export declare class SecurityScrubber {
      * mutates the input. Never throws.
      */
     scrubValue(value: unknown, depth?: number, seen?: WeakSet<object>): unknown;
+    private scrubValueWithBudget;
     /** Handle config change — hot-swap privacy config. */
     handleConfigChange(_diff: ConfigDiff, newConfig: Readonly<RemoteConfigResponse>): void;
     /**

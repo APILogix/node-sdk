@@ -39,6 +39,7 @@ export class PersistenceGovernor {
     budgetExceededLogIntervalMs;
     // Sliding window for per-minute budget tracking
     persistWindows = [];
+    persistWindowHead = 0;
     windowDurationMs = 60_000;
     // Stats
     totalEvaluated = 0;
@@ -161,6 +162,7 @@ export class PersistenceGovernor {
         this.lastBudgetExceededLogAt = 0;
         this.lastPruneAt = 0;
         this.persistWindows.length = 0;
+        this.persistWindowHead = 0;
     }
     // ─── Internal ─────────────────────────────────────────────────────────
     evaluatePressureMatrix(tier, pressure, event) {
@@ -205,18 +207,19 @@ export class PersistenceGovernor {
         return (Math.abs(hash) % 100) < (rate * 100);
     }
     pruneExpired(now, force = false) {
-        if (!force && now - this.lastPruneAt < 100 && this.persistWindows.length < 1000) {
+        const activeLength = this.persistWindows.length - this.persistWindowHead;
+        if (!force && now - this.lastPruneAt < 100 && activeLength < 1000) {
             return;
         }
         this.lastPruneAt = now;
         const cutoff = now - this.windowDurationMs;
-        let validStart = 0;
         const len = this.persistWindows.length;
-        while (validStart < len && (this.persistWindows[validStart]?.timestamp ?? 0) < cutoff) {
-            validStart++;
+        while (this.persistWindowHead < len && (this.persistWindows[this.persistWindowHead]?.timestamp ?? 0) < cutoff) {
+            this.persistWindowHead++;
         }
-        if (validStart > 0) {
-            this.persistWindows.splice(0, validStart);
+        if (this.persistWindowHead > 0 && this.persistWindowHead * 2 >= this.persistWindows.length) {
+            this.persistWindows = this.persistWindows.slice(this.persistWindowHead);
+            this.persistWindowHead = 0;
         }
     }
     isOverBudget() {
@@ -225,14 +228,14 @@ export class PersistenceGovernor {
     getCurrentPersistRate() {
         const now = epochMs();
         this.pruneExpired(now, true);
-        return this.persistWindows.length;
+        return this.persistWindows.length - this.persistWindowHead;
     }
     recordPersist() {
         const now = epochMs();
         this.pruneExpired(now);
         // Only track timestamps up to 2x budget to prevent unbounded memory growth during error storms
         const maxTracked = Math.max(1000, this.maxPersistPerMinute * 2);
-        if (this.persistWindows.length < maxTracked) {
+        if (this.persistWindows.length - this.persistWindowHead < maxTracked) {
             this.persistWindows.push({ timestamp: now });
         }
         this.totalPersisted++;

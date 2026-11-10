@@ -93,6 +93,7 @@ declare class PersistentStorage {
     private eventTtlMs;
     private ioTimeoutMs;
     private buffer;
+    private bufferHead;
     private flushTimer;
     private eventCount;
     private initialized;
@@ -111,6 +112,12 @@ declare class PersistentStorage {
     private customDirectoryConfigured;
     /** Tracks the whole flush operation, including chunked serialization before disk enqueue. */
     private flushChain;
+    private get bufferLength();
+    private bufferSnapshot;
+    private detachBuffer;
+    private clearBuffer;
+    private removeBufferFront;
+    private prependBuffer;
     configure(options?: PersistentStorageOptions): void;
     private createTempFilePath;
     init(): Promise<Event[]>;

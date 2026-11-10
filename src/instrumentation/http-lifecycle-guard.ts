@@ -181,12 +181,16 @@ export function installHttpLifecycleGuard(): void {
   g[ORIGINAL_EMIT] = originalEmit
   g[ORIGINAL_EMIT_LEGACY] = originalEmit
 
-  http.ClientRequest.prototype.emit = function (event: string | symbol): boolean {
+  http.ClientRequest.prototype.emit = function (
+    this: http.ClientRequest,
+    ...args: Parameters<typeof originalEmit>
+  ): boolean {
     // Only intercept close and error events which are the ones OTel listens to
     // and where the race condition occurs.
+    const event = args[0]
     if (event === 'close' || event === 'error') {
       try {
-        return Reflect.apply(originalEmit, this, arguments)
+        return Reflect.apply(originalEmit, this, args)
       } catch (err) {
         if (err instanceof Error && isOtelInstrumentationError(err)) {
           // Swallow the OTel internal lifecycle TypeError.
@@ -197,7 +201,7 @@ export function installHttpLifecycleGuard(): void {
         throw err
       }
     }
-    return Reflect.apply(originalEmit, this, arguments)
+    return Reflect.apply(originalEmit, this, args)
   }
 
   getLogger().debug('HTTP lifecycle guard installed (ClientRequest.emit patched)')

@@ -17,6 +17,7 @@ declare class SDKClient {
     private optionsValue;
     private readonly pluginRegistry;
     private readonly eventProcessorRegistry;
+    private disabledBeforeSendHooks;
     private metadataValue;
     private breadcrumbBuffer;
     private constructor();
@@ -54,7 +55,11 @@ declare class SDKClient {
     getInitPromise(): Promise<Readonly<RemoteConfigResponse> | undefined> | null;
     isInFlight(): boolean;
     registerPlugin(plugin: SDKPlugin): void;
+    unregisterPlugin(plugin: SDKPlugin): void;
     registerEventProcessor(processor: EventProcessor): void;
+    unregisterEventProcessor(processor: EventProcessor): void;
+    isBeforeSendHookDisabled(hook: Function): boolean;
+    disableBeforeSendHook(hook: Function): void;
     initBreadcrumbs(capacity: number): void;
 }
 export declare const client: SDKClient;

@@ -46,6 +46,7 @@ import { slowRequestDetector } from '../processors/slow-request-detector.js';
 import { errorDeduplicator } from '../processors/deduplicator.js';
 import { detectResources } from '../utils/resource-detector.js';
 import { resolveMaxMemoryMb } from '../utils/memory-detector.js';
+const MAX_EVENT_PROCESSORS = 64;
 /**
  * Initialize from exactly one complete remote snapshot returned by POST
  * /v1/init. Failure is fail-open to the host application but does not invent
@@ -246,8 +247,16 @@ export async function activateSDK(remoteClient, response, options, mode = 'cold_
         eventQueue.configure(config.limits.maxQueueSize);
         if (options.plugins?.length)
             await initializePlugins(options.plugins, config, client.metadata);
-        for (const processor of options.eventProcessors ?? [])
+        const eventProcessors = options.eventProcessors ?? [];
+        if (eventProcessors.length > MAX_EVENT_PROCESSORS) {
+            logger.warn('Ignoring event processors beyond the configured maximum', {
+                configuredProcessors: eventProcessors.length,
+                maxProcessors: MAX_EVENT_PROCESSORS,
+            });
+        }
+        for (const processor of eventProcessors.slice(0, MAX_EVENT_PROCESSORS)) {
             client.registerEventProcessor(processor);
+        }
         if (options.sourceMaps) {
             sourceMapResolver.configure({
                 sourceMapPaths: options.sourceMaps.paths ? [...options.sourceMaps.paths] : [],
@@ -498,7 +507,13 @@ export async function activateSDK(remoteClient, response, options, mode = 'cold_
         registerExitPersistenceHandler();
         client.markInitialized();
         filterBufferedEvents(config);
-        await replayBufferedEvents(persistedEvents);
+        // Do not make application readiness wait for queued network delivery. The
+        // persistent store keeps replayed items durable until the server ACKs them.
+        setImmediate(() => {
+            void replayBufferedEvents(persistedEvents).catch(error => {
+                logger.warn('Background offline event replay failed; events remain eligible for a later replay', { error });
+            });
+        });
         adaptivePressure.resetWarmup();
         const pressureSnapshot = adaptivePressure.getSnapshot();
         const quotaSnapshot = quotaController.getSnapshot();
@@ -596,6 +611,8 @@ async function replayBufferedEvents(persisted) {
     if (router && !killswitch?.isSDKDisabled() && persisted.length > 0) {
         let chunkCount = 0;
         for (let index = 0; index < persisted.length; index++) {
+            if (isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped')
+                return;
             const ev = persisted[index];
             if (ev && typeof ev === 'object' && 'type' in ev) {
                 if (!router.send(ev)) {
@@ -622,9 +639,14 @@ async function replayBufferedEvents(persisted) {
             }
         }
     }
+    if (isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped')
+        return;
     const buffered = eventQueue.drainAll();
     for (let index = 0; index < buffered.length; index++) {
-        processEvent(buffered[index]);
+        const accepted = processEvent(buffered[index]);
+        if (!accepted && (isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped')) {
+            persistentStorage.persist(buffered[index]);
+        }
         if ((index + 1) % 100 === 0) {
             await new Promise(resolve => setImmediate(resolve));
         }

@@ -1,0 +1,608 @@
+"use strict";
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+var security_scrubber_exports = {};
+__export(security_scrubber_exports, {
+  SecurityScrubber: () => SecurityScrubber
+});
+module.exports = __toCommonJS(security_scrubber_exports);
+var import_logger = require("../utils/logger.js");
+var import_node_net = require("node:net");
+var import_sanitizer = require("./sanitizer.js");
+const REDACTED = "[Redacted]";
+const TRUNCATED = "[Truncated]";
+const MAX_SCRUB_NODES_PER_EVENT = 2e3;
+const MAX_SCRUB_COLLECTION_ITEMS = 500;
+const MAX_SCRUB_TOTAL_STRING_CHARS = 512 * 1024;
+const SYSTEM_ID_KEYS = /* @__PURE__ */ new Set([
+  "type",
+  "eventId",
+  "traceId",
+  "spanId",
+  "parentSpanId",
+  "requestId",
+  "sessionId",
+  "userId",
+  "fingerprint",
+  "timestamp",
+  "startTime",
+  "endTime",
+  "duration",
+  "exclusiveDuration",
+  "latency",
+  "statusCode",
+  "status",
+  "http.status_code",
+  "status_code",
+  "error.code",
+  "kind",
+  "method",
+  "severity",
+  "level",
+  "metricName",
+  "metricType",
+  "profileType",
+  "monitorSlug",
+  "handled",
+  "classification",
+  "mechanism"
+]);
+class SecurityScrubber {
+  static instance = null;
+  captureConfig;
+  scrubbingConfig;
+  piiConfig;
+  destroyed = false;
+  // Pre-compiled sets for O(1) lookups. Headers and the unified `fields`
+  // list each get their own lowercased Set so callers can avoid recomputing
+  // them on every event.
+  sensitiveHeaders;
+  sensitiveFields;
+  normalizedHeaders;
+  normalizedFields;
+  maxDepth = 10;
+  keySensitivityCache = /* @__PURE__ */ new Map();
+  static MAX_CACHE_SIZE = 2e3;
+  // PII patterns
+  static EMAIL_PATTERN = /(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+  // Delimiters are optional but bounded; an unbounded whitespace quantifier
+  // here allowed a hostile run of spaces to trigger catastrophic backtracking.
+  static PHONE_PATTERN = /(?<![a-zA-Z0-9])((?:\+?1[-. ]?)?\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4})(?![a-zA-Z0-9])/g;
+  static IPV4_PATTERN = /\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b/g;
+  static BRACKETED_IPV6_PATTERN = /\[([0-9A-Fa-f:.]+)(%[0-9A-Za-z_.-]+)?\](?::\d{1,5})?/g;
+  static IPV6_CANDIDATE_PATTERN = /(?<![0-9A-Za-z])([0-9A-Fa-f:.]+(?:%[0-9A-Za-z_.-]+)?)(?![0-9A-Za-z])/g;
+  // Credit Card Primary Account Numbers: 13-19 digits, formatted (4-4-4-4, 4-6-5) or contiguous
+  static CREDIT_CARD_PATTERN = /(?<!\d)(?:\d{4}[-\s]\d{4}[-\s]\d{4}[-\s]\d{1,4}|\d{4}[-\s]\d{6}[-\s]\d{4,5}|\d{13,19})(?!\d)/g;
+  // US Social Security Numbers (Area != 000, 666, 900-999; Group != 00; Serial != 0000)
+  static SSN_PATTERN = /(?<!\d)(?!000|666|9\d{2})(\d{3})[- ](?!00)(\d{2})[- ](?!0000)(\d{4})(?!\d)/g;
+  /**
+   * Validate a credit card Primary Account Number (PAN) using the Luhn mod-10 algorithm.
+   */
+  static isValidLuhn(digits) {
+    if (digits.length < 13 || digits.length > 19) return false;
+    let sum = 0;
+    let shouldDouble = false;
+    for (let i = digits.length - 1; i >= 0; i--) {
+      let digit = parseInt(digits.charAt(i), 10);
+      if (Number.isNaN(digit)) return false;
+      if (shouldDouble) {
+        digit *= 2;
+        if (digit > 9) digit -= 9;
+      }
+      sum += digit;
+      shouldDouble = !shouldDouble;
+    }
+    return sum % 10 === 0;
+  }
+  constructor(config) {
+    this.captureConfig = { ...config.capture };
+    this.scrubbingConfig = { ...config.scrubbing };
+    this.piiConfig = { ...config.piiDetection };
+    this.maxDepth = config.scrubbing?.maxDepth ?? 10;
+    this.sensitiveHeaders = new Set(config.scrubbing.headers.map((h) => h.toLowerCase()));
+    this.sensitiveFields = new Set(config.scrubbing.fields.map((f) => f.toLowerCase()));
+    this.normalizedHeaders = new Set(config.scrubbing.headers.map((h) => h.toLowerCase().replace(/[-_]/g, "")));
+    this.normalizedFields = new Set(config.scrubbing.fields.map((f) => f.toLowerCase().replace(/[-_]/g, "")));
+  }
+  getPrivacyConfig() {
+    return {
+      capture: { ...this.captureConfig },
+      scrubbing: {
+        enabled: this.scrubbingConfig.enabled,
+        headers: [...this.sensitiveHeaders],
+        fields: [...this.sensitiveFields],
+        maxDepth: this.maxDepth
+      },
+      piiDetection: { ...this.piiConfig }
+    };
+  }
+  static initialize(config) {
+    if (SecurityScrubber.instance) {
+      SecurityScrubber.instance.destroy();
+    }
+    SecurityScrubber.instance = new SecurityScrubber(config);
+    return SecurityScrubber.instance;
+  }
+  static getInstance() {
+    return SecurityScrubber.instance;
+  }
+  /**
+   * Scrub an event. Returns a new event with sensitive data redacted.
+   * Never mutates the original event. Never throws.
+   */
+  scrub(event) {
+    if (this.destroyed) return event;
+    try {
+      const clone = { ...event };
+      const budget = {
+        remainingNodes: MAX_SCRUB_NODES_PER_EVENT,
+        remainingStringChars: MAX_SCRUB_TOTAL_STRING_CHARS
+      };
+      const hasHeaderRules = this.scrubbingConfig.enabled && this.sensitiveHeaders.size > 0;
+      const hasFieldRules = this.scrubbingConfig.enabled && this.sensitiveFields.size > 0;
+      if (hasHeaderRules && "headers" in clone && typeof clone["headers"] === "object" && clone["headers"] !== null) {
+        clone["headers"] = this.scrubHeaders(clone["headers"], budget);
+      }
+      if (hasFieldRules && "query" in clone && typeof clone["query"] === "object" && clone["query"] !== null) {
+        clone["query"] = this.scrubQueryParams(clone["query"], budget);
+      }
+      if (hasFieldRules && "url" in clone && typeof clone["url"] === "string") {
+        const url = clone["url"];
+        clone["url"] = url.length > import_sanitizer.MAX_SCRUB_STRING_LENGTH ? TRUNCATED : this.scrubUrlQueryString(url);
+      }
+      for (const [key, value] of Object.entries(clone)) {
+        if (key === "metadata" || key === "headers" && hasHeaderRules || key === "query" && hasFieldRules || key === "url" && hasFieldRules || SYSTEM_ID_KEYS.has(key) || SecurityScrubber.DANGEROUS_KEYS.has(key)) {
+          if (SecurityScrubber.DANGEROUS_KEYS.has(key)) delete clone[key];
+          continue;
+        }
+        try {
+          clone[key] = this.scrubValueWithBudget(value, 0, /* @__PURE__ */ new WeakSet(), budget, true);
+        } catch (err) {
+          (0, import_logger.getLogger)().warn(
+            `[SecurityScrubber] Dropping unreadable event section "${key}": ${err instanceof Error ? err.message : String(err)}`
+          );
+          delete clone[key];
+        }
+      }
+      return clone;
+    } catch (err) {
+      (0, import_logger.getLogger)().warn(
+        `[SecurityScrubber] Error during scrubbing: ${err instanceof Error ? err.message : String(err)}`
+      );
+      return stripSensitiveSections(event);
+    }
+  }
+  scrubBatch(events) {
+    if (this.destroyed) return events;
+    return events.map((e) => this.scrub(e));
+  }
+  /**
+   * Determine if a field or attribute key matches sensitive field/header rules.
+   * Checks full key as well as trailing component (e.g. `http.request.header.authorization` -> `authorization`).
+   */
+  isKeySensitive(rawKey) {
+    if (!this.scrubbingConfig.enabled) return false;
+    const cached = this.keySensitivityCache.get(rawKey);
+    if (cached !== void 0) return cached;
+    const key = rawKey.toLowerCase();
+    let isSensitive = false;
+    if (this.sensitiveFields.has(key) || this.sensitiveHeaders.has(key)) {
+      isSensitive = true;
+    } else {
+      const normalized = key.replace(/[-_]/g, "");
+      if (this.normalizedFields.has(normalized) || this.normalizedHeaders.has(normalized)) {
+        isSensitive = true;
+      } else {
+        const parts = key.split(/[\.:]/);
+        const lastPart = parts[parts.length - 1];
+        if (lastPart && (this.sensitiveFields.has(lastPart) || this.sensitiveHeaders.has(lastPart))) {
+          isSensitive = true;
+        } else {
+          const wordTokens = rawKey.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+          const nonSecretTokenIndicators = /* @__PURE__ */ new Set(["count", "total", "usage", "prompt", "completion", "consumed", "balance", "remaining"]);
+          const hasCountIndicator = wordTokens.some((w) => nonSecretTokenIndicators.has(w));
+          for (const w of wordTokens) {
+            if (this.sensitiveFields.has(w) || this.sensitiveHeaders.has(w)) {
+              if (w === "token" && hasCountIndicator) {
+                continue;
+              }
+              isSensitive = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (this.keySensitivityCache.size >= SecurityScrubber.MAX_CACHE_SIZE) {
+      const oldestKey = this.keySensitivityCache.keys().next().value;
+      if (oldestKey !== void 0) this.keySensitivityCache.delete(oldestKey);
+    }
+    this.keySensitivityCache.set(rawKey, isSensitive);
+    return isSensitive;
+  }
+  /**
+   * Scrub an arbitrary value (object, array, or string) with the active
+   * field-redaction and PII rules. Used for payload sections that are not
+   * part of the fixed event shape — e.g. `LogEvent.args`,
+   * profile payloads, aggregated trace spans. Returns a new value; never
+   * mutates the input. Never throws.
+   */
+  scrubValue(value, depth = 0, seen = /* @__PURE__ */ new WeakSet()) {
+    return this.scrubValueWithBudget(value, depth, seen, {
+      remainingNodes: MAX_SCRUB_NODES_PER_EVENT,
+      remainingStringChars: MAX_SCRUB_TOTAL_STRING_CHARS
+    });
+  }
+  scrubValueWithBudget(value, depth, seen, budget, failClosed = false) {
+    if (this.destroyed) return value;
+    if (depth > this.maxDepth) return this.scrubbingConfig.enabled ? REDACTED : TRUNCATED;
+    if (budget.remainingNodes <= 0) return TRUNCATED;
+    budget.remainingNodes--;
+    try {
+      if (typeof value === "string") {
+        const allowedChars = Math.min(import_sanitizer.MAX_SCRUB_STRING_LENGTH, budget.remainingStringChars);
+        const truncated = value.length > allowedChars;
+        let str = truncated ? value.slice(0, allowedChars) : value;
+        budget.remainingStringChars -= str.length;
+        if (this.scrubbingConfig.enabled && str.length >= 2 && str.length <= 64 * 1024 && (str.startsWith("{") && str.endsWith("}") && str.includes(":") || str.startsWith("[") && str.endsWith("]") && (str.includes(",") || str.includes('"') || /\d/.test(str)))) {
+          try {
+            const parsed = JSON.parse(str);
+            if (typeof parsed === "object" && parsed !== null) {
+              return JSON.stringify(this.scrubValueWithBudget(parsed, depth + 1, seen, budget));
+            }
+          } catch {
+          }
+        }
+        if (this.piiConfig.enabled) {
+          str = this.scrubPiiInString(str);
+        }
+        if (this.scrubbingConfig.enabled) {
+          const lowerStr = str.toLowerCase();
+          if (lowerStr.includes("bearer")) {
+            str = str.replace(/Bearer\s+[A-Za-z0-9_\-\.]+/gi, "Bearer [Redacted]");
+            str = str.replace(
+              /\b(bearer[-_]token|token[-_]bearer|bearer)[-_][A-Za-z0-9_\-\.]+\b/gi,
+              "[Redacted]"
+            );
+          }
+          if (lowerStr.includes("basic")) {
+            str = str.replace(/Basic\s+[A-Za-z0-9+/=]{10,}/gi, "Basic [Redacted]");
+          }
+          if (str.includes("eyJ")) {
+            str = replaceJwtTokens(str);
+          }
+          if (str.includes("_live_")) {
+            str = str.replace(/\b(sk_live_[0-9a-zA-Z]{24,}|pk_live_[0-9a-zA-Z]{24,}|rk_live_[0-9a-zA-Z]{24,})\b/g, "[Redacted]");
+          }
+          if (str.includes("AKIA")) {
+            str = str.replace(/\b(AKIA[0-9A-Z]{16})\b/g, "[Redacted]");
+          }
+          if (/(?:api[-_]?key|secret|password|token|auth)/i.test(str)) {
+            str = str.replace(
+              /\b(api[-_]?key|api[-_]?secret|access[-_]?token|refresh[-_]?token|client[-_]?secret|password|secret|token|authorization|x-api-key|x-auth-token)\s*([:=])\s*([^\s&,;"']+)/gi,
+              "$1$2[Redacted]"
+            );
+            str = str.replace(
+              /\b(token|secret|password|api[-_]?key)\s+([A-Za-z0-9_\-\.]{8,})/gi,
+              (match, prefix, tokenVal) => {
+                const commonWords = /* @__PURE__ */ new Set(["expired", "invalid", "missing", "revoked", "required", "rejected", "failed", "not", "found", "cannot", "could", "should", "would", "error", "format", "length", "expected", "provided"]);
+                if (commonWords.has(tokenVal.toLowerCase()) && /^[a-z]+$/i.test(tokenVal)) {
+                  return match;
+                }
+                return `${prefix} [Redacted]`;
+              }
+            );
+          }
+        }
+        return truncated ? `${str}\u2026[truncated]` : str;
+      }
+      if (typeof value === "bigint") return value.toString();
+      if (typeof value === "function" || typeof value === "symbol") return "[Unserializable]";
+      if (typeof value !== "object" || value === null) return value;
+      if (value instanceof Date) return value.toISOString();
+      if (value instanceof RegExp) return value.toString();
+      if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+        return `[Binary:${value.byteLength}b]`;
+      }
+      if (seen.has(value)) return "[Circular]";
+      seen.add(value);
+      try {
+        if (Array.isArray(value)) {
+          const limit = Math.min(value.length, MAX_SCRUB_COLLECTION_ITEMS);
+          const result2 = [];
+          for (let index = 0; index < limit && budget.remainingNodes > 0; index++) {
+            result2.push(this.scrubValueWithBudget(value[index], depth + 1, seen, budget));
+          }
+          if (result2.length < value.length) result2.push(TRUNCATED);
+          return result2;
+        }
+        const result = /* @__PURE__ */ Object.create(null);
+        let processed = 0;
+        let truncated = false;
+        for (const key in value) {
+          if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+          if (processed >= MAX_SCRUB_COLLECTION_ITEMS || budget.remainingNodes <= 0) {
+            truncated = true;
+            break;
+          }
+          processed++;
+          const v = value[key];
+          if (SecurityScrubber.DANGEROUS_KEYS.has(key)) continue;
+          if (SYSTEM_ID_KEYS.has(key)) {
+            if (typeof v === "string") {
+              const allowedChars = Math.min(import_sanitizer.MAX_SCRUB_STRING_LENGTH, budget.remainingStringChars);
+              result[key] = v.length > allowedChars ? `${v.slice(0, allowedChars)}\u2026[truncated]` : v;
+              budget.remainingStringChars -= Math.min(v.length, allowedChars);
+            } else if (typeof v === "bigint") {
+              result[key] = v.toString().slice(0, import_sanitizer.MAX_SCRUB_STRING_LENGTH);
+            } else if (typeof v === "function" || typeof v === "symbol") {
+              result[key] = "[Unserializable]";
+            } else if (v !== null && typeof v === "object") {
+              result[key] = this.scrubValueWithBudget(v, depth + 1, seen, budget);
+            } else {
+              result[key] = v;
+            }
+          } else if (this.isKeySensitive(key)) {
+            result[key] = REDACTED;
+          } else {
+            result[key] = this.scrubValueWithBudget(v, depth + 1, seen, budget);
+          }
+        }
+        if (truncated) result["[Truncated]"] = TRUNCATED;
+        return result;
+      } finally {
+        seen.delete(value);
+      }
+    } catch (err) {
+      if (failClosed) throw err;
+      return REDACTED;
+    }
+  }
+  /** Handle config change — hot-swap privacy config. */
+  handleConfigChange(_diff, newConfig) {
+    if (this.destroyed) return;
+    const newPrivacy = newConfig.privacy;
+    this.captureConfig = { ...newPrivacy.capture };
+    this.scrubbingConfig = { ...newPrivacy.scrubbing };
+    this.piiConfig = { ...newPrivacy.piiDetection };
+    this.maxDepth = newPrivacy.scrubbing?.maxDepth ?? 10;
+    this.sensitiveHeaders = new Set(newPrivacy.scrubbing.headers.map((h) => h.toLowerCase()));
+    this.sensitiveFields = new Set(newPrivacy.scrubbing.fields.map((f) => f.toLowerCase()));
+    this.normalizedHeaders = new Set(newPrivacy.scrubbing.headers.map((h) => h.toLowerCase().replace(/[-_]/g, "")));
+    this.normalizedFields = new Set(newPrivacy.scrubbing.fields.map((f) => f.toLowerCase().replace(/[-_]/g, "")));
+    this.keySensitivityCache.clear();
+    (0, import_logger.getLogger)().info("[SecurityScrubber] Config updated");
+  }
+  // ─── Private Scrubbing Methods ────────────────────────────────────────────
+  /**
+   * Object keys we refuse to copy to scrubbed output. Even though the input
+   * arrives via structuredClone (which doesn't preserve the magic
+   * `__proto__` accessor), defense-in-depth: a future serialization
+   * format change or a hand-crafted payload could include these as plain
+   * own properties. Skipping them prevents prototype pollution from
+   * downstream consumers that re-merge our output via Object.assign.
+   */
+  static DANGEROUS_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+  scrubHeaders(headers, budget) {
+    const result = /* @__PURE__ */ Object.create(null);
+    let processed = 0;
+    for (const key in headers) {
+      if (!Object.prototype.hasOwnProperty.call(headers, key)) continue;
+      if (processed >= MAX_SCRUB_COLLECTION_ITEMS || budget.remainingNodes <= 0) {
+        result["[Truncated]"] = TRUNCATED;
+        break;
+      }
+      processed++;
+      const value = headers[key];
+      if (SecurityScrubber.DANGEROUS_KEYS.has(key)) continue;
+      result[key] = this.sensitiveHeaders.has(key.toLowerCase()) ? REDACTED : this.scrubValueWithBudget(value, 0, /* @__PURE__ */ new WeakSet(), budget);
+    }
+    return result;
+  }
+  scrubQueryParams(query, budget) {
+    const result = /* @__PURE__ */ Object.create(null);
+    let processed = 0;
+    for (const key in query) {
+      if (!Object.prototype.hasOwnProperty.call(query, key)) continue;
+      if (processed >= MAX_SCRUB_COLLECTION_ITEMS || budget.remainingNodes <= 0) {
+        result["[Truncated]"] = TRUNCATED;
+        break;
+      }
+      processed++;
+      const value = query[key];
+      if (SecurityScrubber.DANGEROUS_KEYS.has(key)) continue;
+      result[key] = this.sensitiveFields.has(key.toLowerCase()) ? REDACTED : this.scrubValueWithBudget(value, 0, /* @__PURE__ */ new WeakSet(), budget);
+    }
+    return result;
+  }
+  scrubUrlQueryString(url) {
+    try {
+      const parsed = new URL(url, "http://localhost");
+      let changed = false;
+      if (parsed.username || parsed.password) {
+        if (parsed.username) parsed.username = REDACTED;
+        if (parsed.password) parsed.password = REDACTED;
+        changed = true;
+      }
+      for (const [param] of Array.from(parsed.searchParams.entries())) {
+        if (this.isKeySensitive(param)) {
+          parsed.searchParams.set(param, REDACTED);
+          changed = true;
+        }
+      }
+      let res = changed ? parsed.toString().replace(/%5BRedacted%5D/gi, REDACTED) : url;
+      if (this.piiConfig.enabled) {
+        res = this.scrubPiiInString(res);
+      }
+      return res;
+    } catch {
+      return this.piiConfig.enabled ? this.scrubPiiInString(url) : url;
+    }
+  }
+  scrubBodyFields(obj, depth = 0) {
+    if (depth > this.maxDepth) return obj;
+    const result = /* @__PURE__ */ Object.create(null);
+    for (const [key, value] of Object.entries(obj)) {
+      if (SecurityScrubber.DANGEROUS_KEYS.has(key)) continue;
+      if (this.sensitiveFields.has(key.toLowerCase())) {
+        result[key] = REDACTED;
+      } else if (typeof value === "object" && value !== null) {
+        result[key] = Array.isArray(value) ? value.map(
+          (item) => typeof item === "object" && item !== null ? Array.isArray(item) ? this.scrubValue(item, depth + 1) : this.scrubBodyFields(item, depth + 1) : item
+        ) : this.scrubBodyFields(value, depth + 1);
+      } else {
+        result[key] = value;
+      }
+    }
+    return result;
+  }
+  scrubPiiInObject(obj, depth = 0) {
+    if (depth > this.maxDepth) return;
+    for (const key of Object.keys(obj)) {
+      if (SecurityScrubber.DANGEROUS_KEYS.has(key)) continue;
+      const value = obj[key];
+      if (typeof value === "string") {
+        obj[key] = this.scrubPiiInString(value);
+      } else if (typeof value === "object" && value !== null) {
+        if (Array.isArray(value)) {
+          obj[key] = this.scrubPiiInArray(value, depth + 1);
+        } else {
+          this.scrubPiiInObject(value, depth + 1);
+        }
+      }
+    }
+  }
+  scrubPiiInArray(arr, depth = 0) {
+    if (depth > this.maxDepth) return arr;
+    return arr.map((item) => {
+      if (typeof item === "string") {
+        return this.scrubPiiInString(item);
+      }
+      if (Array.isArray(item)) {
+        return this.scrubPiiInArray(item, depth + 1);
+      }
+      if (typeof item === "object" && item !== null) {
+        const copy = { ...item };
+        this.scrubPiiInObject(copy, depth + 1);
+        return copy;
+      }
+      return item;
+    });
+  }
+  scrubPiiInString(str) {
+    let result = str;
+    const hasDigits = /\d/.test(result);
+    if (hasDigits) {
+      if (this.piiConfig.maskCreditCards !== false) {
+        result = result.replace(SecurityScrubber.CREDIT_CARD_PATTERN, (match) => {
+          const raw = match.replace(/[-\s]/g, "");
+          if (raw.length >= 13 && raw.length <= 19 && SecurityScrubber.isValidLuhn(raw)) {
+            return REDACTED;
+          }
+          return match;
+        });
+      }
+      if (this.piiConfig.maskSSNs !== false) {
+        result = result.replace(SecurityScrubber.SSN_PATTERN, REDACTED);
+      }
+      if (this.piiConfig.maskPhones) {
+        let digitCount = 0;
+        for (let i = 0; i < result.length && digitCount < 10; i++) {
+          const ch = result.charCodeAt(i);
+          if (ch >= 48 && ch <= 57) digitCount++;
+        }
+        if (digitCount >= 10) {
+          result = result.replace(SecurityScrubber.PHONE_PATTERN, "[phone]");
+        }
+      }
+    }
+    if (this.piiConfig.maskEmails && result.includes("@")) {
+      result = result.replace(SecurityScrubber.EMAIL_PATTERN, "[email]");
+    }
+    if (this.piiConfig.maskIPs) {
+      if (result.includes(":")) {
+        result = result.replace(
+          SecurityScrubber.BRACKETED_IPV6_PATTERN,
+          (candidate, address) => (0, import_node_net.isIP)(address) === 6 ? "[ip]" : candidate
+        );
+        result = result.replace(SecurityScrubber.IPV6_CANDIDATE_PATTERN, (candidate) => {
+          const address = candidate.includes("%") ? candidate.slice(0, candidate.indexOf("%")) : candidate;
+          if (/^\d{1,2}:\d{2}:\d{2}$/.test(address) || /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(address)) {
+            return candidate;
+          }
+          return (0, import_node_net.isIP)(address) === 6 ? "[ip]" : candidate;
+        });
+      }
+      if (result.includes(".")) {
+        result = result.replace(SecurityScrubber.IPV4_PATTERN, "[ip]");
+      }
+    }
+    return result;
+  }
+  destroy() {
+    this.destroyed = true;
+    this.keySensitivityCache.clear();
+    SecurityScrubber.instance = null;
+  }
+  static reset() {
+    if (SecurityScrubber.instance) {
+      SecurityScrubber.instance.destroy();
+    }
+  }
+}
+function replaceJwtTokens(value) {
+  return value.replace(/[A-Za-z0-9_.-]+/g, (token) => {
+    const firstDot = token.indexOf(".");
+    const secondDot = firstDot < 0 ? -1 : token.indexOf(".", firstDot + 1);
+    if (firstDot < 11 || secondDot < 0 || secondDot === token.length - 1) return token;
+    const header = token.slice(0, firstDot);
+    const payload = token.slice(firstDot + 1, secondDot);
+    const signature = token.slice(secondDot + 1);
+    return header.startsWith("eyJ") && payload.startsWith("eyJ") && header.length >= 11 && payload.length >= 11 && signature.length >= 10 && /^[A-Za-z0-9_-]+$/.test(header) && /^[A-Za-z0-9_-]+$/.test(payload) && /^[A-Za-z0-9_-]+$/.test(signature) ? "[Redacted]" : token;
+  });
+}
+function stripSensitiveSections(event) {
+  const clone = { ...event };
+  for (const key of [
+    "headers",
+    "query",
+    "body",
+    "response",
+    "cookies",
+    "context",
+    "attributes",
+    "tags",
+    "extra",
+    "contexts",
+    "user",
+    "breadcrumbs"
+  ]) {
+    delete clone[key];
+  }
+  if ("args" in clone) clone["args"] = [];
+  if ("events" in clone) clone["events"] = [];
+  if ("profile" in clone) clone["profile"] = REDACTED;
+  if ("stack" in clone) clone["stack"] = [];
+  if (typeof clone["message"] === "string") clone["message"] = REDACTED;
+  if (typeof clone["url"] === "string") clone["url"] = clone["url"].split("?")[0] ?? "";
+  return clone;
+}
+// Annotate the CommonJS export names for ESM import in node:
+0 && (module.exports = {
+  SecurityScrubber
+});

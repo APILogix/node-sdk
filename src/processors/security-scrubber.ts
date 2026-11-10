@@ -18,6 +18,16 @@ import { isIP } from 'node:net'
 import { MAX_SCRUB_STRING_LENGTH } from './sanitizer.js'
 
 const REDACTED = '[Redacted]'
+const TRUNCATED = '[Truncated]'
+const MAX_SCRUB_NODES_PER_EVENT = 2_000
+const MAX_SCRUB_COLLECTION_ITEMS = 500
+const MAX_SCRUB_TOTAL_STRING_CHARS = 512 * 1024
+
+interface ScrubBudget {
+  remainingNodes: number
+  remainingStringChars: number
+}
+
 const SYSTEM_ID_KEYS = new Set([
   'type',
   'eventId',
@@ -59,7 +69,6 @@ export class SecurityScrubber {
   private scrubbingConfig: ScrubbingConfig
   private piiConfig: PiiDetectionConfig
   private destroyed: boolean = false
-  private hasScrubRules: boolean = false
 
   // Pre-compiled sets for O(1) lookups. Headers and the unified `fields`
   // list each get their own lowercased Set so callers can avoid recomputing
@@ -115,7 +124,6 @@ export class SecurityScrubber {
     this.sensitiveFields = new Set(config.scrubbing.fields.map((f: string) => f.toLowerCase()))
     this.normalizedHeaders = new Set(config.scrubbing.headers.map((h: string) => h.toLowerCase().replace(/[-_]/g, '')))
     this.normalizedFields = new Set(config.scrubbing.fields.map((f: string) => f.toLowerCase().replace(/[-_]/g, '')))
-    this.updateHasScrubRules()
   }
 
   getPrivacyConfig(): PrivacyConfig {
@@ -129,20 +137,6 @@ export class SecurityScrubber {
       },
       piiDetection: { ...this.piiConfig },
     }
-  }
-
-  private updateHasScrubRules() {
-    const hasPii = this.piiConfig.enabled && (
-      this.piiConfig.maskEmails ||
-      this.piiConfig.maskPhones ||
-      this.piiConfig.maskIPs ||
-      this.piiConfig.maskCreditCards !== false ||
-      this.piiConfig.maskSSNs !== false
-    )
-    this.hasScrubRules = !!(
-      (this.scrubbingConfig.enabled && (this.sensitiveHeaders.size > 0 || this.sensitiveFields.size > 0)) ||
-      hasPii
-    )
   }
 
   static initialize(config: PrivacyConfig): SecurityScrubber {
@@ -162,77 +156,60 @@ export class SecurityScrubber {
    * Never mutates the original event. Never throws.
    */
   scrub<T extends SDKEvent>(event: T): T {
-    if (this.destroyed || !this.hasScrubRules) return event
+    if (this.destroyed) return event
 
     try {
       const clone = { ...event } as Record<string, unknown>
+      const budget: ScrubBudget = {
+        remainingNodes: MAX_SCRUB_NODES_PER_EVENT,
+        remainingStringChars: MAX_SCRUB_TOTAL_STRING_CHARS,
+      }
 
       const hasHeaderRules = this.scrubbingConfig.enabled && this.sensitiveHeaders.size > 0
       const hasFieldRules = this.scrubbingConfig.enabled && this.sensitiveFields.size > 0
-      const hasPiiRules = this.piiConfig.enabled && (
-        this.piiConfig.maskEmails ||
-        this.piiConfig.maskPhones ||
-        this.piiConfig.maskIPs ||
-        this.piiConfig.maskCreditCards !== false ||
-        this.piiConfig.maskSSNs !== false
-      )
-      const needsDeepScrub = hasFieldRules || hasHeaderRules || hasPiiRules
-
-      // Shallow clone objects that we'll mutate — but only when we actually
-      // have rules that require inspecting them. Previously these clones
-      // ran unconditionally, wasting CPU and allocations for large payloads
-      // when only header scrubbing was configured.
-      if (hasHeaderRules && 'headers' in clone && typeof clone['headers'] === 'object' && clone['headers'] !== null) {
-        clone['headers'] = { ...(clone['headers'] as Record<string, unknown>) }
-      }
-      if (hasFieldRules && 'query' in clone && typeof clone['query'] === 'object' && clone['query'] !== null) {
-        clone['query'] = { ...(clone['query'] as Record<string, unknown>) }
-      }
-      if (needsDeepScrub) {
-        if ('context' in clone && typeof clone['context'] === 'object' && clone['context'] !== null) {
-          clone['context'] = { ...(clone['context'] as Record<string, unknown>) }
-        }
-        if ('attributes' in clone && typeof clone['attributes'] === 'object' && clone['attributes'] !== null) {
-          clone['attributes'] = { ...(clone['attributes'] as Record<string, unknown>) }
-        }
-        if ('body' in clone && typeof clone['body'] === 'object' && clone['body'] !== null && !Array.isArray(clone['body'])) {
-          clone['body'] = { ...(clone['body'] as Record<string, unknown>) }
-        }
-      }
-
       // Scrub headers
       if (hasHeaderRules && 'headers' in clone && typeof clone['headers'] === 'object' && clone['headers'] !== null) {
-        clone['headers'] = this.scrubHeaders(clone['headers'] as Record<string, unknown>)
+        clone['headers'] = this.scrubHeaders(clone['headers'] as Record<string, unknown>, budget)
       }
 
       // Scrub query params
       if (hasFieldRules && 'query' in clone && typeof clone['query'] === 'object' && clone['query'] !== null) {
-        clone['query'] = this.scrubQueryParams(clone['query'] as Record<string, unknown>)
+        clone['query'] = this.scrubQueryParams(clone['query'] as Record<string, unknown>, budget)
       }
 
       // Scrub URL query string
       if (hasFieldRules && 'url' in clone && typeof clone['url'] === 'string') {
-        clone['url'] = this.scrubUrlQueryString(clone['url'] as string)
+        const url = clone['url'] as string
+        clone['url'] = url.length > MAX_SCRUB_STRING_LENGTH
+          ? TRUNCATED
+          : this.scrubUrlQueryString(url)
       }
 
       // Deep-copy and scrub every payload section, including scope-provided
       // `extra`, `contexts`, `rootSpan`, and embedded `spans`. This prevents sensitive keys from escaping
       // merely because a new event field was added, and preserves caller
       // immutability for nested objects/arrays.
-      if (needsDeepScrub) {
-        for (const [key, value] of Object.entries(clone)) {
-          if (
-            key === 'metadata' ||
-            key === 'headers' ||
-            key === 'query' ||
-            key === 'url' ||
-            SYSTEM_ID_KEYS.has(key) ||
-            SecurityScrubber.DANGEROUS_KEYS.has(key)
-          ) {
-            if (SecurityScrubber.DANGEROUS_KEYS.has(key)) delete clone[key]
-            continue
-          }
-          clone[key] = this.scrubValue(value)
+      for (const [key, value] of Object.entries(clone)) {
+        if (
+          key === 'metadata' ||
+          (key === 'headers' && hasHeaderRules) ||
+          (key === 'query' && hasFieldRules) ||
+          (key === 'url' && hasFieldRules) ||
+          SYSTEM_ID_KEYS.has(key) ||
+          SecurityScrubber.DANGEROUS_KEYS.has(key)
+        ) {
+          if (SecurityScrubber.DANGEROUS_KEYS.has(key)) delete clone[key]
+          continue
+        }
+        try {
+          clone[key] = this.scrubValueWithBudget(value, 0, new WeakSet<object>(), budget, true)
+        } catch (err) {
+          // Fail closed: drop an unreadable section rather than emit a placeholder
+          // that could stand in for a partially scrubbed payload.
+          getLogger().warn(
+            `[SecurityScrubber] Dropping unreadable event section "${key}": ${err instanceof Error ? err.message : String(err)}`
+          )
+          delete clone[key]
         }
       }
 
@@ -246,7 +223,7 @@ export class SecurityScrubber {
   }
 
   scrubBatch<T extends SDKEvent>(events: T[]): T[] {
-    if (this.destroyed || !this.hasScrubRules) return events
+    if (this.destroyed) return events
     return events.map(e => this.scrub(e))
   }
 
@@ -313,13 +290,30 @@ export class SecurityScrubber {
    * mutates the input. Never throws.
    */
   scrubValue(value: unknown, depth: number = 0, seen: WeakSet<object> = new WeakSet()): unknown {
-    if (this.destroyed || !this.hasScrubRules) return value
-    if (depth > this.maxDepth) return REDACTED
+    return this.scrubValueWithBudget(value, depth, seen, {
+      remainingNodes: MAX_SCRUB_NODES_PER_EVENT,
+      remainingStringChars: MAX_SCRUB_TOTAL_STRING_CHARS,
+    })
+  }
+
+  private scrubValueWithBudget(
+    value: unknown,
+    depth: number,
+    seen: WeakSet<object>,
+    budget: ScrubBudget,
+    failClosed: boolean = false,
+  ): unknown {
+    if (this.destroyed) return value
+    if (depth > this.maxDepth) return this.scrubbingConfig.enabled ? REDACTED : TRUNCATED
+    if (budget.remainingNodes <= 0) return TRUNCATED
+    budget.remainingNodes--
 
     try {
       if (typeof value === 'string') {
-        const truncated = value.length > MAX_SCRUB_STRING_LENGTH
-        let str = truncated ? value.slice(0, MAX_SCRUB_STRING_LENGTH) : value
+        const allowedChars = Math.min(MAX_SCRUB_STRING_LENGTH, budget.remainingStringChars)
+        const truncated = value.length > allowedChars
+        let str = truncated ? value.slice(0, allowedChars) : value
+        budget.remainingStringChars -= str.length
 
         if (
           this.scrubbingConfig.enabled &&
@@ -331,7 +325,7 @@ export class SecurityScrubber {
           try {
             const parsed = JSON.parse(str)
             if (typeof parsed === 'object' && parsed !== null) {
-              return JSON.stringify(this.scrubValue(parsed, depth + 1, seen))
+              return JSON.stringify(this.scrubValueWithBudget(parsed, depth + 1, seen, budget))
             }
           } catch {
             // Not valid JSON, continue with string pattern scrubbing
@@ -382,6 +376,7 @@ export class SecurityScrubber {
         return truncated ? `${str}…[truncated]` : str
       }
       if (typeof value === 'bigint') return value.toString()
+      if (typeof value === 'function' || typeof value === 'symbol') return '[Unserializable]'
       if (typeof value !== 'object' || value === null) return value
 
       if (value instanceof Date) return value.toISOString()
@@ -394,24 +389,53 @@ export class SecurityScrubber {
       seen.add(value)
       try {
         if (Array.isArray(value)) {
-          return value.map(item => this.scrubValue(item, depth + 1, seen))
+          const limit = Math.min(value.length, MAX_SCRUB_COLLECTION_ITEMS)
+          const result: unknown[] = []
+          for (let index = 0; index < limit && budget.remainingNodes > 0; index++) {
+            result.push(this.scrubValueWithBudget(value[index], depth + 1, seen, budget))
+          }
+          if (result.length < value.length) result.push(TRUNCATED)
+          return result
         }
         const result: Record<string, unknown> = Object.create(null)
-        for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+        let processed = 0
+        let truncated = false
+        for (const key in value as Record<string, unknown>) {
+          if (!Object.prototype.hasOwnProperty.call(value, key)) continue
+          if (processed >= MAX_SCRUB_COLLECTION_ITEMS || budget.remainingNodes <= 0) {
+            truncated = true
+            break
+          }
+          processed++
+          const v = (value as Record<string, unknown>)[key]
           if (SecurityScrubber.DANGEROUS_KEYS.has(key)) continue
           if (SYSTEM_ID_KEYS.has(key)) {
-            result[key] = typeof v === 'bigint' ? v.toString() : v
+            if (typeof v === 'string') {
+              const allowedChars = Math.min(MAX_SCRUB_STRING_LENGTH, budget.remainingStringChars)
+              result[key] = v.length > allowedChars ? `${v.slice(0, allowedChars)}…[truncated]` : v
+              budget.remainingStringChars -= Math.min(v.length, allowedChars)
+            } else if (typeof v === 'bigint') {
+              result[key] = v.toString().slice(0, MAX_SCRUB_STRING_LENGTH)
+            } else if (typeof v === 'function' || typeof v === 'symbol') {
+              result[key] = '[Unserializable]'
+            } else if (v !== null && typeof v === 'object') {
+              result[key] = this.scrubValueWithBudget(v, depth + 1, seen, budget)
+            } else {
+              result[key] = v
+            }
           } else if (this.isKeySensitive(key)) {
             result[key] = REDACTED
           } else {
-            result[key] = this.scrubValue(v, depth + 1, seen)
+            result[key] = this.scrubValueWithBudget(v, depth + 1, seen, budget)
           }
         }
+        if (truncated) result['[Truncated]'] = TRUNCATED
         return result
       } finally {
         seen.delete(value)
       }
-    } catch {
+    } catch (err) {
+      if (failClosed) throw err
       return REDACTED
     }
   }
@@ -431,8 +455,6 @@ export class SecurityScrubber {
     this.normalizedHeaders = new Set(newPrivacy.scrubbing.headers.map((h: string) => h.toLowerCase().replace(/[-_]/g, '')))
     this.normalizedFields = new Set(newPrivacy.scrubbing.fields.map((f: string) => f.toLowerCase().replace(/[-_]/g, '')))
     this.keySensitivityCache.clear()
-    this.updateHasScrubRules()
-
     getLogger().info('[SecurityScrubber] Config updated')
   }
 
@@ -448,20 +470,40 @@ export class SecurityScrubber {
    */
   private static readonly DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
-  private scrubHeaders(headers: Record<string, unknown>): Record<string, unknown> {
+  private scrubHeaders(headers: Record<string, unknown>, budget: ScrubBudget): Record<string, unknown> {
     const result: Record<string, unknown> = Object.create(null)
-    for (const [key, value] of Object.entries(headers)) {
+    let processed = 0
+    for (const key in headers) {
+      if (!Object.prototype.hasOwnProperty.call(headers, key)) continue
+      if (processed >= MAX_SCRUB_COLLECTION_ITEMS || budget.remainingNodes <= 0) {
+        result['[Truncated]'] = TRUNCATED
+        break
+      }
+      processed++
+      const value = headers[key]
       if (SecurityScrubber.DANGEROUS_KEYS.has(key)) continue
-      result[key] = this.sensitiveHeaders.has(key.toLowerCase()) ? REDACTED : value
+      result[key] = this.sensitiveHeaders.has(key.toLowerCase())
+        ? REDACTED
+        : this.scrubValueWithBudget(value, 0, new WeakSet<object>(), budget)
     }
     return result
   }
 
-  private scrubQueryParams(query: Record<string, unknown>): Record<string, unknown> {
+  private scrubQueryParams(query: Record<string, unknown>, budget: ScrubBudget): Record<string, unknown> {
     const result: Record<string, unknown> = Object.create(null)
-    for (const [key, value] of Object.entries(query)) {
+    let processed = 0
+    for (const key in query) {
+      if (!Object.prototype.hasOwnProperty.call(query, key)) continue
+      if (processed >= MAX_SCRUB_COLLECTION_ITEMS || budget.remainingNodes <= 0) {
+        result['[Truncated]'] = TRUNCATED
+        break
+      }
+      processed++
+      const value = query[key]
       if (SecurityScrubber.DANGEROUS_KEYS.has(key)) continue
-      result[key] = this.sensitiveFields.has(key.toLowerCase()) ? REDACTED : value
+      result[key] = this.sensitiveFields.has(key.toLowerCase())
+        ? REDACTED
+        : this.scrubValueWithBudget(value, 0, new WeakSet<object>(), budget)
     }
     return result
   }

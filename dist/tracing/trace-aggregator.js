@@ -40,12 +40,14 @@ import { getLogger } from '../utils/logger.js';
 import { processEvent } from '../core/event-pipeline.js';
 import { spanDurationTracker } from './span-duration.js';
 import { generateId } from '../utils/uuid.js';
+const MAX_TOTAL_BUFFERED_SPANS = 10_000;
 // ─── TraceAggregator ────────────────────────────────────────────────────────
 export class TraceAggregator {
     pending = new Map();
     finalizedTraces = new Set();
     finalizedOrder = [];
     maxFinalizedHistory = 10_000;
+    bufferedSpanCount = 0;
     maxPendingTraces;
     orphanTimeoutMs;
     sweepIntervalMs;
@@ -116,26 +118,7 @@ export class TraceAggregator {
             });
             return;
         }
-        let trace = this.pending.get(traceId);
-        if (!trace) {
-            if (this.pending.size >= this.maxPendingTraces) {
-                this.evictOldest();
-            }
-            trace = {
-                traceId,
-                state: 'OPEN',
-                activeSpanCount: 0,
-                rootEnded: false,
-                lastActivityAt: Date.now(),
-                finalizationDeadline: null,
-                spans: new Map(),
-                rootSpan: null,
-                createdAt: Date.now(),
-                quiescingTimer: null,
-                deadlineTimer: null,
-            };
-            this.pending.set(traceId, trace);
-        }
+        const trace = this.getOrCreateTrace(traceId);
         trace.activeSpanCount++;
         trace.lastActivityAt = Date.now();
         // If new span starts while quiescing, cancel quiescing and return to active state!
@@ -294,25 +277,14 @@ export class TraceAggregator {
             return;
         }
         let trace = this.pending.get(traceId);
-        if (!trace) {
-            if (this.pending.size >= this.maxPendingTraces) {
-                this.evictOldest();
-            }
-            trace = {
-                traceId,
-                state: 'OPEN',
-                activeSpanCount: 0,
-                rootEnded: false,
-                lastActivityAt: Date.now(),
-                finalizationDeadline: null,
-                spans: new Map(),
-                rootSpan: null,
-                createdAt: Date.now(),
-                quiescingTimer: null,
-                deadlineTimer: null,
-            };
-            this.pending.set(traceId, trace);
+        if (!trace?.spans.has(spanId) && this.bufferedSpanCount >= MAX_TOTAL_BUFFERED_SPANS) {
+            this.evictOldest();
+            trace = this.pending.get(traceId);
         }
+        if (!trace)
+            trace = this.getOrCreateTrace(traceId);
+        if (!trace.spans.has(spanId))
+            this.bufferedSpanCount++;
         trace.spans.set(spanId, spanEvent);
         trace.lastActivityAt = Date.now();
         // Root span detection
@@ -390,6 +362,28 @@ export class TraceAggregator {
         return trace ? trace.state : 'UNKNOWN';
     }
     // ─── Private ──────────────────────────────────────────────────────────────
+    getOrCreateTrace(traceId) {
+        const existing = this.pending.get(traceId);
+        if (existing)
+            return existing;
+        if (this.pending.size >= this.maxPendingTraces)
+            this.evictOldest();
+        const created = {
+            traceId,
+            state: 'OPEN',
+            activeSpanCount: 0,
+            rootEnded: false,
+            lastActivityAt: Date.now(),
+            finalizationDeadline: null,
+            spans: new Map(),
+            rootSpan: null,
+            createdAt: Date.now(),
+            quiescingTimer: null,
+            deadlineTimer: null,
+        };
+        this.pending.set(traceId, created);
+        return created;
+    }
     /**
      * Build the span tree, evaluate tail-sampling, and emit or discard the trace.
      */
@@ -417,6 +411,7 @@ export class TraceAggregator {
         trace.state = 'FINALIZED';
         // Remove from pending before processing to prevent re-entry
         this.pending.delete(traceId);
+        this.bufferedSpanCount = Math.max(0, this.bufferedSpanCount - trace.spans.size);
         this.markFinalized(traceId);
         // Clean up span duration tracker synchronously to avoid timer handle churn under load
         try {
@@ -463,28 +458,10 @@ export class TraceAggregator {
             const rootAggregated = this.buildTree(rootSpanEvent, childrenByParent, visitedSpanIds);
             // Ensure all collected spans are included in the trace tree even if an intermediate parent was dropped or filtered upstream
             if (visitedSpanIds.size < spans.length) {
-                let unvisited = spans.filter(s => !visitedSpanIds.has(s.spanId));
-                while (unvisited.length > 0) {
-                    const unvisitedIds = new Set(unvisited.map(s => s.spanId));
-                    let nextBatch = unvisited.filter(s => {
-                        const pid = s.parentSpanId;
-                        return !pid || !unvisitedIds.has(pid);
-                    });
-                    if (nextBatch.length === 0) {
-                        nextBatch = [unvisited.reduce((earliest, s) => {
-                                const eStart = earliest.startTime ?? 0;
-                                const sStart = s.startTime ?? 0;
-                                return sStart < eStart ? s : earliest;
-                            })];
+                for (const orphan of spans) {
+                    if (!visitedSpanIds.has(orphan.spanId)) {
+                        rootAggregated.children.push(this.buildTree(orphan, childrenByParent, visitedSpanIds));
                     }
-                    nextBatch.sort((a, b) => (a.startTime ?? 0) - (b.startTime ?? 0));
-                    for (const orphan of nextBatch) {
-                        if (!visitedSpanIds.has(orphan.spanId)) {
-                            const orphanTree = this.buildTree(orphan, childrenByParent, visitedSpanIds);
-                            rootAggregated.children.push(orphanTree);
-                        }
-                    }
-                    unvisited = spans.filter(s => !visitedSpanIds.has(s.spanId));
                 }
                 rootAggregated.children.sort((a, b) => a.startTime - b.startTime);
             }
@@ -569,45 +546,61 @@ export class TraceAggregator {
      * children index. Children lists are already sorted by startTime.
      */
     buildTree(rootEvent, childrenByParent, visited) {
-        const rootSpanId = rootEvent.spanId;
-        if (visited) {
-            visited.add(rootSpanId);
-        }
-        // Find direct children of this span — O(1) lookup
-        const rawChildren = childrenByParent.get(rootSpanId) ?? [];
-        const children = rawChildren
-            .filter(child => !visited || !visited.has(child.spanId))
-            .map(child => this.buildTree(child, childrenByParent, visited));
-        const rawStartTime = rootEvent.startTime;
-        const rawEndTime = rootEvent.endTime;
-        let startTime = rawStartTime;
-        let endTime = rawEndTime;
-        if (children.length > 0) {
-            for (const child of children) {
+        const visitedSpanIds = visited ?? new Set();
+        const createNode = (event) => ({
+            spanId: event.spanId,
+            traceId: event.traceId,
+            parentSpanId: event.parentSpanId,
+            name: event.name,
+            kind: event.kind,
+            startTime: event.startTime,
+            endTime: event.endTime,
+            duration: event.duration ?? 0,
+            exclusiveDuration: event.exclusiveDuration,
+            status: event.status,
+            statusMessage: event.statusMessage,
+            attributes: event.attributes,
+            events: event.events,
+            links: event.links,
+            children: [],
+        });
+        const root = createNode(rootEvent);
+        visitedSpanIds.add(root.spanId);
+        const stack = [
+            { event: rootEvent, node: root, expanded: false },
+        ];
+        while (stack.length > 0) {
+            const frame = stack.pop();
+            if (!frame.expanded) {
+                const childFrames = [];
+                for (const childEvent of childrenByParent.get(frame.node.spanId) ?? []) {
+                    const childId = childEvent.spanId;
+                    if (visitedSpanIds.has(childId))
+                        continue;
+                    visitedSpanIds.add(childId);
+                    const childNode = createNode(childEvent);
+                    frame.node.children.push(childNode);
+                    childFrames.push({ event: childEvent, node: childNode, expanded: false });
+                }
+                stack.push({ ...frame, expanded: true });
+                for (let index = childFrames.length - 1; index >= 0; index--) {
+                    stack.push(childFrames[index]);
+                }
+                continue;
+            }
+            let startTime = frame.node.startTime;
+            let endTime = frame.node.endTime;
+            for (const child of frame.node.children) {
                 if (child.startTime < startTime)
                     startTime = child.startTime;
                 if (child.endTime > endTime)
                     endTime = child.endTime;
             }
+            frame.node.startTime = startTime;
+            frame.node.endTime = endTime;
+            frame.node.duration = Math.max(frame.node.duration, endTime - startTime);
         }
-        const duration = Math.max(rootEvent.duration ?? 0, endTime - startTime);
-        return {
-            spanId: rootSpanId,
-            traceId: rootEvent.traceId,
-            parentSpanId: rootEvent.parentSpanId,
-            name: rootEvent.name,
-            kind: rootEvent.kind,
-            startTime,
-            endTime,
-            duration,
-            exclusiveDuration: rootEvent.exclusiveDuration,
-            status: rootEvent.status,
-            statusMessage: rootEvent.statusMessage,
-            attributes: rootEvent.attributes,
-            events: rootEvent.events,
-            links: rootEvent.links,
-            children,
-        };
+        return root;
     }
     /**
      * Sweep for orphaned traces that have exceeded the timeout.

@@ -121,6 +121,7 @@ class PersistentStorage {
   private eventTtlMs: number = DEFAULT_EVENT_TTL_MS
   private ioTimeoutMs: number = DEFAULT_IO_TIMEOUT_MS
   private buffer: Event[] = []
+  private bufferHead = 0
   private flushTimer: ReturnType<typeof setTimeout> | null = null
   private eventCount = 0
   private initialized = false
@@ -139,6 +140,41 @@ class PersistentStorage {
   private customDirectoryConfigured = false
   /** Tracks the whole flush operation, including chunked serialization before disk enqueue. */
   private flushChain: Promise<void> = Promise.resolve()
+
+  private get bufferLength(): number {
+    return this.buffer.length - this.bufferHead
+  }
+
+  private bufferSnapshot(): Event[] {
+    return this.buffer.slice(this.bufferHead)
+  }
+
+  private detachBuffer(): Event[] {
+    const events = this.bufferHead === 0 ? this.buffer : this.bufferSnapshot()
+    this.clearBuffer()
+    return events
+  }
+
+  private clearBuffer(): void {
+    this.buffer = []
+    this.bufferHead = 0
+  }
+
+  private removeBufferFront(count: number): void {
+    this.bufferHead += Math.min(Math.max(0, Math.floor(count)), this.bufferLength)
+    if (this.bufferHead >= this.buffer.length) {
+      this.clearBuffer()
+    } else if (this.bufferHead >= 1_024 && this.bufferHead * 2 >= this.buffer.length) {
+      this.buffer = this.buffer.slice(this.bufferHead)
+      this.bufferHead = 0
+    }
+  }
+
+  private prependBuffer(events: readonly Event[]): void {
+    if (events.length === 0) return
+    this.buffer = [...events, ...this.bufferSnapshot()]
+    this.bufferHead = 0
+  }
 
   configure(options: PersistentStorageOptions = {}): void {
     if (options.enabled !== undefined) {
@@ -232,12 +268,12 @@ class PersistentStorage {
   persist(event: Event): void {
     if (!this.initialized || !this.enabled) return
 
-    if (this.buffer.length >= this.maxEvents) {
-      this.buffer.shift()
+    if (this.bufferLength >= this.maxEvents) {
+      this.removeBufferFront(1)
     }
     this.buffer.push(event)
 
-    if (this.buffer.length >= FLUSH_STRINGIFY_CHUNK_SIZE) {
+    if (this.bufferLength >= FLUSH_STRINGIFY_CHUNK_SIZE) {
       void this.flush()
     } else {
       this.scheduleFlush()
@@ -276,15 +312,15 @@ class PersistentStorage {
     if (!this.initialized || !this.enabled || events.length === 0) return
 
     const toAdd = events.length > this.maxEvents ? events.slice(-this.maxEvents) : events
-    const overflow = (this.buffer.length + toAdd.length) - this.maxEvents
+    const overflow = (this.bufferLength + toAdd.length) - this.maxEvents
     if (overflow > 0) {
-      this.buffer.splice(0, overflow)
+      this.removeBufferFront(overflow)
     }
     for (const event of toAdd) {
       this.buffer.push(event)
     }
 
-    if (this.buffer.length >= FLUSH_STRINGIFY_CHUNK_SIZE) {
+    if (this.bufferLength >= FLUSH_STRINGIFY_CHUNK_SIZE) {
       void this.flush()
     } else {
       this.scheduleFlush()
@@ -302,8 +338,8 @@ class PersistentStorage {
       this.flushTimer = null
     }
 
-    const toFlush = [...this.buffer, ...(extraEvents ?? [])]
-    this.buffer.length = 0
+    const toFlush = [...this.bufferSnapshot(), ...(extraEvents ?? [])]
+    this.clearBuffer()
     if (toFlush.length === 0) return
 
     try {
@@ -341,12 +377,11 @@ class PersistentStorage {
 
   private async flushBuffer(): Promise<void> {
 
-    if (this.buffer.length === 0) return
+    if (this.bufferLength === 0) return
 
     // Atomically snapshot and drain the buffer so concurrent flush() calls
     // or newly arriving events do not duplicate or get overwritten.
-    const toFlush = this.buffer
-    this.buffer = []
+    const toFlush = this.detachBuffer()
 
     const logger = getLogger()
     const entries: string[] = []
@@ -403,18 +438,18 @@ class PersistentStorage {
           writeErrors: this.writeErrors,
         })
         this.initialized = false
-        this.buffer.length = 0
+        this.clearBuffer()
         this.persistedIds.clear()
         return
       }
-      const available = Math.max(0, this.maxEvents - this.buffer.length)
+      const available = Math.max(0, this.maxEvents - this.bufferLength)
       if (available > 0) {
-        this.buffer.unshift(...toFlush.slice(toFlush.length - available))
+        this.prependBuffer(toFlush.slice(toFlush.length - available))
       }
       logger.warn('Persistent storage: write failed', {
         error,
         writeErrors: this.writeErrors,
-        bufferedEvents: this.buffer.length,
+        bufferedEvents: this.bufferLength,
       })
     }
   }
@@ -444,9 +479,10 @@ class PersistentStorage {
     )
     if (deliveredIds.size === 0) return
 
-    const beforeBuffer = this.buffer.length
-    this.buffer = this.buffer.filter(event => !deliveredIds.has(event.eventId ?? ''))
-    const removedFromBuffer = beforeBuffer - this.buffer.length
+    const beforeBuffer = this.bufferLength
+    this.buffer = this.bufferSnapshot().filter(event => !deliveredIds.has(event.eventId ?? ''))
+    this.bufferHead = 0
+    const removedFromBuffer = beforeBuffer - this.bufferLength
 
     // In normal operation, batches are delivered without ever being written
     // to disk. Replay and failed sends register IDs here so acknowledged rows
@@ -522,8 +558,8 @@ class PersistentStorage {
         }
 
         for (const id of deliveredIds) this.persistedIds.delete(id)
-        if (activeFileRetained !== null) this.eventCount = activeFileRetained + this.buffer.length
-        else if (!existsSync(this.dataFile)) this.eventCount = this.buffer.length
+        if (activeFileRetained !== null) this.eventCount = activeFileRetained + this.bufferLength
+        else if (!existsSync(this.dataFile)) this.eventCount = this.bufferLength
         this.totalDiscarded += removedFromBuffer + removedFromDisk
         if (this.persistedIds.size === 0) {
           // Keep unrelated backlog IDs already represented in the queue by
@@ -790,7 +826,7 @@ class PersistentStorage {
     return {
       initialized: this.initialized,
       eventCount: this.eventCount,
-      bufferedEvents: this.buffer.length,
+      bufferedEvents: this.bufferLength,
       totalPersisted: this.totalPersisted,
       totalReplayed: this.totalReplayed,
       totalExpired: this.totalExpired,
@@ -811,7 +847,7 @@ class PersistentStorage {
       this.flushTimer = null
     }
 
-    this.buffer = []
+    this.clearBuffer()
     this.eventCount = 0
     this.persistedIds.clear()
 

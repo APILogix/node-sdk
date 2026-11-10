@@ -41,7 +41,7 @@
 import { client } from './client.js';
 import { getRequestContext, getSpanId, getTraceId } from './context.js';
 import { eventQueue } from '../transport/queue.js';
-import { normalizeEvent } from '../processors/normalizer.js';
+import { normalizeEvent, snapshotEvent } from '../processors/normalizer.js';
 import { sanitizeEvent } from '../processors/sanitizer.js';
 import { getLogger } from '../utils/logger.js';
 import { generateId } from '../utils/uuid.js';
@@ -69,6 +69,12 @@ import { sdkConsoleDebug } from '../utils/console-debug.js';
 const PLUGIN_TIMEOUT_MS = 50;
 const EVENT_PROCESSOR_TIMEOUT_MS = 50;
 const DEFAULT_BEFORE_SEND_TIMEOUT_MS = 1_000;
+class AsyncWorkTimeoutError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = 'AsyncWorkTimeoutError';
+    }
+}
 /**
  * Source-context attachment reads files from disk — bound it so slow I/O
  * can never stall the pipeline. On timeout the original frames are kept.
@@ -80,7 +86,7 @@ const SOURCE_MAP_TIMEOUT_MS = 250;
  * the pipeline drains, an unbounded set would exhaust memory; excess events
  * are rejected instead and counted in `pendingPipelineDrops`.
  */
-const MAX_PENDING_PIPELINES = 10_000;
+const MAX_PENDING_PIPELINES = 1_000;
 const pendingPipelines = new Set();
 let pendingPipelineDrops = 0;
 let preInitDrops = 0;
@@ -107,12 +113,14 @@ let pipelineDraining = false;
  */
 export function enqueueEvent(rawEvent) {
     const logger = getLogger();
-    const eventType = rawEvent.type;
-    const eventId = (rawEvent.eventId && typeof rawEvent.eventId === 'string')
-        ? rawEvent.eventId
+    const rawRecord = rawEvent;
+    const rawEventType = rawRecord['type'];
+    const eventType = typeof rawEventType === 'string' ? rawEventType.slice(0, 256) : 'unknown';
+    const rawEventId = rawEvent['eventId'];
+    const eventId = (typeof rawEventId === 'string' && rawEventId.length > 0 && rawEventId.length <= 256)
+        ? rawEventId
         : generateId();
     const internalTelemetry = isInternalTelemetryEvent(rawEvent);
-    const rawRecord = rawEvent;
     const isFatalCrash = rawRecord['type'] === 'error' && (rawRecord['severity'] === 'fatal' ||
         rawRecord['mechanism'] === 'uncaughtException' ||
         (typeof rawRecord['mechanism'] === 'object' && rawRecord['mechanism'] !== null && rawRecord['mechanism']['type'] === 'uncaughtException'));
@@ -141,19 +149,30 @@ export function enqueueEvent(rawEvent) {
     if (killswitchEngine?.isSDKDisabled()) {
         return rejectedReceipt(eventId, 'sdk_disabled_by_killswitch');
     }
+    // Reject saturated work before traversing caller-owned event payloads.
+    if (client.initialized && pendingPipelines.size >= MAX_PENDING_PIPELINES) {
+        pendingPipelineDrops++;
+        if (pendingPipelineDrops === 1 || pendingPipelineDrops % 1000 === 0) {
+            logger.warn('Event rejected — pipeline overloaded', {
+                eventType,
+                maxPending: MAX_PENDING_PIPELINES,
+                totalDrops: pendingPipelineDrops,
+            });
+        }
+        return rejectedReceipt(eventId, 'pipeline_overloaded');
+    }
     // Synchronously resolve context IDs (traceId, spanId, requestId) so correlation groups are accurate
     const ctx = getRequestContext();
-    const traceId = (typeof rawRecord['traceId'] === 'string' && rawRecord['traceId'])
-        ? rawRecord['traceId']
-        : ctx?.traceId ?? getTraceId();
-    const spanId = (typeof rawRecord['spanId'] === 'string' && rawRecord['spanId'])
-        ? rawRecord['spanId']
-        : ctx?.spanId ?? getSpanId();
-    const requestId = (typeof rawRecord['requestId'] === 'string' && rawRecord['requestId'])
-        ? rawRecord['requestId']
-        : ctx?.requestId;
+    const traceId = boundedCorrelationId(rawRecord['traceId'])
+        ?? boundedCorrelationId(ctx?.traceId)
+        ?? boundedCorrelationId(getTraceId());
+    const spanId = boundedCorrelationId(rawRecord['spanId'])
+        ?? boundedCorrelationId(ctx?.spanId)
+        ?? boundedCorrelationId(getSpanId());
+    const requestId = boundedCorrelationId(rawRecord['requestId'])
+        ?? boundedCorrelationId(ctx?.requestId);
     const candidateEvent = {
-        ...rawRecord,
+        ...snapshotEvent(rawEvent),
         eventId,
         ...(traceId ? { traceId } : {}),
         ...(spanId ? { spanId } : {}),
@@ -195,17 +214,6 @@ export function enqueueEvent(rawEvent) {
     const pending = new Promise(resolve => {
         resolveProcessed = resolve;
     });
-    if (pendingPipelines.size >= MAX_PENDING_PIPELINES) {
-        pendingPipelineDrops++;
-        if (pendingPipelineDrops === 1 || pendingPipelineDrops % 1000 === 0) {
-            logger.warn('Event rejected — pipeline overloaded', {
-                eventType,
-                maxPending: MAX_PENDING_PIPELINES,
-                totalDrops: pendingPipelineDrops,
-            });
-        }
-        return rejectedReceipt(eventId, 'pipeline_overloaded');
-    }
     pendingPipelines.add(pending);
     setImmediate(() => {
         processEventAsync(candidateEvent, eventId).then(result => {
@@ -390,11 +398,14 @@ export async function processEventAsync(rawEvent, assignedEventId) {
         // Step 7.5: Sanitize & scrub PII before plugin/user processors observe the event
         const activeScrubber = SecurityScrubber.getInstance();
         event = activeScrubber ? activeScrubber.scrub(event) : sanitizeEvent(event);
+        let extensionResultApplied = false;
         // Plugin event processors
-        for (const plugin of client.plugins) {
+        for (const plugin of [...client.plugins]) {
             if (plugin.processEvent) {
+                let hookPromise;
                 try {
-                    const result = await withTimeout(Promise.resolve(plugin.processEvent(event)), PLUGIN_TIMEOUT_MS, `Plugin processEvent timed out: ${plugin.meta.name}`);
+                    hookPromise = Promise.resolve(plugin.processEvent(snapshotEvent(event)));
+                    const result = await withTimeout(hookPromise, PLUGIN_TIMEOUT_MS, `Plugin processEvent timed out: ${plugin.meta.name}`);
                     if (result === null) {
                         logger.debug('Event dropped by plugin', {
                             pluginName: plugin.meta.name,
@@ -403,9 +414,21 @@ export async function processEventAsync(rawEvent, assignedEventId) {
                         });
                         return false;
                     }
-                    event = result;
+                    event = normalizeEvent(snapshotEvent(result), client.metadata);
+                    extensionResultApplied = true;
                 }
                 catch (pluginError) {
+                    if (pluginError instanceof AsyncWorkTimeoutError) {
+                        client.unregisterPlugin(plugin);
+                        if (hookPromise) {
+                            void hookPromise.then(() => plugin.teardown?.(), () => undefined).catch(teardownError => {
+                                logger.warn('Timed-out plugin teardown failed', {
+                                    pluginName: plugin.meta.name,
+                                    error: teardownError,
+                                });
+                            });
+                        }
+                    }
                     logger.warn('Plugin processEvent threw', {
                         pluginName: plugin.meta.name,
                         error: pluginError,
@@ -414,9 +437,11 @@ export async function processEventAsync(rawEvent, assignedEventId) {
             }
         }
         // User-registered event processors
-        for (const processor of client.eventProcessors) {
+        for (const processor of [...client.eventProcessors]) {
+            let processorPromise;
             try {
-                const result = await withTimeout(Promise.resolve(processor(event)), EVENT_PROCESSOR_TIMEOUT_MS, 'EventProcessor timed out');
+                processorPromise = Promise.resolve(processor(snapshotEvent(event)));
+                const result = await withTimeout(processorPromise, EVENT_PROCESSOR_TIMEOUT_MS, 'EventProcessor timed out');
                 if (result === null) {
                     logger.debug('Event dropped by event processor', {
                         eventType: event.type,
@@ -424,17 +449,26 @@ export async function processEventAsync(rawEvent, assignedEventId) {
                     });
                     return false;
                 }
-                event = result;
+                event = normalizeEvent(snapshotEvent(result), client.metadata);
+                extensionResultApplied = true;
             }
             catch (processorError) {
+                if (processorError instanceof AsyncWorkTimeoutError) {
+                    client.unregisterEventProcessor(processor);
+                    if (processorPromise)
+                        void processorPromise.then(() => undefined, () => undefined);
+                }
                 logger.warn('EventProcessor threw', { error: processorError });
             }
         }
         // beforeSend hook (user-provided)
         const beforeSendTimeoutMs = client.options?.beforeSendTimeoutMs ?? DEFAULT_BEFORE_SEND_TIMEOUT_MS;
-        if (client.options?.beforeSend) {
+        const beforeSend = client.options?.beforeSend;
+        if (beforeSend && !client.isBeforeSendHookDisabled(beforeSend)) {
+            let beforeSendPromise;
             try {
-                const result = await withTimeout(Promise.resolve(client.options.beforeSend(event)), beforeSendTimeoutMs, 'beforeSend timed out');
+                beforeSendPromise = Promise.resolve(beforeSend(snapshotEvent(event)));
+                const result = await withTimeout(beforeSendPromise, beforeSendTimeoutMs, 'beforeSend timed out');
                 if (result === null) {
                     logger.debug('Event dropped by beforeSend', {
                         eventType: event.type,
@@ -445,9 +479,15 @@ export async function processEventAsync(rawEvent, assignedEventId) {
                     }
                     return false;
                 }
-                event = result;
+                event = normalizeEvent(snapshotEvent(result), client.metadata);
+                extensionResultApplied = true;
             }
             catch (beforeSendError) {
+                if (beforeSendError instanceof AsyncWorkTimeoutError) {
+                    client.disableBeforeSendHook(beforeSend);
+                    if (beforeSendPromise)
+                        void beforeSendPromise.then(() => undefined, () => undefined);
+                }
                 logger.warn('beforeSend threw or timed out — dropping event (fail-closed)', { error: beforeSendError });
                 if (errorDedupKey) {
                     errorDeduplicator.delete(errorDedupKey);
@@ -456,10 +496,12 @@ export async function processEventAsync(rawEvent, assignedEventId) {
             }
         }
         // Plugin beforeSend hooks
-        for (const plugin of client.plugins) {
+        for (const plugin of [...client.plugins]) {
             if (plugin.beforeSend) {
+                let hookPromise;
                 try {
-                    const result = await withTimeout(Promise.resolve(plugin.beforeSend(event)), beforeSendTimeoutMs, `Plugin beforeSend timed out: ${plugin.meta.name}`);
+                    hookPromise = Promise.resolve(plugin.beforeSend(snapshotEvent(event)));
+                    const result = await withTimeout(hookPromise, beforeSendTimeoutMs, `Plugin beforeSend timed out: ${plugin.meta.name}`);
                     if (result === null) {
                         logger.debug('Event dropped by plugin beforeSend', {
                             pluginName: plugin.meta.name,
@@ -470,9 +512,21 @@ export async function processEventAsync(rawEvent, assignedEventId) {
                         }
                         return false;
                     }
-                    event = result;
+                    event = normalizeEvent(snapshotEvent(result), client.metadata);
+                    extensionResultApplied = true;
                 }
                 catch (pluginError) {
+                    if (pluginError instanceof AsyncWorkTimeoutError) {
+                        client.unregisterPlugin(plugin);
+                        if (hookPromise) {
+                            void hookPromise.then(() => plugin.teardown?.(), () => undefined).catch(teardownError => {
+                                logger.warn('Timed-out plugin teardown failed', {
+                                    pluginName: plugin.meta.name,
+                                    error: teardownError,
+                                });
+                            });
+                        }
+                    }
                     logger.warn('Plugin beforeSend threw or timed out — dropping event (fail-closed)', {
                         pluginName: plugin.meta.name,
                         error: pluginError,
@@ -483,6 +537,10 @@ export async function processEventAsync(rawEvent, assignedEventId) {
                     return false;
                 }
             }
+        }
+        if (extensionResultApplied) {
+            const boundedEvent = normalizeEvent(snapshotEvent(event), client.metadata);
+            event = activeScrubber ? activeScrubber.scrub(boundedEvent) : sanitizeEvent(boundedEvent);
         }
         event = { ...event, metadata: client.metadata };
         // Step 12.5: Quota check before routing
@@ -531,6 +589,11 @@ function ensureBaseFields(raw, assignedEventId) {
         ? payload.timestamp
         : epochMs();
     return { ...payload, eventId, timestamp };
+}
+function boundedCorrelationId(value) {
+    return typeof value === 'string' && value.length > 0
+        ? value.slice(0, 256)
+        : undefined;
 }
 function isInternalTelemetryEvent(raw) {
     const rec = raw;
@@ -679,7 +742,7 @@ async function withTimeout(promise, timeoutMs, message) {
         return await Promise.race([
             promise,
             new Promise((_, reject) => {
-                timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+                timer = setTimeout(() => reject(new AsyncWorkTimeoutError(message)), timeoutMs);
                 timer.unref?.();
             }),
         ]);

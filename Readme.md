@@ -2,8 +2,8 @@
 
 > Observability SDK for Node.js with optional auto-instrumentation, error capture, distributed tracing, metrics, structured logs, profiling and a bounded offline queue.
 
-[![Version](https://img.shields.io/badge/version-3.3.0-blue.svg)](package.json)
-[![Node](https://img.shields.io/badge/node-%3E%3D18.0.0-green.svg)]()
+[![Version](https://img.shields.io/badge/version-3.3.3-blue.svg)](package.json)
+[![Node](https://img.shields.io/badge/node-%5E18.19.0%20%7C%7C%20%3E%3D20.6.0-green.svg)]()
 [![Module System](https://img.shields.io/badge/module-ESM%20%7C%20CJS%20dynamic%20import-orange.svg)]()
 [![Runtime](https://img.shields.io/badge/runtime-Node.js-purple.svg)]()
 [![License](https://img.shields.io/badge/license-ISC-blue.svg)](package.json)
@@ -98,11 +98,11 @@ Bounded in-memory queues and per-route transport
 
 ## 2. System Requirements & Runtime Compatibility
 
-- **Node.js**: `>= 18.0.0` for the documented SDK API baseline. ESM loader interception needs `--import` and `node:module.register`; use Node `>= 18.19.0` or `>= 20.6.0` for that path. The package ships ESM JavaScript.
+- **Node.js**: `^18.19.0 || >=20.6.0` (enforced via the package `engines` field). ESM loader interception needs `--import` and `node:module.register`. The package ships dual ESM + CommonJS builds.
 - **Bun**: Runtime compatibility and Node-specific loader instrumentation are not declared in package metadata; validate Bun deployments with the integrations you plan to use.
 - **Operating systems and containers**: Use a supported Node.js runtime. Host metrics, filesystem access and loader behavior vary by OS, container permissions and provider.
 - **Deployment models**: Long-lived Node processes and serverless function handlers can use the APIs described here. There is no provider-specific Vercel, Google Cloud Functions or Netlify adapter in this package.
-- **Module Systems**: ESM imports are the native package format. CommonJS applications can use dynamic `import()`; the package does not ship a separate CommonJS build. `require()` of ESM is only supported by newer Node releases and only for synchronous module graphs.
+- **Module Systems**: Dual format. `import` resolves to the native ESM build (`dist/index.js`); `require` resolves to the bundled CommonJS build (`dist/cjs/index.js`), so CommonJS applications can use `require('@lynktrace/node')` directly on every supported Node version.
 - **TypeScript**: `>= 5.0.0` (Complete declarations bundled in `dist/index.d.ts` and `dist/internals.d.ts`)
 
 ---
@@ -139,7 +139,7 @@ bun add @lynktrace/node
 | Express request context and errors | Install `lynktraceMiddleware()` before parsers/routes and `expressErrorHandler()` after routes. |
 | Fastify request context and errors | Register `lynktraceFastifyPlugin` before routes. |
 | Custom business operations or unsupported clients | Add `withSpan()` / `withDbSpan()` around meaningful work; avoid adding spans around calls already auto-instrumented. |
-| CommonJS application | Use `import()` from CJS. Use the ESM `--import` preload for early hooks; do not use `-r`. |
+| CommonJS application | Use `require('@lynktrace/node')` (CJS build). Use the ESM `--import` preload for early hooks. |
 
 ### Approach A: Auto-Instrumentation (Recommended when the libraries are supported)
 - **How to run**: `node --import @lynktrace/node/register dist/server.js` on Node `>=18.19.0` or `>=20.6.0`.
@@ -159,7 +159,7 @@ bun add @lynktrace/node
 
 In modern Node.js using ECMAScript Modules (`"type": "module"` in `package.json` or `.mjs` files), static `import` statements are hoisted by the JavaScript engine before top-level code executes.
 
-The package is published as ESM. For early auto-instrumentation hooks, preload it before importing frameworks and database clients. `--import` is available in Node 18.18+; the SDK's ESM loader-hook fallback is available from Node 18.19+ or 20.6+. On earlier Node 18 releases, use the SDK APIs and framework middleware, but do not expect ESM dependency interception.
+The package ships a native ESM build. For early auto-instrumentation hooks, preload it before importing frameworks and database clients. `--import` is available in Node 18.18+; the SDK's ESM loader-hook fallback is available from Node 18.19+ or 20.6+. On earlier Node 18 releases, use the SDK APIs and framework middleware, but do not expect ESM dependency interception.
 
 #### Recommended Execution:
 Use the `--import` preload flag to ensure auto-instrumentation hooks run before any application dependency is imported:
@@ -213,7 +213,7 @@ app.listen(3000, () => console.log('ESM Server listening on 3000'))
 
 ### 5.2 CommonJS Applications (`.cjs` / CommonJS TypeScript)
 
-The package has `"type": "module"` and its `require` export points to the ESM entrypoint; it does not ship a separate CommonJS build. Use dynamic `import()` from CommonJS so startup works across the documented Node range. Do not use `node -r @lynktrace/node/register`: `-r` loads CommonJS modules, while this preload is ESM.
+Since 3.3.3 the package ships a dual build: `require('@lynktrace/node')` resolves to the bundled CommonJS build (`dist/cjs`), on every supported Node version. The ESM preload (`--import`) remains the recommended way to install early auto-instrumentation hooks; it works for CommonJS applications exactly as for ESM ones.
 
 For early instrumentation, run the CommonJS application with Node's ESM preload flag (Node 18.18+):
 
@@ -233,9 +233,9 @@ Application example (`server.cjs`):
 
 ```javascript
 const express = require('express')
+const { init, lynktraceMiddleware, expressErrorHandler } = require('@lynktrace/node')
 
 async function start() {
-  const { init, lynktraceMiddleware, expressErrorHandler } = await import('@lynktrace/node')
   await init({ apiKey: process.env.LYNKTRACE_API_KEY, applicationName: 'billing-service' })
 
   const app = express()
@@ -252,7 +252,7 @@ start().catch(error => {
 })
 ```
 
-Recent Node releases can synchronously `require()` some ESM modules, but that feature is version-dependent and fails for asynchronous ESM dependency graphs. Dynamic `import()` is the portable CommonJS integration.
+Dynamic `import('@lynktrace/node')` from CommonJS continues to work and resolves to the same public API.
 
 ---
 

@@ -3,12 +3,15 @@ import type { Breadcrumb, BreadcrumbHint } from './breadcrumb.js';
 import type { RemoteConfigResponse } from './config.js';
 /**
  * An EventProcessor transforms or filters events in the processing pipeline.
- * Return the event to pass it through, or return null to drop it.
+ * Return the event to pass it through, or return null to drop it. The hook's
+ * synchronous work runs on the application's event loop and cannot be
+ * interrupted by the SDK; keep it short and move expensive work off-thread.
  */
 export type EventProcessor = (event: SDKEvent) => SDKEvent | null | Promise<SDKEvent | null>;
 /**
  * A BreadcrumbProcessor transforms or filters breadcrumbs.
- * Return the breadcrumb to keep it, or return null to drop it.
+ * Return the breadcrumb to keep it, or return null to drop it. This hook runs
+ * synchronously on the application's event loop and cannot be preempted.
  */
 export type BreadcrumbProcessor = (breadcrumb: Breadcrumb, hint?: BreadcrumbHint) => Breadcrumb | null;
 /**
@@ -43,6 +46,9 @@ export interface PluginContext {
  *
  * Execution order: plugins execute in registration order.
  * Error isolation: a failing plugin does not block other plugins.
+ * Synchronous hook work runs inside the host process on its event loop; the
+ * SDK cannot interrupt a hook that blocks before returning. Keep that work
+ * short and move CPU-heavy operations to a worker thread.
  */
 export interface SDKPlugin {
     /** Plugin identification metadata. */
@@ -71,15 +77,15 @@ export interface SDKPlugin {
      * Called after a batch is successfully sent.
      * Useful for metrics/accounting plugins.
      */
-    afterSend?(events: readonly SDKEvent[]): void;
+    afterSend?(events: readonly SDKEvent[]): void | Promise<void>;
     /**
      * Called before a flush operation begins.
      */
-    beforeFlush?(): void;
+    beforeFlush?(): void | Promise<void>;
     /**
      * Called when a transport error occurs (after retry exhaustion).
      */
-    onTransportError?(error: Error, events: readonly SDKEvent[]): void;
+    onTransportError?(error: Error, events: readonly SDKEvent[]): void | Promise<void>;
     /**
      * Called during SDK shutdown. Clean up resources here.
      * Must complete within the shutdown timeout.

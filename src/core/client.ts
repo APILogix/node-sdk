@@ -25,6 +25,7 @@ class SDKClient {
 
   private readonly pluginRegistry: SDKPlugin[] = []
   private readonly eventProcessorRegistry: EventProcessor[] = []
+  private disabledBeforeSendHooks = new WeakSet<Function>()
 
   private metadataValue: EventMetadata = Object.freeze({
     sdkName: SDK_NAME,
@@ -158,6 +159,7 @@ class SDKClient {
     this.singleFlight.reset()
     this.pluginRegistry.length = 0
     this.eventProcessorRegistry.length = 0
+    this.disabledBeforeSendHooks = new WeakSet<Function>()
     this.breadcrumbBuffer.clear()
   }
 
@@ -213,8 +215,26 @@ class SDKClient {
     this.pluginRegistry.push(plugin)
   }
 
+  unregisterPlugin(plugin: SDKPlugin): void {
+    const index = this.pluginRegistry.indexOf(plugin)
+    if (index >= 0) this.pluginRegistry.splice(index, 1)
+  }
+
   registerEventProcessor(processor: EventProcessor): void {
     this.eventProcessorRegistry.push(processor)
+  }
+
+  unregisterEventProcessor(processor: EventProcessor): void {
+    const index = this.eventProcessorRegistry.indexOf(processor)
+    if (index >= 0) this.eventProcessorRegistry.splice(index, 1)
+  }
+
+  isBeforeSendHookDisabled(hook: Function): boolean {
+    return this.disabledBeforeSendHooks.has(hook)
+  }
+
+  disableBeforeSendHook(hook: Function): void {
+    this.disabledBeforeSendHooks.add(hook)
   }
 
   initBreadcrumbs(capacity: number): void {

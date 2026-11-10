@@ -93,7 +93,7 @@ describe('Pulse SDK — Final Adversarial Initialization, Recovery & Event-Loop 
       await init({ apiKey: testApiKey, initTimeoutMs: 100, initRetries: 0 })
 
       // Construct a deeply nested object (100 levels)
-      let deepObj: Record<string, unknown> = { level: 0 }
+      const deepObj: Record<string, unknown> = { level: 0 }
       let cur = deepObj
       for (let i = 1; i < 100; i++) {
         const next = { level: i }

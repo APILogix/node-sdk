@@ -293,6 +293,9 @@ export class MongooseInstrumentation extends InstrumentationBase {
 
       Query.prototype.exec = function pulsePatchedQueryExec(this: any, op?: any, callback?: any) {
         if (!self.isEnabled() || context.active().getValue(SUPPRESS_NESTED_MONGOOSE_SPANS) || context.active().getValue(SUPPRESS_NESTED_MONGOOSE_SPANS_LEGACY)) {
+          // Forward the caller's argument list verbatim: op/callback are reassigned
+          // below, so a rebuilt argument array would change what exec receives.
+          // eslint-disable-next-line prefer-rest-params
           return origExec.apply(this, arguments as any)
         }
 
@@ -324,6 +327,8 @@ export class MongooseInstrumentation extends InstrumentationBase {
           ...self._baseAttributes(dbName, collectionName, operation, this.model?.db || this.db),
           'db.statement': statement,
         }
+        // Captures the caller's original arguments (pre-mutation of op/callback).
+        // eslint-disable-next-line prefer-rest-params
         const originalArgs = Array.from(arguments as any)
         return self._withMongooseSpan(
           spanName,

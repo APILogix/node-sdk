@@ -213,6 +213,14 @@ export class RemoteConfigClient {
     })
     // Keep startup alive until its bounded result, including top-level await.
     const url = `${this.baseUrl}${CONTROL_PLANE_PATH_PREFIX}${path}`
+    const requestBody = JSON.stringify({})
+    const timestamp = String(Date.now())
+    const requestPath = new URL(url).pathname
+    const bodyHash = sha256(requestBody)
+    const signature = hmacSha256(
+      this.apiKey,
+      `${timestamp}:POST:${requestPath}:${bodyHash}`,
+    )
 
     try {
       const startedAt = Date.now()
@@ -233,9 +241,11 @@ export class RemoteConfigClient {
             'x-lynktrace-internal': '1',
             'x-pulse-internal': '1',
             'X-API-Key': this.apiKey,
+            'x-pulse-timestamp': timestamp,
+            'x-pulse-signature': signature,
             ...(extraHeaders ?? {}),
           },
-          body: JSON.stringify({}),
+          body: requestBody,
           signal: controller.signal,
           redirect: 'manual',
         }),

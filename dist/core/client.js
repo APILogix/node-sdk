@@ -17,6 +17,7 @@ class SDKClient {
     optionsValue = null;
     pluginRegistry = [];
     eventProcessorRegistry = [];
+    disabledBeforeSendHooks = new WeakSet();
     metadataValue = Object.freeze({
         sdkName: SDK_NAME,
         sdkVersion: SDK_VERSION,
@@ -130,6 +131,7 @@ class SDKClient {
         this.singleFlight.reset();
         this.pluginRegistry.length = 0;
         this.eventProcessorRegistry.length = 0;
+        this.disabledBeforeSendHooks = new WeakSet();
         this.breadcrumbBuffer.clear();
     }
     getApiKey() {
@@ -175,8 +177,24 @@ class SDKClient {
         }
         this.pluginRegistry.push(plugin);
     }
+    unregisterPlugin(plugin) {
+        const index = this.pluginRegistry.indexOf(plugin);
+        if (index >= 0)
+            this.pluginRegistry.splice(index, 1);
+    }
     registerEventProcessor(processor) {
         this.eventProcessorRegistry.push(processor);
+    }
+    unregisterEventProcessor(processor) {
+        const index = this.eventProcessorRegistry.indexOf(processor);
+        if (index >= 0)
+            this.eventProcessorRegistry.splice(index, 1);
+    }
+    isBeforeSendHookDisabled(hook) {
+        return this.disabledBeforeSendHooks.has(hook);
+    }
+    disableBeforeSendHook(hook) {
+        this.disabledBeforeSendHooks.add(hook);
     }
     initBreadcrumbs(capacity) {
         this.breadcrumbBuffer = new RingBuffer(capacity);

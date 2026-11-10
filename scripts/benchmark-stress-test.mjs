@@ -50,7 +50,7 @@ function formatMb(bytes) {
 
 async function createBenchmarkServer() {
   let receivedBatches = 0;
-  let receivedEvents = 0;
+  const receivedEvents = 0;
   let receivedBytes = 0;
 
   const server = http.createServer((req, res) => {
@@ -174,8 +174,8 @@ async function runBenchmarkSuite() {
     const tStart = performance.now();
 
     for (let i = 0; i < TOTAL_EVENTS; i++) {
-      let shouldSampleLatency = (i % SAMPLE_RATE === 0);
-      let s0 = shouldSampleLatency ? performance.now() : 0;
+      const shouldSampleLatency = (i % SAMPLE_RATE === 0);
+      const s0 = shouldSampleLatency ? performance.now() : 0;
 
       const mod = i % 10;
       if (mod === 0) {

@@ -287,7 +287,7 @@ async function runHttpLoad(
 
 describe('test_http_load_benchmark_suite: Real HTTP Baseline vs Pulse Comparative Overhead', { timeout: 120_000 }, () => {
   let mockBackend: MockBackendServer
-  let baseline1kResult: BenchmarkTierResult | null = null
+  const baseline1kResult: BenchmarkTierResult | null = null
   let baselineProbeResult: BenchmarkTierResult | null = null
 
   before(async () => {

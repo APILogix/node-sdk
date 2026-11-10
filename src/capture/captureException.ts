@@ -85,7 +85,7 @@ export function captureException(
     const resolvedSeverity: SeverityLevel = severityInput ? severityFromString(severityInput, Severity.Error) : Severity.Error
 
     let statusCode: number | undefined = undefined
-    let statusText: string | undefined = undefined
+    const statusText: string | undefined = undefined
     let method: string | undefined = undefined
     let route: string | undefined = undefined
     let url: string | undefined = undefined

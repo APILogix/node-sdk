@@ -64,7 +64,7 @@ export function captureException(error, severity) {
         }
         const resolvedSeverity = severityInput ? severityFromString(severityInput, Severity.Error) : Severity.Error;
         let statusCode = undefined;
-        let statusText = undefined;
+        const statusText = undefined;
         let method = undefined;
         let route = undefined;
         let url = undefined;

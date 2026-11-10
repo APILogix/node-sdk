@@ -92,7 +92,7 @@ describe('P1: Sampling Decision Tree & Hybrid Sampling Contract', () => {
   })
 
   it('promotes unsampled error trace at tail finalization', () => {
-    let emitted = false
+    const emitted = false
     const aggregator = new TraceAggregator()
 
     const traceId = 'error_candidate_trace_1'

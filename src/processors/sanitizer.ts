@@ -62,10 +62,25 @@ const PII_PATTERNS: ReadonlyArray<{ pattern: RegExp; replacement: string }> = Ob
 ])
 
 const REDACTED = '[REDACTED]'
+const TRUNCATED = '[TRUNCATED]'
 /** Hard bound for synchronous text scrubbing across every fallback path. */
 export const MAX_SCRUB_STRING_LENGTH = 8 * 1024
 const MAX_SANITIZE_DEPTH = 10
 const MAX_OBJECT_KEYS = 200
+const MAX_SANITIZE_NODES = 2_000
+const MAX_SANITIZE_TOTAL_STRING_CHARS = 512 * 1024
+
+interface SanitizeBudget {
+  remainingNodes: number
+  remainingStringChars: number
+}
+
+function createSanitizeBudget(): SanitizeBudget {
+  return {
+    remainingNodes: MAX_SANITIZE_NODES,
+    remainingStringChars: MAX_SANITIZE_TOTAL_STRING_CHARS,
+  }
+}
 
 export interface ScrubberConfig {
   sensitiveHeaders?: string[]
@@ -99,18 +114,18 @@ class ApiPayloadScrubber {
   sanitizeEvent(event: SDKEvent): SDKEvent {
     // 1. Explicit API Payload Governance
     if (event.type === 'request') {
-      this.scrubRequestEvent(event as RequestEvent)
+      this.scrubRequestEvent(event as RequestEvent, createSanitizeBudget())
     } else if (event.type === 'span') {
       this.scrubSpanEvent(event as SpanEvent)
     }
 
     // 2. Deep Object Scrubbing (fallback for context/extra data)
-    return this.sanitizeValue(event, 0) as SDKEvent
+    return this.sanitizeValue(event, 0, createSanitizeBudget()) as SDKEvent
   }
 
-  private scrubRequestEvent(event: RequestEvent): void {
+  private scrubRequestEvent(event: RequestEvent, budget: SanitizeBudget): void {
     if (event.headers) {
-      (event as any).headers = this.sanitizeHeaders(event.headers)
+      (event as any).headers = this.sanitizeHeaders(event.headers, budget)
     }
     if (this.redactRequestBody) {
       if ((event as any).body) {
@@ -136,7 +151,10 @@ class ApiPayloadScrubber {
     }
 
     // Scrub header attributes (e.g., http.request.header.authorization)
-    for (const key of Object.keys(attrs)) {
+    let count = 0
+    for (const key in attrs) {
+      if (!Object.prototype.hasOwnProperty.call(attrs, key)) continue
+      if (count++ >= MAX_OBJECT_KEYS) break
       if (key.startsWith('http.request.header.') || key.startsWith('http.response.header.')) {
         const headerName = key.split('.').pop() || ''
         if (this.isSensitiveHeader(headerName)) {
@@ -149,15 +167,27 @@ class ApiPayloadScrubber {
   /**
    * Sanitize HTTP headers explicitly.
    */
-  sanitizeHeaders(headers: Readonly<Record<string, unknown>>): Record<string, unknown> {
-    const sanitized: Record<string, unknown> = {}
-    for (const [key, value] of Object.entries(headers)) {
+  sanitizeHeaders(
+    headers: Readonly<Record<string, unknown>>,
+    budget: SanitizeBudget = createSanitizeBudget(),
+  ): Record<string, unknown> {
+    const sanitized: Record<string, unknown> = Object.create(null)
+    let count = 0
+    for (const key in headers) {
+      if (!Object.prototype.hasOwnProperty.call(headers, key)) continue
+      if (count >= MAX_OBJECT_KEYS || budget.remainingNodes <= 0) {
+        sanitized['__truncated'] = 'additional headers omitted'
+        break
+      }
+      count++
+      budget.remainingNodes--
+      const value = headers[key]
       if (this.isSensitiveHeader(key) || this.isSensitiveKey(key)) {
         sanitized[key] = REDACTED
       } else if (typeof value === 'string') {
-        sanitized[key] = this.sanitizeString(value)
+        sanitized[key] = this.sanitizeString(value, budget)
       } else {
-        sanitized[key] = value
+        sanitized[key] = this.sanitizeObject(value, 0, new WeakSet<object>(), budget)
       }
     }
     return sanitized
@@ -173,20 +203,19 @@ class ApiPayloadScrubber {
     return DEFAULT_SENSITIVE_KEYS_PATTERN.test(key)
   }
 
-  private sanitizeValue(root: unknown, _depth: number): unknown {
-    if (root === null || root === undefined) return root
-    if (typeof root === 'string') return this.sanitizeString(root)
-    if (typeof root === 'bigint') return root.toString()
-    if (typeof root !== 'object') return root
+  private sanitizeValue(root: unknown, depth: number, budget: SanitizeBudget): unknown {
     const seen = new WeakSet<object>()
-    return this.sanitizeObject(root, 0, seen)
+    return this.sanitizeObject(root, depth, seen, budget)
   }
 
-  private sanitizeObject(value: unknown, depth: number, seen: WeakSet<object>): unknown {
-    if (depth >= MAX_SANITIZE_DEPTH) return value
+  private sanitizeObject(value: unknown, depth: number, seen: WeakSet<object>, budget: SanitizeBudget): unknown {
+    if (budget.remainingNodes <= 0) return TRUNCATED
+    budget.remainingNodes--
+    if (depth >= MAX_SANITIZE_DEPTH) return TRUNCATED
     if (value === null || value === undefined) return value
-    if (typeof value === 'string') return this.sanitizeString(value)
+    if (typeof value === 'string') return this.sanitizeString(value, budget)
     if (typeof value === 'bigint') return value.toString()
+    if (typeof value === 'function' || typeof value === 'symbol') return '[Unserializable]'
     if (typeof value !== 'object') return value
 
     const obj = value as object
@@ -198,59 +227,81 @@ class ApiPayloadScrubber {
     if (obj instanceof Uint8Array) {
       return `[Binary:${obj.byteLength}b]`
     }
-    if (obj instanceof Map || obj instanceof Set) {
-      return Array.from(obj as any)
-    }
     if (seen.has(obj)) return '[Circular]'
     seen.add(obj)
 
     try {
+      if (obj instanceof Map) {
+        const result: unknown[] = []
+        let count = 0
+        for (const [key, nested] of obj) {
+          if (count >= MAX_OBJECT_KEYS || budget.remainingNodes <= 0) break
+          result.push([
+            this.sanitizeObject(key, depth + 1, seen, budget),
+            this.sanitizeObject(nested, depth + 1, seen, budget),
+          ])
+          count++
+        }
+        if (obj.size > count) result.push(TRUNCATED)
+        return result
+      }
+      if (obj instanceof Set) {
+        const result: unknown[] = []
+        let count = 0
+        for (const nested of obj) {
+          if (count >= MAX_OBJECT_KEYS || budget.remainingNodes <= 0) break
+          result.push(this.sanitizeObject(nested, depth + 1, seen, budget))
+          count++
+        }
+        if (obj.size > count) result.push(TRUNCATED)
+        return result
+      }
       if (Array.isArray(value)) {
         const result: unknown[] = []
         const limit = Math.min(value.length, MAX_OBJECT_KEYS)
         for (let i = 0; i < limit; i++) {
-          result.push(this.sanitizeObject(value[i], depth + 1, seen))
+          if (budget.remainingNodes <= 0) break
+          result.push(this.sanitizeObject(value[i], depth + 1, seen, budget))
         }
-        if (value.length > MAX_OBJECT_KEYS) {
-          result.push(`[truncated: ${value.length - MAX_OBJECT_KEYS} more items]`)
+        if (value.length > result.length) {
+          result.push(TRUNCATED)
         }
         return result
       }
 
       const result: Record<string, unknown> = Object.create(null)
-      let entries: [string, unknown][] = []
-      try {
-        entries = Object.entries(value)
-      } catch {
-        return '[Unserializable]'
-      }
-      const limit = Math.min(entries.length, MAX_OBJECT_KEYS)
-      for (let i = 0; i < limit; i++) {
-        const entry = entries[i]
-        if (!entry) continue
-        const [key, nested] = entry
+      let count = 0
+      let truncated = false
+      for (const key in value as Record<string, unknown>) {
+        if (!Object.prototype.hasOwnProperty.call(value, key)) continue
+        if (count >= MAX_OBJECT_KEYS || budget.remainingNodes <= 0) {
+          truncated = true
+          break
+        }
+        count++
         if (!isSafeKey(key)) continue
+        const nested = (value as Record<string, unknown>)[key]
         if (this.isSensitiveKey(key)) {
           result[key] = REDACTED
         } else {
-          result[key] = this.sanitizeObject(nested, depth + 1, seen)
+          result[key] = this.sanitizeObject(nested, depth + 1, seen, budget)
         }
       }
-      if (entries.length > MAX_OBJECT_KEYS) {
-        result['__truncated'] = `${entries.length - MAX_OBJECT_KEYS} more keys`
-      }
+      if (truncated) result['__truncated'] = 'additional keys omitted'
       return result
     } finally {
       seen.delete(obj)
     }
   }
 
-  private sanitizeString(value: string): string {
+  private sanitizeString(value: string, budget: SanitizeBudget): string {
     // Never run regexes against unbounded caller-controlled text. Discard the
     // suffix instead of forwarding it untouched; otherwise secrets beyond the
     // scan window could bypass redaction.
-    const truncated = value.length > MAX_SCRUB_STRING_LENGTH
-    let sanitized = truncated ? value.slice(0, MAX_SCRUB_STRING_LENGTH) : value
+    const allowedChars = Math.min(MAX_SCRUB_STRING_LENGTH, budget.remainingStringChars)
+    const truncated = value.length > allowedChars
+    let sanitized = truncated ? value.slice(0, allowedChars) : value
+    budget.remainingStringChars -= sanitized.length
     // PII_PATTERNS is module-frozen — compiled once, reused across every
     // call. The previous implementation rebuilt the regex array per call
     // which was a measurable hot-path cost when scrubbing breadcrumbs and

@@ -1,9 +1,9 @@
 import { SAFETY_CEILINGS } from './limits.js';
 import type { NormalizedRemoteConfig, SdkIdentityConfig, FeaturesConfig, SamplingConfig, TransportRemoteConfig, LimitsConfig, KillswitchesConfig, PrivacyConfig, InstrumentationConfig, EntitlementsConfig, ConfigMeta, OfflineQueueConfig, ProfilingConfig, ErrorsConfig, TracingConfig, MetricsConfig, LogsConfig, CronsConfig, TransportRouteName, TransportRouteConfig } from '../types/config.js';
-/** Production backend origin used by the SDK control plane. */
-export declare const BACKEND_BASE_URL = "https://api.lynktrace.com";
+/** Local backend origin — SDK control plane targets localhost only. */
+export declare const BACKEND_BASE_URL = "http://127.0.0.1:5000";
 /** Default control-plane API base URL alias. */
-export declare const DEFAULT_API_BASE_URL = "https://api.lynktrace.com";
+export declare const DEFAULT_API_BASE_URL = "http://127.0.0.1:5000";
 /** Resolve the control-plane origin with support for environment overrides. */
 export declare function resolveApiBaseUrl(): string;
 export { SAFETY_CEILINGS };

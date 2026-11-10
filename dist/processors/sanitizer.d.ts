@@ -9,6 +9,10 @@
 import type { SDKEvent } from '../types/event.js';
 /** Hard bound for synchronous text scrubbing across every fallback path. */
 export declare const MAX_SCRUB_STRING_LENGTH: number;
+interface SanitizeBudget {
+    remainingNodes: number;
+    remainingStringChars: number;
+}
 export interface ScrubberConfig {
     sensitiveHeaders?: string[];
     sensitiveKeys?: string[];
@@ -31,7 +35,7 @@ declare class ApiPayloadScrubber {
     /**
      * Sanitize HTTP headers explicitly.
      */
-    sanitizeHeaders(headers: Readonly<Record<string, unknown>>): Record<string, unknown>;
+    sanitizeHeaders(headers: Readonly<Record<string, unknown>>, budget?: SanitizeBudget): Record<string, unknown>;
     private isSensitiveHeader;
     private isSensitiveKey;
     private sanitizeValue;

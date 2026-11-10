@@ -124,6 +124,7 @@ export declare class TraceAggregator {
     private readonly finalizedTraces;
     private readonly finalizedOrder;
     private readonly maxFinalizedHistory;
+    private bufferedSpanCount;
     private readonly maxPendingTraces;
     private readonly orphanTimeoutMs;
     private readonly sweepIntervalMs;
@@ -209,6 +210,7 @@ export declare class TraceAggregator {
      * Get the current state of a trace.
      */
     getTraceState(traceId: string): TraceState | 'UNKNOWN';
+    private getOrCreateTrace;
     /**
      * Build the span tree, evaluate tail-sampling, and emit or discard the trace.
      */

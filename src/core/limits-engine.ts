@@ -114,24 +114,26 @@ export class LimitsEngine {
     maxCount: number,
     maxLength: number,
   ): Record<string, unknown> {
-    const keys = Object.keys(attrs)
-
-    if (keys.length <= maxCount && !keys.some(k => this.needsTruncation(attrs[k], maxLength))) {
-      return attrs
-    }
-
-    const result: Record<string, unknown> = {}
+    const result: Record<string, unknown> = Object.create(null)
     let count = 0
+    let changed = false
+    let omitted = false
 
-    for (const key of keys) {
+    for (const key in attrs) {
+      if (!Object.prototype.hasOwnProperty.call(attrs, key)) continue
       if (count >= maxCount) {
-        getLogger().warn(`[LimitsEngine] Trimmed ${keys.length - maxCount} attributes`)
+        omitted = true
         break
       }
-      result[key] = this.truncateValue(attrs[key], maxLength)
+      const value = attrs[key]
+      const truncated = this.truncateValue(value, maxLength)
+      if (truncated !== value) changed = true
+      result[key] = truncated
       count++
     }
 
+    if (!omitted && !changed) return attrs
+    if (omitted) getLogger().warn('[LimitsEngine] Trimmed attributes beyond the configured limit')
     return result
   }
 

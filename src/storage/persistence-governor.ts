@@ -68,7 +68,8 @@ export class PersistenceGovernor {
   private budgetExceededLogIntervalMs: number
 
   // Sliding window for per-minute budget tracking
-  private readonly persistWindows: Array<{ timestamp: number }> = []
+  private persistWindows: Array<{ timestamp: number }> = []
+  private persistWindowHead = 0
   private readonly windowDurationMs = 60_000
 
   // Stats
@@ -208,6 +209,7 @@ export class PersistenceGovernor {
     this.lastBudgetExceededLogAt = 0
     this.lastPruneAt = 0
     this.persistWindows.length = 0
+    this.persistWindowHead = 0
   }
 
   // ─── Internal ─────────────────────────────────────────────────────────
@@ -260,20 +262,21 @@ export class PersistenceGovernor {
   }
 
   private pruneExpired(now: number, force = false): void {
-    if (!force && now - this.lastPruneAt < 100 && this.persistWindows.length < 1000) {
+    const activeLength = this.persistWindows.length - this.persistWindowHead
+    if (!force && now - this.lastPruneAt < 100 && activeLength < 1000) {
       return
     }
     this.lastPruneAt = now
 
     const cutoff = now - this.windowDurationMs
-    let validStart = 0
     const len = this.persistWindows.length
-    while (validStart < len && (this.persistWindows[validStart]?.timestamp ?? 0) < cutoff) {
-      validStart++
+    while (this.persistWindowHead < len && (this.persistWindows[this.persistWindowHead]?.timestamp ?? 0) < cutoff) {
+      this.persistWindowHead++
     }
 
-    if (validStart > 0) {
-      this.persistWindows.splice(0, validStart)
+    if (this.persistWindowHead > 0 && this.persistWindowHead * 2 >= this.persistWindows.length) {
+      this.persistWindows = this.persistWindows.slice(this.persistWindowHead)
+      this.persistWindowHead = 0
     }
   }
 
@@ -284,7 +287,7 @@ export class PersistenceGovernor {
   private getCurrentPersistRate(): number {
     const now = epochMs()
     this.pruneExpired(now, true)
-    return this.persistWindows.length
+    return this.persistWindows.length - this.persistWindowHead
   }
 
   private recordPersist(): void {
@@ -292,7 +295,7 @@ export class PersistenceGovernor {
     this.pruneExpired(now)
     // Only track timestamps up to 2x budget to prevent unbounded memory growth during error storms
     const maxTracked = Math.max(1000, this.maxPersistPerMinute * 2)
-    if (this.persistWindows.length < maxTracked) {
+    if (this.persistWindows.length - this.persistWindowHead < maxTracked) {
       this.persistWindows.push({ timestamp: now })
     }
     this.totalPersisted++

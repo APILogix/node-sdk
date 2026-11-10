@@ -38,7 +38,7 @@ function forceGC() {
 
 async function startMockBackend() {
   let receivedBatches = 0;
-  let receivedEvents = 0;
+  const receivedEvents = 0;
 
   const server = http.createServer((req, res) => {
     const chunks = [];

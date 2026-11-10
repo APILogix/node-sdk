@@ -32,6 +32,7 @@ export declare class TransportEventQueue {
     private readonly ordinaryRing;
     private nextTailSeq;
     private nextHeadSeq;
+    private bufferedBytes;
     private readonly onDrop;
     private dropped;
     constructor(options: TransportEventQueueOptions);

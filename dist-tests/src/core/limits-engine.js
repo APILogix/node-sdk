@@ -75,20 +75,28 @@ export class LimitsEngine {
     }
     // ─── Private ──────────────────────────────────────────────────────────────
     trimAttributes(attrs, maxCount, maxLength) {
-        const keys = Object.keys(attrs);
-        if (keys.length <= maxCount && !keys.some(k => this.needsTruncation(attrs[k], maxLength))) {
-            return attrs;
-        }
-        const result = {};
+        const result = Object.create(null);
         let count = 0;
-        for (const key of keys) {
+        let changed = false;
+        let omitted = false;
+        for (const key in attrs) {
+            if (!Object.prototype.hasOwnProperty.call(attrs, key))
+                continue;
             if (count >= maxCount) {
-                getLogger().warn(`[LimitsEngine] Trimmed ${keys.length - maxCount} attributes`);
+                omitted = true;
                 break;
             }
-            result[key] = this.truncateValue(attrs[key], maxLength);
+            const value = attrs[key];
+            const truncated = this.truncateValue(value, maxLength);
+            if (truncated !== value)
+                changed = true;
+            result[key] = truncated;
             count++;
         }
+        if (!omitted && !changed)
+            return attrs;
+        if (omitted)
+            getLogger().warn('[LimitsEngine] Trimmed attributes beyond the configured limit');
         return result;
     }
     needsTruncation(value, maxLength) {

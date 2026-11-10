@@ -51,7 +51,8 @@ export declare class PersistenceGovernor {
     private maxPersistPerMinute;
     private enableAdaptive;
     private budgetExceededLogIntervalMs;
-    private readonly persistWindows;
+    private persistWindows;
+    private persistWindowHead;
     private readonly windowDurationMs;
     private totalEvaluated;
     private totalPersisted;

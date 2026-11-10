@@ -35,6 +35,13 @@ import { getRequestContext } from './context.js';
 import { RingBuffer } from './ring-buffer.js';
 import { getLogger } from '../utils/logger.js';
 import { SecurityScrubber } from '../processors/security-scrubber.js';
+import { normalizeContextRecord, normalizeContextValue } from '../processors/normalizer.js';
+const MAX_SCOPE_KEYS = 200;
+const MAX_SCOPE_EXTRAS = 100;
+const MAX_SCOPE_CONTEXTS = 20;
+const MAX_SCOPE_VALUE_STRING_CHARS = 16 * 1024;
+const MAX_SCOPE_VALUE_NODES = 500;
+const MAX_SCOPE_TAG_LENGTH = 1_024;
 // ─── OTel Context Key ───────────────────────────────────────────────────────
 /**
  * Context key for scope storage on the OTel context.
@@ -69,15 +76,26 @@ export class ScopeManager {
     setTag(key, value) {
         if (!isSafeKey(key))
             return;
-        this.tags[key] = value;
+        if (!Object.prototype.hasOwnProperty.call(this.tags, key) && Object.keys(this.tags).length >= MAX_SCOPE_KEYS)
+            return;
+        this.tags[key] = value.slice(0, MAX_SCOPE_TAG_LENGTH);
     }
     /**
      * Set multiple tags at once.
      */
     setTags(tags) {
-        for (const [key, value] of Object.entries(tags)) {
-            if (isSafeKey(key))
+        const bounded = normalizeContextRecord(tags, MAX_SCOPE_KEYS, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES);
+        let currentSize = Object.keys(this.tags).length;
+        for (const key in bounded) {
+            if (!Object.prototype.hasOwnProperty.call(bounded, key))
+                continue;
+            const value = bounded[key];
+            const exists = Object.prototype.hasOwnProperty.call(this.tags, key);
+            if (isSafeKey(key) && typeof value === 'string' && (exists || currentSize < MAX_SCOPE_KEYS)) {
                 this.tags[key] = value;
+                if (!exists)
+                    currentSize++;
+            }
         }
     }
     /**
@@ -99,15 +117,25 @@ export class ScopeManager {
     setExtra(key, value) {
         if (!isSafeKey(key))
             return;
-        this.extra[key] = value;
+        if (!Object.prototype.hasOwnProperty.call(this.extra, key) && Object.keys(this.extra).length >= MAX_SCOPE_EXTRAS)
+            return;
+        this.extra[key] = normalizeContextValue(value, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES);
     }
     /**
      * Set multiple extra context entries at once.
      */
     setExtras(extras) {
-        for (const [key, value] of Object.entries(extras)) {
-            if (isSafeKey(key))
-                this.extra[key] = value;
+        const bounded = normalizeContextRecord(extras, MAX_SCOPE_EXTRAS, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES);
+        let currentSize = Object.keys(this.extra).length;
+        for (const key in bounded) {
+            if (!Object.prototype.hasOwnProperty.call(bounded, key))
+                continue;
+            const exists = Object.prototype.hasOwnProperty.call(this.extra, key);
+            if (isSafeKey(key) && (exists || currentSize < MAX_SCOPE_EXTRAS)) {
+                this.extra[key] = bounded[key];
+                if (!exists)
+                    currentSize++;
+            }
         }
     }
     /**
@@ -134,7 +162,10 @@ export class ScopeManager {
             delete this.contexts[name];
         }
         else {
-            this.contexts[name] = { ...context };
+            if (!Object.prototype.hasOwnProperty.call(this.contexts, name)
+                && Object.keys(this.contexts).length >= MAX_SCOPE_CONTEXTS)
+                return;
+            this.contexts[name] = normalizeContextRecord(context, MAX_SCOPE_KEYS, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES);
         }
     }
     /**
@@ -340,9 +371,21 @@ export function applyScopeToEvent(event) {
     }
     // Tags: merge active scope tags with context tags (context wins)
     const mergedTags = { ...scope.getTags() };
+    let mergedTagCount = Object.keys(mergedTags).length;
     if (ctx?.tags) {
-        for (const [key, value] of Object.entries(ctx.tags)) {
-            mergedTags[key] = value;
+        let contextTagCount = 0;
+        for (const key in ctx.tags) {
+            if (!Object.prototype.hasOwnProperty.call(ctx.tags, key))
+                continue;
+            if (contextTagCount++ >= MAX_SCOPE_KEYS)
+                break;
+            const value = ctx.tags[key];
+            const exists = Object.prototype.hasOwnProperty.call(mergedTags, key);
+            if (typeof value === 'string' && isSafeKey(key) && (exists || mergedTagCount < MAX_SCOPE_KEYS)) {
+                mergedTags[key] = value.slice(0, MAX_SCOPE_TAG_LENGTH);
+                if (!exists)
+                    mergedTagCount++;
+            }
         }
     }
     if (Object.keys(mergedTags).length > 0) {
@@ -352,13 +395,26 @@ export function applyScopeToEvent(event) {
     // Enterprise guard: Functions and non-cloneable objects must NEVER leak into
     // event payloads (prevents DataCloneError during Worker serialization).
     const mergedExtra = {};
-    for (const [key, value] of Object.entries(scope.getExtras())) {
+    let scopeExtraCount = 0;
+    const scopeExtras = scope.getExtras();
+    for (const key in scopeExtras) {
+        if (!Object.prototype.hasOwnProperty.call(scopeExtras, key))
+            continue;
+        if (scopeExtraCount++ >= MAX_SCOPE_EXTRAS)
+            break;
+        const value = scopeExtras[key];
         if (typeof value !== 'function' && typeof value !== 'symbol') {
             mergedExtra[key] = value;
         }
     }
     if (ctx?.extra) {
-        for (const [key, value] of Object.entries(ctx.extra)) {
+        let contextExtraCount = 0;
+        for (const key in ctx.extra) {
+            if (!Object.prototype.hasOwnProperty.call(ctx.extra, key))
+                continue;
+            if (contextExtraCount++ >= MAX_SCOPE_EXTRAS)
+                break;
+            const value = ctx.extra[key];
             if (typeof value !== 'function' && typeof value !== 'symbol') {
                 mergedExtra[key] = value;
             }
@@ -384,17 +440,18 @@ function scrubUser(user) {
     const scrub = (value) => {
         if (!value)
             return value;
+        const bounded = normalizeContextValue(value, MAX_SCOPE_TAG_LENGTH, 1);
         if (!scrubber)
-            return value;
+            return bounded;
         try {
-            return scrubber.scrubValue(value);
+            return scrubber.scrubValue(bounded);
         }
         catch {
-            return value;
+            return bounded;
         }
     };
     return {
-        ...user,
+        id: scrub(user.id),
         email: scrub(user.email),
         username: scrub(user.username),
         ipAddress: scrub(user.ipAddress),
@@ -402,14 +459,14 @@ function scrubUser(user) {
     };
 }
 function scrubObjectValues(obj) {
+    const bounded = normalizeContextRecord(obj, MAX_SCOPE_KEYS, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES);
     const scrubber = SecurityScrubber.getInstance();
     if (!scrubber)
-        return { ...obj };
-    const result = {};
-    for (const [key, value] of Object.entries(obj)) {
-        if (isSafeKey(key)) {
-            result[key] = scrubber.scrubValue(value);
-        }
+        return bounded;
+    try {
+        return scrubber.scrubValue(bounded);
     }
-    return result;
+    catch {
+        return bounded;
+    }
 }

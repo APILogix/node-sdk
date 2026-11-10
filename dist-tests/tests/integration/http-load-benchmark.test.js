@@ -234,7 +234,7 @@ async function runHttpLoad(targetPort, totalRequests, concurrency) {
 }
 describe('test_http_load_benchmark_suite: Real HTTP Baseline vs Pulse Comparative Overhead', { timeout: 120_000 }, () => {
     let mockBackend;
-    let baseline1kResult = null;
+    const baseline1kResult = null;
     let baselineProbeResult = null;
     before(async () => {
         mockBackend = await startMockBackend();

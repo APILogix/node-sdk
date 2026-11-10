@@ -20,6 +20,7 @@ import { SecurityScrubber } from "../processors/security-scrubber.js"
 import { Severity } from "../types/severity.js"
 import { createContextStore, withContext, getRequestContext } from "../core/context.js"
 import { client } from "../core/client.js"
+import { observeAsyncResult } from "../utils/observe-async-result.js"
 import { ConfigManager } from "../core/config-manager.js"
 
 let registered = false
@@ -155,7 +156,7 @@ export function setupGlobalErrorHandlers() {
             process.stderr.write('[Telemetry] Crash flush timeout reached — forcing process termination\n')
           } catch {}
           if (typeof onFatalError === 'function') {
-            try { onFatalError(err) } catch {}
+            try { observeAsyncResult(onFatalError(err), 'onFatalError hook failed') } catch {}
           }
           process.exit(targetExitCode)
         }, crashTimeoutMs + 500)
@@ -176,7 +177,7 @@ export function setupGlobalErrorHandlers() {
             fallbackTimer = undefined
           }
           if (typeof onFatalError === 'function') {
-            try { onFatalError(err) } catch {}
+            try { observeAsyncResult(onFatalError(err), 'onFatalError hook failed') } catch {}
           }
           if (shouldExit) {
             // Allow libuv to process pending handle close callbacks (uv_process_endgames) on Windows

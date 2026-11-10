@@ -3,11 +3,11 @@
  * Ordered from least to most severe for comparison operations.
  */
 export declare const Severity: {
-    readonly Debug: 'debug';
-    readonly Info: 'info';
-    readonly Warning: 'warning';
-    readonly Error: 'error';
-    readonly Fatal: 'fatal';
+    readonly Debug: "debug";
+    readonly Info: "info";
+    readonly Warning: "warning";
+    readonly Error: "error";
+    readonly Fatal: "fatal";
 };
 export type SeverityLevel = (typeof Severity)[keyof typeof Severity];
 /**

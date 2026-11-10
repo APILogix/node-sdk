@@ -63,6 +63,7 @@ import { costGovernor } from '../utils/cost-governor.js'
 import { persistenceGovernor } from '../storage/persistence-governor.js'
 import { resetFingerprintCache } from '../processors/fingerprint.js'
 import { BackgroundRecoveryWorker } from './recovery-worker.js'
+import { canInvokeAsyncHook, observeAsyncResult } from '../utils/observe-async-result.js'
 
 // ─── Module State ───────────────────────────────────────────────────────────
 
@@ -201,7 +202,11 @@ export async function flush(): Promise<void> {
   for (const plugin of client.plugins) {
     if (typeof plugin.beforeFlush === 'function') {
       try {
-        plugin.beforeFlush()
+        const hookId = `plugin:${plugin.meta.name}:beforeFlush`
+        if (!canInvokeAsyncHook(hookId)) continue
+        observeAsyncResult(plugin.beforeFlush(), 'Plugin beforeFlush', {
+          pluginName: plugin.meta.name,
+        }, hookId)
       } catch (err) {
         getLogger().error('Plugin beforeFlush failed', { plugin: plugin.meta.name, error: err })
       }
