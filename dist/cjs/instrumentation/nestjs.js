@@ -18,30 +18,23 @@ var __copyProps = (to, from, except, desc) => {
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var nestjs_exports = {};
 __export(nestjs_exports, {
+  NestInstrumentation: () => import_instrumentation_nestjs_core.NestInstrumentation,
+  OTelNestInstrumentation: () => import_instrumentation_nestjs_core.NestInstrumentation,
   createNestJSInstrumentation: () => createNestJSInstrumentation
 });
 module.exports = __toCommonJS(nestjs_exports);
-var import_api = require("@opentelemetry/api");
-var import_safe_wrapper = require("./safe-wrapper.js");
-const NESTJS_GUARD = /* @__PURE__ */ Symbol.for("pulse-sdk.patch.nestjs");
+var import_instrumentation_nestjs_core = require("@opentelemetry/instrumentation-nestjs-core");
 function createNestJSInstrumentation(enabled) {
   if (!enabled) return null;
-  const nest = (0, import_safe_wrapper.resolveModuleSafe)("@nestjs/core");
-  if (!nest) return null;
-  let active = true;
-  return {
-    enable: () => {
-      active = true;
-    },
-    disable: () => {
-      active = false;
-    },
-    teardown: () => {
-      active = false;
-    }
-  };
+  try {
+    return new import_instrumentation_nestjs_core.NestInstrumentation();
+  } catch {
+    return null;
+  }
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
+  NestInstrumentation,
+  OTelNestInstrumentation,
   createNestJSInstrumentation
 });

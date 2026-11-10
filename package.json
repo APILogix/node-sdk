@@ -66,6 +66,7 @@
         "@opentelemetry/instrumentation-ioredis": "0.70.0",
         "@opentelemetry/instrumentation-mongodb": "0.75.0",
         "@opentelemetry/instrumentation-mysql2": "0.68.0",
+        "@opentelemetry/instrumentation-nestjs-core": "^0.70.0",
         "@opentelemetry/instrumentation-pg": "0.74.0",
         "@opentelemetry/instrumentation-redis": "0.70.0",
         "@opentelemetry/instrumentation-undici": "0.32.0",
