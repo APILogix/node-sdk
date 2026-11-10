@@ -75,11 +75,15 @@ export class CronSubsystem {
                     // Emit an error check-in for the timeout. Same environment
                     // fallback as the completion path below — a timed-out monitor
                     // must not lose its environment metadata.
+                    const now = Date.now();
+                    const iso = new Date(now).toISOString();
                     const timeoutEvent = {
                         type: 'cron_checkin',
                         monitorSlug,
                         status: 'error',
-                        timestamp: Date.now(),
+                        timestamp: now,
+                        timestampIso: iso,
+                        clientTimestamp: iso,
                         duration: this.monitorTimeoutMs,
                         environment: options?.environment ?? this.metadata.environment,
                         metadata: this.metadata,
@@ -106,11 +110,15 @@ export class CronSubsystem {
                 this.inFlight.delete(monitorSlug);
             }
         }
+        const now = Date.now();
+        const iso = new Date(now).toISOString();
         const event = {
             type: 'cron_checkin',
             monitorSlug,
             status,
-            timestamp: Date.now(),
+            timestamp: now,
+            timestampIso: iso,
+            clientTimestamp: iso,
             duration: options?.duration,
             environment: options?.environment ?? this.metadata.environment,
             metadata: this.metadata,

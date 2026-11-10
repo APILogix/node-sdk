@@ -76,11 +76,15 @@ class CronSubsystem {
           }
           logger.warn(`[CronSubsystem] Monitor '${monitorSlug}' timed out after ${this.monitorTimeoutMs}ms`);
           this.inFlight.delete(monitorSlug);
+          const now2 = Date.now();
+          const iso2 = new Date(now2).toISOString();
           const timeoutEvent = {
             type: "cron_checkin",
             monitorSlug,
             status: "error",
-            timestamp: Date.now(),
+            timestamp: now2,
+            timestampIso: iso2,
+            clientTimestamp: iso2,
             duration: this.monitorTimeoutMs,
             environment: options?.environment ?? this.metadata.environment,
             metadata: this.metadata
@@ -104,11 +108,15 @@ class CronSubsystem {
         this.inFlight.delete(monitorSlug);
       }
     }
+    const now = Date.now();
+    const iso = new Date(now).toISOString();
     const event = {
       type: "cron_checkin",
       monitorSlug,
       status,
-      timestamp: Date.now(),
+      timestamp: now,
+      timestampIso: iso,
+      clientTimestamp: iso,
       duration: options?.duration,
       environment: options?.environment ?? this.metadata.environment,
       metadata: this.metadata

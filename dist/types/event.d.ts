@@ -203,6 +203,10 @@ export interface CronCheckInEvent {
     readonly monitorSlug: string;
     readonly status: 'ok' | 'error' | 'in_progress';
     readonly timestamp: number;
+    /** UTC ISO 8601 timestamp string for server clock drift reconciliation. */
+    readonly timestampIso?: string | undefined;
+    /** Client timestamp in UTC ISO 8601 (alias for clock reconciliation). */
+    readonly clientTimestamp?: string | undefined;
     readonly duration?: number | undefined;
     readonly environment?: string | undefined;
     readonly metadata?: EventMetadata | undefined;

@@ -31,11 +31,15 @@ function captureCronCheckIn(monitorSlug, status, options) {
     return;
   }
   if (!import_client.client.initialized) {
+    const now = Date.now();
+    const iso = new Date(now).toISOString();
     const event = {
       type: "cron_checkin",
       monitorSlug,
       status,
-      timestamp: Date.now(),
+      timestamp: now,
+      timestampIso: iso,
+      clientTimestamp: iso,
       duration: options?.duration,
       environment: options?.environment
     };

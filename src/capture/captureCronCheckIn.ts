@@ -53,11 +53,15 @@ export function captureCronCheckIn(
     // In-flight timeout tracking only starts post-init (the subsystem does
     // not exist yet), so a buffered 'in_progress' relies on the completion
     // check-in arriving after init.
+    const now = Date.now()
+    const iso = new Date(now).toISOString()
     const event: CronCheckInEvent = {
       type: 'cron_checkin',
       monitorSlug,
       status,
-      timestamp: Date.now(),
+      timestamp: now,
+      timestampIso: iso,
+      clientTimestamp: iso,
       duration: options?.duration,
       environment: options?.environment,
     }
