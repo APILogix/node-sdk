@@ -31,7 +31,7 @@ export declare function extractTraceContext(headers: Record<string, string | str
  * @param headers - Mutable headers object to inject into
  * @param ctx - Optional OTel context (defaults to active context)
  */
-export declare function injectTraceContext(headers: Record<string, string>, ctx?: Context): void;
+export declare function injectTraceContext(headers: Record<string, string>, ctx?: Context, targetUrl?: string | URL): void;
 /**
  * Export header constants for use by instrumentation modules.
  */

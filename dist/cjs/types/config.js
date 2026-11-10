@@ -82,6 +82,7 @@ const sdkInitOptionsSchema = import_zod.z.object({
   initTimeoutMs: import_zod.z.number().int().min(100).max(3e4).optional(),
   nonBlocking: import_zod.z.boolean().optional(),
   initRetries: import_zod.z.number().int().min(0).max(3).optional(),
+  propagationTargets: import_zod.z.array(import_zod.z.union([import_zod.z.string(), import_zod.z.instanceof(RegExp)])).readonly().optional(),
   handleSignals: import_zod.z.boolean().optional(),
   applicationName: import_zod.z.string().trim().min(1).optional(),
   applicationVersion: import_zod.z.string().trim().min(1).optional(),

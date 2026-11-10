@@ -62,6 +62,7 @@ export const sdkInitOptionsSchema = z.object({
     initTimeoutMs: z.number().int().min(100).max(30000).optional(),
     nonBlocking: z.boolean().optional(),
     initRetries: z.number().int().min(0).max(3).optional(),
+    propagationTargets: z.array(z.union([z.string(), z.instanceof(RegExp)])).readonly().optional(),
     handleSignals: z.boolean().optional(),
     applicationName: z.string().trim().min(1).optional(),
     applicationVersion: z.string().trim().min(1).optional(),

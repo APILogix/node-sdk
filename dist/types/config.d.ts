@@ -596,12 +596,19 @@ export interface SDKInitOptions {
      * Pass `false` to completely disable disk persistence (recommended for purely ephemeral/stateless serverless runtimes).
      */
     readonly offlineQueue?: boolean | OfflineQueueInitOptions | undefined;
+    /**
+     * URLs or regular expressions matching destination endpoints that should receive
+     * proprietary telemetry headers (x-lynktrace-* and x-pulse-*).
+     * By default, only standard W3C traceparent headers are injected to external endpoints.
+     */
+    readonly propagationTargets?: readonly (string | RegExp)[] | undefined;
 }
 export declare const sdkInitOptionsSchema: z.ZodObject<{
     apiKey: z.ZodString;
     initTimeoutMs: z.ZodOptional<z.ZodNumber>;
     nonBlocking: z.ZodOptional<z.ZodBoolean>;
     initRetries: z.ZodOptional<z.ZodNumber>;
+    propagationTargets: z.ZodOptional<z.ZodReadonly<z.ZodArray<z.ZodUnion<readonly [z.ZodString, z.ZodCustom<RegExp, RegExp>]>>>>;
     handleSignals: z.ZodOptional<z.ZodBoolean>;
     applicationName: z.ZodOptional<z.ZodString>;
     applicationVersion: z.ZodOptional<z.ZodString>;

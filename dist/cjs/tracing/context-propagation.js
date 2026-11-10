@@ -30,6 +30,7 @@ var import_core = require("@opentelemetry/core");
 var import_logger = require("../utils/logger.js");
 var import_config_manager = require("../core/config-manager.js");
 var import_internal_defaults = require("../constants/internal-defaults.js");
+var import_client = require("../core/client.js");
 const TRACEPARENT_HEADER = "traceparent";
 const TRACESTATE_HEADER = "tracestate";
 const LYNKTRACE_TRACE_ID_HEADER = "x-lynktrace-trace-id";
@@ -38,6 +39,53 @@ const LYNKTRACE_SAMPLED_HEADER = "x-lynktrace-sampled";
 const PULSE_TRACE_ID_HEADER = "x-pulse-trace-id";
 const PULSE_SPAN_ID_HEADER = "x-pulse-span-id";
 const PULSE_SAMPLED_HEADER = "x-pulse-sampled";
+const KNOWN_THIRD_PARTY_DOMAINS = [
+  "stripe.com",
+  "amazonaws.com",
+  "github.com",
+  "twilio.com",
+  "slack.com",
+  "sentry.io",
+  "datadoghq.com",
+  "google.com",
+  "googleapis.com",
+  "paypal.com"
+];
+function isThirdPartyHostname(hostname) {
+  const lower = hostname.toLowerCase();
+  return KNOWN_THIRD_PARTY_DOMAINS.some((domain) => lower === domain || lower.endsWith("." + domain));
+}
+function shouldInjectCustomHeaders(targetUrl) {
+  const propagationTargets = import_client.client.options?.propagationTargets;
+  if (targetUrl) {
+    const urlString = typeof targetUrl === "string" ? targetUrl : targetUrl.toString();
+    let parsed = null;
+    try {
+      parsed = typeof targetUrl === "string" ? new URL(targetUrl) : targetUrl;
+    } catch {
+    }
+    if (parsed && isThirdPartyHostname(parsed.hostname)) {
+      return false;
+    }
+    if (propagationTargets && propagationTargets.length > 0) {
+      return propagationTargets.some((target) => {
+        if (typeof target === "string") {
+          return urlString.includes(target) || parsed?.hostname && parsed.hostname === target;
+        }
+        if (target instanceof RegExp) {
+          return target.test(urlString);
+        }
+        return false;
+      });
+    }
+    if (parsed) {
+      const host = parsed.hostname.toLowerCase();
+      const isInternal = host === "localhost" || host === "127.0.0.1" || host === "::1" || host.startsWith("10.") || host.startsWith("192.168.") || /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host);
+      return isInternal;
+    }
+  }
+  return !propagationTargets || propagationTargets.length === 0;
+}
 const fallbackW3CPropagator = new import_core.W3CTraceContextPropagator();
 const headerGetter = {
   keys(carrier) {
@@ -115,7 +163,7 @@ function extractTraceContext(headers) {
     return import_api.context.active();
   }
 }
-function injectTraceContext(headers, ctx) {
+function injectTraceContext(headers, ctx, targetUrl) {
   if (!headers || typeof headers !== "object") return;
   const logger = (0, import_logger.getLogger)();
   try {
@@ -127,18 +175,20 @@ function injectTraceContext(headers, ctx) {
         fallbackW3CPropagator.inject(activeCtx, headers, headerSetter);
       }
     }
-    const spanContext = import_api.trace.getSpanContext(activeCtx);
-    if (spanContext && import_api.trace.isSpanContextValid(spanContext)) {
-      headers[LYNKTRACE_TRACE_ID_HEADER] = spanContext.traceId;
-      headers[LYNKTRACE_SPAN_ID_HEADER] = spanContext.spanId;
-      headers[LYNKTRACE_SAMPLED_HEADER] = (spanContext.traceFlags & 1) === 1 ? "1" : "0";
-      headers[PULSE_TRACE_ID_HEADER] = spanContext.traceId;
-      headers[PULSE_SPAN_ID_HEADER] = spanContext.spanId;
-      headers[PULSE_SAMPLED_HEADER] = (spanContext.traceFlags & 1) === 1 ? "1" : "0";
-      logger.debug("Trace context injected into headers", {
-        traceId: spanContext.traceId,
-        spanId: spanContext.spanId
-      });
+    if (shouldInjectCustomHeaders(targetUrl)) {
+      const spanContext = import_api.trace.getSpanContext(activeCtx);
+      if (spanContext && import_api.trace.isSpanContextValid(spanContext)) {
+        headers[LYNKTRACE_TRACE_ID_HEADER] = spanContext.traceId;
+        headers[LYNKTRACE_SPAN_ID_HEADER] = spanContext.spanId;
+        headers[LYNKTRACE_SAMPLED_HEADER] = (spanContext.traceFlags & 1) === 1 ? "1" : "0";
+        headers[PULSE_TRACE_ID_HEADER] = spanContext.traceId;
+        headers[PULSE_SPAN_ID_HEADER] = spanContext.spanId;
+        headers[PULSE_SAMPLED_HEADER] = (spanContext.traceFlags & 1) === 1 ? "1" : "0";
+        logger.debug("Trace context injected into headers", {
+          traceId: spanContext.traceId,
+          spanId: spanContext.spanId
+        });
+      }
     }
   } catch (err) {
     logger.warn("Failed to inject trace context into headers", { error: err });
