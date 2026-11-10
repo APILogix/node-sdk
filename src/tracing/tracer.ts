@@ -84,10 +84,21 @@ let tracer: Tracer | null = null
 const noopTracer: Tracer | null = null
 let initialized = false
 let ownsProvider = false
+let attachedProcessors: SpanProcessor[] = []
 const TRACER_PROVIDER_SYMBOL = Symbol.for('lynktrace.otel.tracer-provider')
 const LEGACY_TRACER_PROVIDER_SYMBOL = Symbol.for('pulse-sdk.otel.tracer-provider')
 const LYNKTRACE_INTERNAL_CONTEXT_KEY = Symbol.for('lynktrace.internal-context')
 const PULSE_INTERNAL_CONTEXT_KEY = Symbol.for('pulse-sdk.internal-context')
+
+function getExistingGlobalProvider(): any | null {
+    const tp = otelTrace.getTracerProvider()
+    if (!tp) return null
+    const delegate = typeof (tp as any).getDelegate === 'function' ? (tp as any).getDelegate() : tp
+    if (!delegate || delegate.constructor?.name === 'NoopTracerProvider') {
+        return null
+    }
+    return delegate
+}
 
 /**
  * Build a non-recording LynkTraceSpan. Used when the tracer is not initialized,
@@ -432,6 +443,47 @@ export function initTracer(config: Readonly<RemoteConfigResponse>, customResourc
             [TRACER_PROVIDER_SYMBOL]?: true
             [LEGACY_TRACER_PROVIDER_SYMBOL]?: true
         }
+
+        const existingProvider = getExistingGlobalProvider()
+        if (existingProvider && existingProvider !== provider) {
+            ownsProvider = false
+            const sdkProcessors: SpanProcessor[] = [
+                new AggregatorSpanProcessor(),
+                new BatchSpanProcessor(new PipelineSpanExporter(), {
+                    maxQueueSize: 2048,
+                    maxExportBatchSize: 512,
+                    scheduledDelayMillis: 2000,
+                    exportTimeoutMillis: 30000,
+                }),
+            ]
+            let attached = false
+            if (typeof existingProvider.addSpanProcessor === 'function') {
+                for (const proc of sdkProcessors) {
+                    existingProvider.addSpanProcessor(proc)
+                }
+                attached = true
+            } else if (existingProvider._activeSpanProcessor && Array.isArray(existingProvider._activeSpanProcessor._spanProcessors)) {
+                for (const proc of sdkProcessors) {
+                    existingProvider._activeSpanProcessor._spanProcessors.push(proc)
+                }
+                attached = true
+            }
+            attachedProcessors = sdkProcessors
+
+            if (attached) {
+                logger.info('OpenTelemetry tracer provider already registered; attached SDK span processors to existing provider')
+            } else {
+                logger.warn('OpenTelemetry tracer provider already registered by host; SDK tracing degraded gracefully (cannot attach processors)')
+            }
+
+            tracer = otelTrace.getTracer(SDK_NAME, SDK_VERSION)
+            initialized = true
+            globalState[TRACER_PROVIDER_SYMBOL] = true
+            globalState[LEGACY_TRACER_PROVIDER_SYMBOL] = true
+            getTraceAggregator().start()
+            return
+        }
+
         if (globalState[TRACER_PROVIDER_SYMBOL] || globalState[LEGACY_TRACER_PROVIDER_SYMBOL]) {
             tracer = otelTrace.getTracer(SDK_NAME, SDK_VERSION)
             initialized = true
@@ -1448,16 +1500,32 @@ export async function shutdownTracer(): Promise<void> {
         // `initialized` flag from a partial init doesn't block reinit.
         initialized = false
         tracer = null
-            ownsProvider = false
         ownsProvider = false
         activeBackgroundSpans = 0
+
+        if (attachedProcessors.length > 0) {
+            for (const proc of attachedProcessors) {
+                try { await proc.forceFlush() } catch {}
+                try { await proc.shutdown() } catch {}
+            }
+            const existing = getExistingGlobalProvider()
+            if (existing?._activeSpanProcessor?._spanProcessors) {
+                const list = existing._activeSpanProcessor._spanProcessors
+                for (const proc of attachedProcessors) {
+                    const idx = list.indexOf(proc)
+                    if (idx !== -1) list.splice(idx, 1)
+                }
+            }
+            attachedProcessors = []
+        }
+
         // Clear the global guard if we own it — otherwise leave it for
         // whoever registered the provider externally.
         if (ownsLocal) {
             delete (globalThis as Record<symbol, unknown>)[TRACER_PROVIDER_SYMBOL]
             delete (globalThis as Record<symbol, unknown>)[LEGACY_TRACER_PROVIDER_SYMBOL]
         }
-        logger.debug('Tracer shutdown skipped — no active provider')
+        logger.debug('Tracer shutdown finished — host provider preserved')
         return
     }
 

@@ -545,6 +545,36 @@ function resolveInstrumentationOptions(): ResolvedInstrumentation {
   }
 }
 
+function isModuleAlreadyInstrumented(name: string): boolean {
+  try {
+    if (name === 'http') {
+      const httpMod = _req('node:http') as any
+      const httpsMod = _req('node:https') as any
+      return Boolean(httpMod?.request?.__wrapped || httpMod?.get?.__wrapped || httpsMod?.request?.__wrapped)
+    }
+    if (name === 'undici') {
+      try {
+        const dc = _req('node:diagnostics_channel') as any
+        if (dc?.channel && dc.channel('undici:request:create')?.hasSubscribers) {
+          return true
+        }
+      } catch {}
+      return false
+    }
+    if (name === 'express') {
+      if (typeof require !== 'undefined' && require.cache) {
+        const expPath = Object.keys(require.cache).find(k => k.includes('express/lib/application.js'))
+        if (expPath) {
+          const app = require.cache[expPath]?.exports
+          if (app?.use?.__wrapped || app?.handle?.__wrapped) return true
+        }
+      }
+      return false
+    }
+  } catch {}
+  return false
+}
+
 function createHttpInstrumentationInstance(httpEnabled: boolean, httpsEnabled: boolean): any {
   const HttpInstrumentation = getHttpInstrumentation()
   return new HttpInstrumentation({
@@ -838,6 +868,10 @@ export function registerAutoInstrumentations(): void {
   const registry: Record<string, any> = {}
 
   const safeRegister = (name: string, factory: () => any) => {
+    if (isModuleAlreadyInstrumented(name)) {
+      logger.info(`Auto-instrumentation skipped for ${name}: already instrumented by host`)
+      return
+    }
     try {
       const inst = factory()
       if (inst) registry[name] = inst
@@ -1078,6 +1112,10 @@ export function registerBootstrapAutoInstrumentations(): void {
     const registry: Record<string, any> = {}
 
     const safeRegister = (name: string, factory: () => any) => {
+      if (isModuleAlreadyInstrumented(name)) {
+        logger.info(`Bootstrap auto-instrumentation skipped for ${name}: already instrumented by host`)
+        return
+      }
       try {
         const inst = factory()
         if (inst) registry[name] = inst

@@ -375,6 +375,37 @@ function resolveInstrumentationOptions() {
     captureConfig
   };
 }
+function isModuleAlreadyInstrumented(name) {
+  try {
+    if (name === "http") {
+      const httpMod = _req("node:http");
+      const httpsMod = _req("node:https");
+      return Boolean(httpMod?.request?.__wrapped || httpMod?.get?.__wrapped || httpsMod?.request?.__wrapped);
+    }
+    if (name === "undici") {
+      try {
+        const dc = _req("node:diagnostics_channel");
+        if (dc?.channel && dc.channel("undici:request:create")?.hasSubscribers) {
+          return true;
+        }
+      } catch {
+      }
+      return false;
+    }
+    if (name === "express") {
+      if (typeof require !== "undefined" && require.cache) {
+        const expPath = Object.keys(require.cache).find((k) => k.includes("express/lib/application.js"));
+        if (expPath) {
+          const app = require.cache[expPath]?.exports;
+          if (app?.use?.__wrapped || app?.handle?.__wrapped) return true;
+        }
+      }
+      return false;
+    }
+  } catch {
+  }
+  return false;
+}
 function createHttpInstrumentationInstance(httpEnabled, httpsEnabled) {
   const HttpInstrumentation = getHttpInstrumentation();
   return new HttpInstrumentation({
@@ -634,6 +665,10 @@ function registerAutoInstrumentations() {
   }
   const registry = {};
   const safeRegister = (name, factory) => {
+    if (isModuleAlreadyInstrumented(name)) {
+      logger.info(`Auto-instrumentation skipped for ${name}: already instrumented by host`);
+      return;
+    }
     try {
       const inst = factory();
       if (inst) registry[name] = inst;
@@ -832,6 +867,10 @@ function registerBootstrapAutoInstrumentations() {
     };
     const registry = {};
     const safeRegister = (name, factory) => {
+      if (isModuleAlreadyInstrumented(name)) {
+        logger.info(`Bootstrap auto-instrumentation skipped for ${name}: already instrumented by host`);
+        return;
+      }
       try {
         const inst = factory();
         if (inst) registry[name] = inst;

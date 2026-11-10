@@ -72,10 +72,20 @@ let tracer = null;
 const noopTracer = null;
 let initialized = false;
 let ownsProvider = false;
+let attachedProcessors = [];
 const TRACER_PROVIDER_SYMBOL = /* @__PURE__ */ Symbol.for("lynktrace.otel.tracer-provider");
 const LEGACY_TRACER_PROVIDER_SYMBOL = /* @__PURE__ */ Symbol.for("pulse-sdk.otel.tracer-provider");
 const LYNKTRACE_INTERNAL_CONTEXT_KEY = /* @__PURE__ */ Symbol.for("lynktrace.internal-context");
 const PULSE_INTERNAL_CONTEXT_KEY = /* @__PURE__ */ Symbol.for("pulse-sdk.internal-context");
+function getExistingGlobalProvider() {
+  const tp = import_api.trace.getTracerProvider();
+  if (!tp) return null;
+  const delegate = typeof tp.getDelegate === "function" ? tp.getDelegate() : tp;
+  if (!delegate || delegate.constructor?.name === "NoopTracerProvider") {
+    return null;
+  }
+  return delegate;
+}
 function createNoopSpan(_name) {
   return new import_span.LynkTraceSpan(import_api.trace.wrapSpanContext(import_api.INVALID_SPAN_CONTEXT));
 }
@@ -308,6 +318,43 @@ function initTracer(config, customResources) {
   const logger = (0, import_logger.getLogger)();
   try {
     const globalState = globalThis;
+    const existingProvider = getExistingGlobalProvider();
+    if (existingProvider && existingProvider !== provider) {
+      ownsProvider = false;
+      const sdkProcessors = [
+        new AggregatorSpanProcessor(),
+        new import_sdk_trace_base.BatchSpanProcessor(new PipelineSpanExporter(), {
+          maxQueueSize: 2048,
+          maxExportBatchSize: 512,
+          scheduledDelayMillis: 2e3,
+          exportTimeoutMillis: 3e4
+        })
+      ];
+      let attached = false;
+      if (typeof existingProvider.addSpanProcessor === "function") {
+        for (const proc of sdkProcessors) {
+          existingProvider.addSpanProcessor(proc);
+        }
+        attached = true;
+      } else if (existingProvider._activeSpanProcessor && Array.isArray(existingProvider._activeSpanProcessor._spanProcessors)) {
+        for (const proc of sdkProcessors) {
+          existingProvider._activeSpanProcessor._spanProcessors.push(proc);
+        }
+        attached = true;
+      }
+      attachedProcessors = sdkProcessors;
+      if (attached) {
+        logger.info("OpenTelemetry tracer provider already registered; attached SDK span processors to existing provider");
+      } else {
+        logger.warn("OpenTelemetry tracer provider already registered by host; SDK tracing degraded gracefully (cannot attach processors)");
+      }
+      tracer = import_api.trace.getTracer(import_version.SDK_NAME, import_version.SDK_VERSION);
+      initialized = true;
+      globalState[TRACER_PROVIDER_SYMBOL] = true;
+      globalState[LEGACY_TRACER_PROVIDER_SYMBOL] = true;
+      (0, import_trace_aggregator.getTraceAggregator)().start();
+      return;
+    }
     if (globalState[TRACER_PROVIDER_SYMBOL] || globalState[LEGACY_TRACER_PROVIDER_SYMBOL]) {
       tracer = import_api.trace.getTracer(import_version.SDK_NAME, import_version.SDK_VERSION);
       initialized = true;
@@ -986,13 +1033,33 @@ async function shutdownTracer() {
     initialized = false;
     tracer = null;
     ownsProvider = false;
-    ownsProvider = false;
     activeBackgroundSpans = 0;
+    if (attachedProcessors.length > 0) {
+      for (const proc of attachedProcessors) {
+        try {
+          await proc.forceFlush();
+        } catch {
+        }
+        try {
+          await proc.shutdown();
+        } catch {
+        }
+      }
+      const existing = getExistingGlobalProvider();
+      if (existing?._activeSpanProcessor?._spanProcessors) {
+        const list = existing._activeSpanProcessor._spanProcessors;
+        for (const proc of attachedProcessors) {
+          const idx = list.indexOf(proc);
+          if (idx !== -1) list.splice(idx, 1);
+        }
+      }
+      attachedProcessors = [];
+    }
     if (ownsLocal) {
       delete globalThis[TRACER_PROVIDER_SYMBOL];
       delete globalThis[LEGACY_TRACER_PROVIDER_SYMBOL];
     }
-    logger.debug("Tracer shutdown skipped \u2014 no active provider");
+    logger.debug("Tracer shutdown finished \u2014 host provider preserved");
     return;
   }
   provider = null;
