@@ -185,6 +185,28 @@ export const DEFAULT_KILLSWITCHES = Object.freeze({
     disableErrors: false,
     disableLogs: false,
 });
+export const IMMUTABLE_FLOOR_HEADERS = Object.freeze([
+    'authorization',
+    'cookie',
+    'set-cookie',
+    'x-api-key',
+    'x-auth-token',
+]);
+export const IMMUTABLE_FLOOR_FIELDS = Object.freeze([
+    'password',
+    'token',
+    'secret',
+    'creditcard',
+    'ssn',
+    'nationalid',
+    'apikey',
+    'code',
+    'id_token',
+    'access_token',
+    'refresh_token',
+    'client_secret',
+    'assertion',
+]);
 export const DEFAULT_PRIVACY = Object.freeze({
     capture: Object.freeze({
         headers: false,

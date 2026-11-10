@@ -16,6 +16,7 @@ import type { SDKEvent } from '../types/event.js'
 import { getLogger } from '../utils/logger.js'
 import { isIP } from 'node:net'
 import { MAX_SCRUB_STRING_LENGTH } from './sanitizer.js'
+import { IMMUTABLE_FLOOR_HEADERS, IMMUTABLE_FLOOR_FIELDS } from '../constants/defaults.js'
 
 const REDACTED = '[Redacted]'
 const TRUNCATED = '[Truncated]'
@@ -61,6 +62,8 @@ const SYSTEM_ID_KEYS = new Set([
   'classification',
   'mechanism',
 ])
+
+export { IMMUTABLE_FLOOR_HEADERS, IMMUTABLE_FLOOR_FIELDS }
 
 export class SecurityScrubber {
   private static instance: SecurityScrubber | null = null
@@ -115,15 +118,24 @@ export class SecurityScrubber {
   }
 
   private constructor(config: PrivacyConfig) {
-    this.captureConfig = { ...config.capture }
-    this.scrubbingConfig = { ...config.scrubbing }
-    this.piiConfig = { ...config.piiDetection }
-    this.maxDepth = config.scrubbing?.maxDepth ?? 10
+    this.captureConfig = { ...(config?.capture ?? {}) }
+    this.scrubbingConfig = { ...(config?.scrubbing ?? {}) }
+    this.piiConfig = { ...(config?.piiDetection ?? {}) }
+    this.maxDepth = config?.scrubbing?.maxDepth ?? 10
 
-    this.sensitiveHeaders = new Set(config.scrubbing.headers.map((h: string) => h.toLowerCase()))
-    this.sensitiveFields = new Set(config.scrubbing.fields.map((f: string) => f.toLowerCase()))
-    this.normalizedHeaders = new Set(config.scrubbing.headers.map((h: string) => h.toLowerCase().replace(/[-_]/g, '')))
-    this.normalizedFields = new Set(config.scrubbing.fields.map((f: string) => f.toLowerCase().replace(/[-_]/g, '')))
+    const userHeaders = Array.isArray(config?.scrubbing?.headers) ? config.scrubbing.headers : []
+    const userFields = Array.isArray(config?.scrubbing?.fields) ? config.scrubbing.fields : []
+
+    this.sensitiveHeaders = new Set([
+      ...IMMUTABLE_FLOOR_HEADERS,
+      ...userHeaders.map((h: string) => String(h).toLowerCase()),
+    ])
+    this.sensitiveFields = new Set([
+      ...IMMUTABLE_FLOOR_FIELDS,
+      ...userFields.map((f: string) => String(f).toLowerCase()),
+    ])
+    this.normalizedHeaders = new Set([...this.sensitiveHeaders].map(h => h.replace(/[-_]/g, '')))
+    this.normalizedFields = new Set([...this.sensitiveFields].map(f => f.replace(/[-_]/g, '')))
   }
 
   getPrivacyConfig(): PrivacyConfig {
@@ -445,15 +457,24 @@ export class SecurityScrubber {
     if (this.destroyed) return
 
     const newPrivacy = newConfig.privacy
-    this.captureConfig = { ...newPrivacy.capture }
-    this.scrubbingConfig = { ...newPrivacy.scrubbing }
-    this.piiConfig = { ...newPrivacy.piiDetection }
-    this.maxDepth = newPrivacy.scrubbing?.maxDepth ?? 10
+    this.captureConfig = { ...(newPrivacy?.capture ?? {}) }
+    this.scrubbingConfig = { ...(newPrivacy?.scrubbing ?? {}) }
+    this.piiConfig = { ...(newPrivacy?.piiDetection ?? {}) }
+    this.maxDepth = newPrivacy?.scrubbing?.maxDepth ?? 10
 
-    this.sensitiveHeaders = new Set(newPrivacy.scrubbing.headers.map((h: string) => h.toLowerCase()))
-    this.sensitiveFields = new Set(newPrivacy.scrubbing.fields.map((f: string) => f.toLowerCase()))
-    this.normalizedHeaders = new Set(newPrivacy.scrubbing.headers.map((h: string) => h.toLowerCase().replace(/[-_]/g, '')))
-    this.normalizedFields = new Set(newPrivacy.scrubbing.fields.map((f: string) => f.toLowerCase().replace(/[-_]/g, '')))
+    const userHeaders = Array.isArray(newPrivacy?.scrubbing?.headers) ? newPrivacy.scrubbing.headers : []
+    const userFields = Array.isArray(newPrivacy?.scrubbing?.fields) ? newPrivacy.scrubbing.fields : []
+
+    this.sensitiveHeaders = new Set([
+      ...IMMUTABLE_FLOOR_HEADERS,
+      ...userHeaders.map((h: string) => String(h).toLowerCase()),
+    ])
+    this.sensitiveFields = new Set([
+      ...IMMUTABLE_FLOOR_FIELDS,
+      ...userFields.map((f: string) => String(f).toLowerCase()),
+    ])
+    this.normalizedHeaders = new Set([...this.sensitiveHeaders].map(h => h.replace(/[-_]/g, '')))
+    this.normalizedFields = new Set([...this.sensitiveFields].map(f => f.replace(/[-_]/g, '')))
     this.keySensitivityCache.clear()
     getLogger().info('[SecurityScrubber] Config updated')
   }

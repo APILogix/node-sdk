@@ -8,6 +8,7 @@
  */
 
 import type { SDKEvent, RequestEvent, SpanEvent } from '../types/event.js'
+import { IMMUTABLE_FLOOR_FIELDS } from '../constants/defaults.js'
 
 const DEFAULT_SENSITIVE_KEYS_PATTERN = /(?:password|passwd|secret|token|api[-_]?key|api[-_]?secret|authorization|cookie|session[-_]?id|credential|private[-_]?key|access[-_]?token|refresh[-_]?token|x-api-key|x-auth-token)/i
 const DEFAULT_SENSITIVE_HEADERS = ['authorization', 'cookie', 'set-cookie', 'x-api-key', 'proxy-authorization']
@@ -96,11 +97,15 @@ class ApiPayloadScrubber {
   private redactResponseBody: boolean = false
 
   configure(config: ScrubberConfig = {}): void {
-    if (config.sensitiveHeaders) {
-      this.customHeaders = new Set(config.sensitiveHeaders.map(h => h.toLowerCase()))
-    }
-    if (config.sensitiveKeys && config.sensitiveKeys.length > 0) {
-      const escapedKeys = config.sensitiveKeys.map(k => k.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&'))
+    const userHeaders = Array.isArray(config.sensitiveHeaders) ? config.sensitiveHeaders : []
+    this.customHeaders = new Set([
+      ...DEFAULT_SENSITIVE_HEADERS,
+      ...userHeaders.map(h => h.toLowerCase()),
+    ])
+    const userKeys = Array.isArray(config.sensitiveKeys) ? config.sensitiveKeys : []
+    const allKeys = [...new Set([...IMMUTABLE_FLOOR_FIELDS, ...userKeys])]
+    if (allKeys.length > 0) {
+      const escapedKeys = allKeys.map(k => k.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&'))
       this.customKeysPattern = new RegExp(`(?:${escapedKeys.join('|')})`, 'i')
     }
     this.redactRequestBody = config.redactRequestBody ?? false

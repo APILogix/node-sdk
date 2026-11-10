@@ -12,6 +12,8 @@
  */
 import type { PrivacyConfig, ConfigDiff, RemoteConfigResponse } from '../types/config.js';
 import type { SDKEvent } from '../types/event.js';
+import { IMMUTABLE_FLOOR_HEADERS, IMMUTABLE_FLOOR_FIELDS } from '../constants/defaults.js';
+export { IMMUTABLE_FLOOR_HEADERS, IMMUTABLE_FLOOR_FIELDS };
 export declare class SecurityScrubber {
     private static instance;
     private captureConfig;

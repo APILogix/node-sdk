@@ -39,6 +39,8 @@ __export(defaults_exports, {
   DEFAULT_TRACING: () => DEFAULT_TRACING,
   DEFAULT_TRANSPORT: () => DEFAULT_TRANSPORT,
   DEFAULT_TRANSPORT_ROUTES: () => DEFAULT_TRANSPORT_ROUTES,
+  IMMUTABLE_FLOOR_FIELDS: () => IMMUTABLE_FLOOR_FIELDS,
+  IMMUTABLE_FLOOR_HEADERS: () => IMMUTABLE_FLOOR_HEADERS,
   SAFETY_CEILINGS: () => import_limits.SAFETY_CEILINGS,
   SAFE_CONFIG_DEFAULTS: () => SAFE_CONFIG_DEFAULTS,
   resolveApiBaseUrl: () => resolveApiBaseUrl
@@ -220,6 +222,28 @@ const DEFAULT_KILLSWITCHES = Object.freeze({
   disableErrors: false,
   disableLogs: false
 });
+const IMMUTABLE_FLOOR_HEADERS = Object.freeze([
+  "authorization",
+  "cookie",
+  "set-cookie",
+  "x-api-key",
+  "x-auth-token"
+]);
+const IMMUTABLE_FLOOR_FIELDS = Object.freeze([
+  "password",
+  "token",
+  "secret",
+  "creditcard",
+  "ssn",
+  "nationalid",
+  "apikey",
+  "code",
+  "id_token",
+  "access_token",
+  "refresh_token",
+  "client_secret",
+  "assertion"
+]);
 const DEFAULT_PRIVACY = Object.freeze({
   capture: Object.freeze({
     headers: false,
@@ -355,6 +379,8 @@ const SAFE_CONFIG_DEFAULTS = DEFAULT_REMOTE_CONFIG;
   DEFAULT_TRACING,
   DEFAULT_TRANSPORT,
   DEFAULT_TRANSPORT_ROUTES,
+  IMMUTABLE_FLOOR_FIELDS,
+  IMMUTABLE_FLOOR_HEADERS,
   SAFETY_CEILINGS,
   SAFE_CONFIG_DEFAULTS,
   resolveApiBaseUrl

@@ -21,6 +21,8 @@ export declare const DEFAULT_LOGS: Readonly<LogsConfig>;
 export declare const DEFAULT_CRONS: Readonly<CronsConfig>;
 export declare const DEFAULT_LIMITS: Readonly<LimitsConfig>;
 export declare const DEFAULT_KILLSWITCHES: Readonly<KillswitchesConfig>;
+export declare const IMMUTABLE_FLOOR_HEADERS: readonly string[];
+export declare const IMMUTABLE_FLOOR_FIELDS: readonly string[];
 export declare const DEFAULT_PRIVACY: Readonly<PrivacyConfig>;
 export declare const DEFAULT_INSTRUMENTATION: Readonly<InstrumentationConfig>;
 export declare const DEFAULT_ENTITLEMENTS: Readonly<EntitlementsConfig>;

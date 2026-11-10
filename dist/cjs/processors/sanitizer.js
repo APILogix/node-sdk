@@ -24,6 +24,7 @@ __export(sanitizer_exports, {
   sanitizeHeaders: () => sanitizeHeaders
 });
 module.exports = __toCommonJS(sanitizer_exports);
+var import_defaults = require("../constants/defaults.js");
 const DEFAULT_SENSITIVE_KEYS_PATTERN = /(?:password|passwd|secret|token|api[-_]?key|api[-_]?secret|authorization|cookie|session[-_]?id|credential|private[-_]?key|access[-_]?token|refresh[-_]?token|x-api-key|x-auth-token)/i;
 const DEFAULT_SENSITIVE_HEADERS = ["authorization", "cookie", "set-cookie", "x-api-key", "proxy-authorization"];
 const PII_PATTERNS = Object.freeze([
@@ -71,11 +72,15 @@ class ApiPayloadScrubber {
   redactRequestBody = false;
   redactResponseBody = false;
   configure(config = {}) {
-    if (config.sensitiveHeaders) {
-      this.customHeaders = new Set(config.sensitiveHeaders.map((h) => h.toLowerCase()));
-    }
-    if (config.sensitiveKeys && config.sensitiveKeys.length > 0) {
-      const escapedKeys = config.sensitiveKeys.map((k) => k.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&"));
+    const userHeaders = Array.isArray(config.sensitiveHeaders) ? config.sensitiveHeaders : [];
+    this.customHeaders = /* @__PURE__ */ new Set([
+      ...DEFAULT_SENSITIVE_HEADERS,
+      ...userHeaders.map((h) => h.toLowerCase())
+    ]);
+    const userKeys = Array.isArray(config.sensitiveKeys) ? config.sensitiveKeys : [];
+    const allKeys = [.../* @__PURE__ */ new Set([...import_defaults.IMMUTABLE_FLOOR_FIELDS, ...userKeys])];
+    if (allKeys.length > 0) {
+      const escapedKeys = allKeys.map((k) => k.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&"));
       this.customKeysPattern = new RegExp(`(?:${escapedKeys.join("|")})`, "i");
     }
     this.redactRequestBody = config.redactRequestBody ?? false;

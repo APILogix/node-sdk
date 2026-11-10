@@ -225,6 +225,30 @@ export const DEFAULT_KILLSWITCHES: Readonly<KillswitchesConfig> = Object.freeze(
   disableLogs: false,
 })
 
+export const IMMUTABLE_FLOOR_HEADERS: readonly string[] = Object.freeze([
+  'authorization',
+  'cookie',
+  'set-cookie',
+  'x-api-key',
+  'x-auth-token',
+])
+
+export const IMMUTABLE_FLOOR_FIELDS: readonly string[] = Object.freeze([
+  'password',
+  'token',
+  'secret',
+  'creditcard',
+  'ssn',
+  'nationalid',
+  'apikey',
+  'code',
+  'id_token',
+  'access_token',
+  'refresh_token',
+  'client_secret',
+  'assertion',
+])
+
 export const DEFAULT_PRIVACY: Readonly<PrivacyConfig> = Object.freeze({
   capture: Object.freeze({
     headers: false,
