@@ -10,7 +10,7 @@ import { getLogger } from '../utils/logger.js'
 import { isRetryableError } from './retry-classifier.js'
 
 const CONTROL_PLANE_TIMEOUT_MS = 5_000
-const INIT_TIMEOUT_MS = 10_000
+const INIT_TIMEOUT_MS = 3_000
 const DEFAULT_INIT_RETRIES = 2
 const MAX_INIT_RETRIES = 3
 const INIT_RETRY_BASE_DELAY_MS = 150

@@ -716,8 +716,13 @@ export function isMemoryLimit(mem: unknown): mem is MemoryLimit {
  */
 export interface SDKInitOptions {
   readonly apiKey: string
-  /** Startup request deadline in milliseconds (default: 10000). Failure leaves telemetry disabled. */
+  /** Startup request deadline in milliseconds (default: 3000). Failure leaves telemetry dormant. */
   readonly initTimeoutMs?: number | undefined
+  /**
+   * If true, init() returns immediately with default configuration and resolves/activates
+   * remote configuration asynchronously in the background (default: false).
+   */
+  readonly nonBlocking?: boolean | undefined
   /**
    * Number of retries for transient /v1/init failures (default: 2). The
    * complete attempt sequence remains within initTimeoutMs.
@@ -769,6 +774,7 @@ export interface SDKInitOptions {
 export const sdkInitOptionsSchema = z.object({
   apiKey: z.string().trim().min(1, 'apiKey is required'),
   initTimeoutMs: z.number().int().min(100).max(30000).optional(),
+  nonBlocking: z.boolean().optional(),
   initRetries: z.number().int().min(0).max(3).optional(),
   handleSignals: z.boolean().optional(),
   applicationName: z.string().trim().min(1).optional(),

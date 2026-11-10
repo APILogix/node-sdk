@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { sdkInitOptionsSchema } from '../types/config.js';
 import { client } from './client.js';
 import { SDKError } from './errors.js';
-import { BACKEND_BASE_URL } from '../constants/defaults.js';
+import { BACKEND_BASE_URL, DEFAULT_REMOTE_CONFIG } from '../constants/defaults.js';
 import { waitForShutdownCompletion, registerSignalHandlers, registerExitPersistenceHandler, isSDKShuttingDown } from './lifecycle.js';
 import { getLogger, setDebugMode, setLogLevel } from '../utils/logger.js';
 import { RemoteConfigClient } from './remote-config-client.js';
@@ -53,6 +53,7 @@ const MAX_EVENT_PROCESSORS = 64;
  * a runtime configuration or start telemetry with defaults.
  */
 export async function init(options) {
+    const initStartTime = Date.now();
     let normalizedOptions;
     if (typeof options === 'string') {
         normalizedOptions = { apiKey: options };
@@ -130,6 +131,7 @@ export async function init(options) {
         }
         return undefined;
     }
+    const overallDeadlineMs = normalizedOptions.initTimeoutMs ?? 3_000;
     registerBootstrapAutoInstrumentations();
     if (client.getState() === 'recovering') {
         if (!client.hasSameIdentity(normalizedOptions)) {
@@ -137,8 +139,20 @@ export async function init(options) {
         }
         BackgroundRecoveryWorker.stop();
     }
+    if (normalizedOptions.nonBlocking) {
+        client.setPendingIdentity(normalizedOptions);
+        const operation = initialize(normalizedOptions, overallDeadlineMs)
+            .finally(() => {
+            client.clearPendingIdentity();
+            client.setInitPromise(null);
+        });
+        client.setInitPromise(operation);
+        return DEFAULT_REMOTE_CONFIG;
+    }
+    const elapsedBeforeInit = Date.now() - initStartTime;
+    const remainingBudgetMs = Math.max(50, overallDeadlineMs - elapsedBeforeInit);
     client.setPendingIdentity(normalizedOptions);
-    const operation = initialize(normalizedOptions);
+    const operation = initialize(normalizedOptions, remainingBudgetMs);
     client.setInitPromise(operation);
     try {
         return await operation;
@@ -148,7 +162,7 @@ export async function init(options) {
         client.setInitPromise(null);
     }
 }
-async function initialize(options) {
+async function initialize(options, budgetMs) {
     const logger = getLogger();
     if (isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped') {
         return undefined;
@@ -159,20 +173,35 @@ async function initialize(options) {
     logger.info('Telemetry initialization started', {
         endpoint: '/v1/init',
     });
+    const overallTimeoutMs = budgetMs ?? options.initTimeoutMs ?? 3_000;
+    let timeoutTimer;
     try {
         // Startup performs one config operation. Transient failures may use the
         // bounded /v1/init retry; there is no config prefetch, fallback, or
         // immediate /v1/sdk-config request.
         const remoteClient = new RemoteConfigClient({
             apiKey: options.apiKey,
-            initTimeoutMs: options.initTimeoutMs,
+            initTimeoutMs: overallTimeoutMs,
             initRetries: options.initRetries,
         });
-        const response = await remoteClient.initialize();
-        if (isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped') {
-            return undefined;
-        }
-        return await activateSDK(remoteClient, response, options, 'cold_start');
+        const timeoutPromise = new Promise((_, reject) => {
+            timeoutTimer = setTimeout(() => {
+                reject(new SDKError('Control-plane request timed out', 'NETWORK_ERROR', {
+                    reason: 'timeout',
+                    timeoutMs: overallTimeoutMs,
+                }));
+            }, overallTimeoutMs);
+            if (typeof timeoutTimer.unref === 'function')
+                timeoutTimer.unref();
+        });
+        const startupPromise = (async () => {
+            const response = await remoteClient.initialize();
+            if (isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped') {
+                return undefined;
+            }
+            return await activateSDK(remoteClient, response, options, 'cold_start');
+        })();
+        return await Promise.race([startupPromise, timeoutPromise]);
     }
     catch (error) {
         if (isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped') {
@@ -181,6 +210,10 @@ async function initialize(options) {
         logger.error('Telemetry initialization failed; entering dormant state', { error });
         await enterDormantState(error, options);
         return undefined;
+    }
+    finally {
+        if (timeoutTimer)
+            clearTimeout(timeoutTimer);
     }
 }
 export async function activateSDK(remoteClient, response, options, mode = 'cold_start') {
@@ -750,7 +783,7 @@ async function enterDormantState(_error, options) {
             activateFn: async (response) => {
                 const recoveryRemoteClient = new RemoteConfigClient({
                     apiKey: recoveryOptions.apiKey,
-                    initTimeoutMs: recoveryOptions.initTimeoutMs ?? 10_000,
+                    initTimeoutMs: recoveryOptions.initTimeoutMs ?? 3_000,
                     initRetries: 0,
                 });
                 await activateSDK(recoveryRemoteClient, response, recoveryOptions, 'recovery');

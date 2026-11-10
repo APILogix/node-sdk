@@ -80,6 +80,7 @@ function isMemoryLimit(mem) {
 const sdkInitOptionsSchema = import_zod.z.object({
   apiKey: import_zod.z.string().trim().min(1, "apiKey is required"),
   initTimeoutMs: import_zod.z.number().int().min(100).max(3e4).optional(),
+  nonBlocking: import_zod.z.boolean().optional(),
   initRetries: import_zod.z.number().int().min(0).max(3).optional(),
   handleSignals: import_zod.z.boolean().optional(),
   applicationName: import_zod.z.string().trim().min(1).optional(),

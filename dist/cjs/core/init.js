@@ -83,6 +83,7 @@ var import_resource_detector = require("../utils/resource-detector.js");
 var import_memory_detector = require("../utils/memory-detector.js");
 const MAX_EVENT_PROCESSORS = 64;
 async function init(options) {
+  const initStartTime = Date.now();
   let normalizedOptions;
   if (typeof options === "string") {
     normalizedOptions = { apiKey: options };
@@ -152,6 +153,7 @@ async function init(options) {
     }
     return void 0;
   }
+  const overallDeadlineMs = normalizedOptions.initTimeoutMs ?? 3e3;
   (0, import_auto_instrument.registerBootstrapAutoInstrumentations)();
   if (import_client.client.getState() === "recovering") {
     if (!import_client.client.hasSameIdentity(normalizedOptions)) {
@@ -159,8 +161,19 @@ async function init(options) {
     }
     import_recovery_worker.BackgroundRecoveryWorker.stop();
   }
+  if (normalizedOptions.nonBlocking) {
+    import_client.client.setPendingIdentity(normalizedOptions);
+    const operation2 = initialize(normalizedOptions, overallDeadlineMs).finally(() => {
+      import_client.client.clearPendingIdentity();
+      import_client.client.setInitPromise(null);
+    });
+    import_client.client.setInitPromise(operation2);
+    return import_defaults.DEFAULT_REMOTE_CONFIG;
+  }
+  const elapsedBeforeInit = Date.now() - initStartTime;
+  const remainingBudgetMs = Math.max(50, overallDeadlineMs - elapsedBeforeInit);
   import_client.client.setPendingIdentity(normalizedOptions);
-  const operation = initialize(normalizedOptions);
+  const operation = initialize(normalizedOptions, remainingBudgetMs);
   import_client.client.setInitPromise(operation);
   try {
     return await operation;
@@ -169,7 +182,7 @@ async function init(options) {
     import_client.client.setInitPromise(null);
   }
 }
-async function initialize(options) {
+async function initialize(options, budgetMs) {
   const logger = (0, import_logger.getLogger)();
   if ((0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped") {
     return void 0;
@@ -180,17 +193,33 @@ async function initialize(options) {
   logger.info("Telemetry initialization started", {
     endpoint: "/v1/init"
   });
+  const overallTimeoutMs = budgetMs ?? options.initTimeoutMs ?? 3e3;
+  let timeoutTimer;
   try {
     const remoteClient = new import_remote_config_client.RemoteConfigClient({
       apiKey: options.apiKey,
-      initTimeoutMs: options.initTimeoutMs,
+      initTimeoutMs: overallTimeoutMs,
       initRetries: options.initRetries
     });
-    const response = await remoteClient.initialize();
-    if ((0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped") {
-      return void 0;
-    }
-    return await activateSDK(remoteClient, response, options, "cold_start");
+    const timeoutPromise = new Promise((_, reject) => {
+      timeoutTimer = setTimeout(() => {
+        reject(
+          new import_errors.SDKError("Control-plane request timed out", "NETWORK_ERROR", {
+            reason: "timeout",
+            timeoutMs: overallTimeoutMs
+          })
+        );
+      }, overallTimeoutMs);
+      if (typeof timeoutTimer.unref === "function") timeoutTimer.unref();
+    });
+    const startupPromise = (async () => {
+      const response = await remoteClient.initialize();
+      if ((0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped") {
+        return void 0;
+      }
+      return await activateSDK(remoteClient, response, options, "cold_start");
+    })();
+    return await Promise.race([startupPromise, timeoutPromise]);
   } catch (error) {
     if ((0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped") {
       return void 0;
@@ -198,6 +227,8 @@ async function initialize(options) {
     logger.error("Telemetry initialization failed; entering dormant state", { error });
     await enterDormantState(error, options);
     return void 0;
+  } finally {
+    if (timeoutTimer) clearTimeout(timeoutTimer);
   }
 }
 async function activateSDK(remoteClient, response, options, mode = "cold_start") {
@@ -747,7 +778,7 @@ async function enterDormantState(_error, options) {
       activateFn: async (response) => {
         const recoveryRemoteClient = new import_remote_config_client.RemoteConfigClient({
           apiKey: recoveryOptions.apiKey,
-          initTimeoutMs: recoveryOptions.initTimeoutMs ?? 1e4,
+          initTimeoutMs: recoveryOptions.initTimeoutMs ?? 3e3,
           initRetries: 0
         });
         await activateSDK(recoveryRemoteClient, response, recoveryOptions, "recovery");
