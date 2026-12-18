@@ -1,7 +1,7 @@
 import type { SDKEvent, Event } from '../types/event.js'
 import type { TransportRetryConfig } from '../types/config.js'
 import { getLogger } from '../utils/logger.js'
-import { TransportEventQueue, type QueueDropInfo } from './transport-event-queue.js'
+import { TransportEventQueue, estimateEventBytes, MAX_BUFFERED_BYTES_PER_ROUTE, type QueueDropInfo } from './transport-event-queue.js'
 import { ConnectionManager } from './connection-manager.js'
 import { HealthMonitor } from './health-monitor.js'
 import type { EnterpriseRoute, RouteDefinition } from './route-registry.js'
@@ -21,7 +21,12 @@ import { SerializationPool } from './serialization-pool.js'
 import { safeJsonStringify } from '../utils/safe-json.js'
 import { generateId } from '../utils/uuid.js'
 import { client } from '../core/client.js'
-import { canInvokeAsyncHook, observeAsyncResult } from '../utils/observe-async-result.js'
+import { detectResources } from '../utils/resource-detector.js'
+import { invokeAsyncHook } from '../utils/observe-async-result.js'
+import { sanitizeResourceAttributes } from '../utils/resource-context.js'
+import { getProxyDispatcher } from '../utils/proxy.js'
+import { sendWithFallback } from './failover.js'
+import { assembleWire, prepareScrubbedBatch, restoreEvent } from './wire-snapshot.js'
 
 const WORKER_SERIALIZATION_THRESHOLD_BYTES = 50 * 1024 // 50KB
 
@@ -68,6 +73,8 @@ export class BatchManager {
   private readonly activeBatches = new Set<readonly SDKEvent[]>()
   private readonly activeAbortControllers = new Set<AbortController>()
   private readonly handedOffEvents = new WeakSet<object>()
+  private delayedEventCount = 0
+  private delayedBytes = 0
   private readonly pendingRetryPromises = new Set<Promise<void>>()
   private readonly pendingRetryTimers = new Map<ReturnType<typeof setTimeout>, { events: SDKEvent[]; resolve: () => void }>()
   private readonly retryAttempts = new Map<string, number>()
@@ -82,6 +89,7 @@ export class BatchManager {
   private totalBatchEvents = 0
   private destroyed = false
   private firstQueuedAt = 0
+  private serializationBatchSizeLimit = Number.POSITIVE_INFINITY
   private readonly fetchImpl: typeof fetch
 
   constructor(private readonly options: BatchManagerOptions) {
@@ -122,12 +130,11 @@ export class BatchManager {
   }
 
   /** Drain without event-loop polling; waits only on tracked work promises. */
-  async flush(): Promise<void> {
+  async flush(timeoutMs = 4_000): Promise<void> {
     this.clearTimer()
-    const deadline = Date.now() + 4_000
-    const failedAtStart = this.totalFailed
-    const droppedAtStart = this.totalDropped
-    let deferBackoffRetries = quotaController.isExhausted()
+    const deadline = Date.now() + Math.max(0, timeoutMs)
+    let failedRounds = 0
+    let deferBackoffRetries = quotaController.isExhausted(this.options.route)
 
     while (true) {
       // A Retry-After timer is not useful work during an active quota
@@ -135,13 +142,15 @@ export class BatchManager {
       // makes explicit flush/shutdown consume the whole lifecycle budget.
       // Continue draining queued and active work (including fatal events),
       // but leave delayed retries for automatic recovery after the backoff.
-      if (quotaController.isExhausted()) deferBackoffRetries = true
+      if (quotaController.isExhausted(this.options.route)) deferBackoffRetries = true
       const hasWork = !this.options.queue.isEmpty()
         || this.activeSendPromises.size > 0
         || (!deferBackoffRetries && this.pendingRetryPromises.size > 0)
       if (!hasWork) break
 
-      this.pump(true)
+      if (Date.now() >= deadline) break
+      const failuresBeforeRound = this.totalFailed + this.totalDropped
+      this.pump(true, deadline)
       const work = [
         ...this.activeSendPromises,
         ...(deferBackoffRetries ? [] : this.pendingRetryPromises),
@@ -151,8 +160,11 @@ export class BatchManager {
       if (remainingMs <= 0) break
       const completed = await settleWithin(work, remainingMs)
       if (!completed) break
-      const newFailures = (this.totalFailed - failedAtStart) + (this.totalDropped - droppedAtStart)
-      if (newFailures >= Math.max(5, this.options.retry.maxRetries + 1)) break
+      // Counters measure events, not attempts. A single failed batch can hold
+      // hundreds of events and must not consume the entire flush retry budget.
+      if (this.totalFailed + this.totalDropped > failuresBeforeRound) {
+        if (++failedRounds >= Math.max(5, this.options.retry.maxRetries + 1)) break
+      }
     }
   }
 
@@ -173,7 +185,7 @@ export class BatchManager {
     if (completed) return []
 
     const residual = [...this.activeBatches].flatMap(events => [...events])
-    for (const event of residual) this.handedOffEvents.add(event)
+    for (const event of residual) this.handedOffEvents.add(restoreEvent(event))
     return residual
   }
 
@@ -193,12 +205,17 @@ export class BatchManager {
   }
 
   /** Snapshot all unsent work synchronously for the process `exit` hook. */
-  drainForExit(): SDKEvent[] {
-    const events = this.options.queue.drain(this.options.queue.size())
-    for (const batch of this.activeBatches) events.push(...batch)
-    for (const retry of this.pendingRetryTimers.values()) events.push(...retry.events)
+  drainForExit(preserveQueue = false): SDKEvent[] {
+    const events = preserveQueue ? this.options.queue.snapshot() : this.options.queue.drain(this.options.queue.size())
+    for (const batch of this.activeBatches) {
+      for (const item of batch) events.push(item)
+    }
+    for (const retry of this.pendingRetryTimers.values()) {
+      for (const item of retry.events) events.push(item)
+    }
     const seen = new Set<string>()
     return events.filter(event => {
+      restoreEvent(event)
       const key = event.eventId ?? ''
       if (!key) return true
       if (seen.has(key)) return false
@@ -212,49 +229,71 @@ export class BatchManager {
     return this.getStats()
   }
 
-  private pump(force = false): void {
+  /** Trigger a non-forced pump for externally requeued items (e.g. during transport reconfiguration). */
+  schedulePump(): void {
+    this.pump()
+  }
+
+  private pump(force = false, deadline?: number): void {
     if (this.destroyed && !force) return
     if (!this.options.healthMonitor.canSend(this.options.route)) {
       this.ensureTimer(true)
       return
     }
 
-    const concurrency = this.getEffectiveConcurrency()
-    while (this.activeSends < concurrency && !this.options.queue.isEmpty()) {
-      if (!force && this.options.queue.size() < this.options.minBatchSize && !this.hasMaxWaitElapsed()) {
-        this.ensureTimer()
-        break
+    let batchesSent = 0
+    try {
+      const concurrency = this.getEffectiveConcurrency()
+      while (this.activeSends < concurrency && !this.options.queue.isEmpty()) {
+        if (!force && this.options.queue.size() < this.options.minBatchSize && !this.hasMaxWaitElapsed()) {
+          this.ensureTimer()
+          break
+        }
+
+        const batch = this.nextSerializableBatch()
+        if (!batch) break
+        batchesSent++
+        this.activeSends++
+        this.batched += batch.events.length
+        this.activeBatches.add(batch.events)
+        const sendPromise = this.sendBatch(batch, deadline)
+        this.activeSendPromises.add(sendPromise)
+        void sendPromise.then(
+          () => this.activeSendPromises.delete(sendPromise),
+          error => {
+            this.activeSendPromises.delete(sendPromise)
+            getLogger().warn('[TransportRouter] Unhandled batch send failure', { route: this.options.route, error })
+          },
+        )
       }
 
-      const batch = this.nextSerializableBatch()
-      if (!batch) break
-      this.activeSends++
-      this.batched += batch.events.length
-      this.activeBatches.add(batch.events)
-      const sendPromise = this.sendBatch(batch)
-      this.activeSendPromises.add(sendPromise)
-      void sendPromise.then(
-        () => this.activeSendPromises.delete(sendPromise),
-        error => {
-          this.activeSendPromises.delete(sendPromise)
-          getLogger().warn('[TransportRouter] Unhandled batch send failure', { route: this.options.route, error })
-        },
-      )
+      // If a probe permit was granted by canSend() but no batch was sent (empty queue or below minBatchSize),
+      // cancel the probe so the route is not permanently stuck in HALF_OPEN probe-in-flight deadlock.
+    } finally {
+      if (batchesSent === 0) {
+        this.options.healthMonitor.cancelProbe(this.options.route)
+      }
     }
   }
 
   private nextSerializableBatch(): { events: SDKEvent[] } | null {
     const targetSize = this.getEffectiveMaxBatchSize()
-    const batch = this.options.queue.drain(targetSize)
+    const batch = this.options.queue.drainForSend(targetSize)
     if (batch.length === 0) return null
     return { events: batch }
   }
 
-  private async sendBatch(batch: { events: SDKEvent[] }): Promise<void> {
+  private async sendBatch(batch: { events: SDKEvent[] }, deadline?: number): Promise<void> {
     const startedAt = Date.now()
     const { events } = batch
-    const lease = await this.options.connectionManager.acquire(this.options.route)
+    let lease: Awaited<ReturnType<ConnectionManager['acquire']>> = null
+    try {
+      lease = await this.options.connectionManager.acquire(this.options.route)
+    } catch (error) {
+      getLogger().warn('[TransportRouter] Connection acquisition failed', { route: this.options.route, error })
+    }
     if (!lease) {
+      this.options.healthMonitor.cancelProbe(this.options.route)
       this.activeBatches.delete(events)
       this.activeSends--
       this.batched -= events.length
@@ -277,17 +316,36 @@ export class BatchManager {
       try {
         let serializeResult: import('./serialization-pool.js').SerializeBatchResult
         let offloadThreshold = WORKER_SERIALIZATION_THRESHOLD_BYTES
+        let explicitOffload = false
         try {
           const remoteThreshold = ConfigManager.getCurrent()?.getConfigOrNull()?.transport?.workerOffloadThresholdBytes
           if (typeof remoteThreshold === 'number') {
             offloadThreshold = remoteThreshold
+            explicitOffload = true
           }
         } catch {}
         // Estimate batch payload: if small single event or few events with small payload, skip worker IPC
         const estimatedBytes = events.reduce((acc, ev) => acc + (typeof (ev as any).message === 'string' ? (ev as any).message.length : 256), 0)
         const shouldOffload = Boolean(pool && (this.options.route === 'profiles' || events.length > 5 || estimatedBytes >= offloadThreshold))
 
-        if (shouldOffload && pool) {
+        // Attach detected resource attributes to batch envelope, omitting undefined values
+        const resource = sanitizeResourceAttributes(client.resource ?? detectResources(client.metadata.sdkVersion), scrubber)
+
+        const prepared = scrubber && prepareScrubbedBatch(events, scrubber, this.options.route, resource)
+        if (!prepared) for (const event of events) restoreEvent(event)
+        const processed = prepared && pool && prepared.chars >= offloadThreshold
+          ? await pool.tryPrepared(prepared, compressionAlgo, this.options.maxPayloadBytes, explicitOffload) : undefined
+        if (processed) {
+          serializeResult = processed
+        } else if (prepared) {
+          const encoded = Buffer.from(assembleWire(prepared))
+          const tooLarge = encoded.byteLength > this.options.maxPayloadBytes
+          const buffer = isGzip && !tooLarge ? await compressGzip(encoded) : encoded
+          serializeResult = {
+            buffer, algorithm: compressionAlgo, originalSize: encoded.byteLength,
+            compressedSize: buffer.byteLength, tooLarge,
+          }
+        } else if (shouldOffload && pool) {
           serializeResult = await pool.serializeBatch({
             events,
             route: this.options.route,
@@ -295,10 +353,11 @@ export class BatchManager {
             privacyConfig,
             compression: compressionAlgo,
             maxPayloadBytes: this.options.maxPayloadBytes,
+            resource,
           })
         } else {
           const safeBatch = scrubber ? scrubber.scrubBatch(events) : events.map(e => sanitizeEvent(e))
-          const payload = { events: safeBatch, route: this.options.route, timestamp: Date.now() }
+          const payload = { events: safeBatch, route: this.options.route, timestamp: Date.now(), resource }
           const jsonStr = safeJsonStringify(payload)
           const rawBuf = Buffer.from(jsonStr, 'utf8')
           const compressed = isGzip ? await compressGzip(rawBuf) : rawBuf
@@ -324,6 +383,10 @@ export class BatchManager {
           }
 
           const half = Math.max(1, Math.floor(events.length / 2))
+          // Requeueing two halves into the same queue is not sufficient: the
+          // next drain would immediately combine them into the original large
+          // batch. Bound subsequent drains until a smaller batch succeeds.
+          this.serializationBatchSizeLimit = Math.min(this.serializationBatchSizeLimit, half)
           const firstHalf = events.slice(0, half)
           const secondHalf = events.slice(half)
           // Requeue in order so finally -> this.pump() processes them with proper lease & concurrency tracking
@@ -335,6 +398,7 @@ export class BatchManager {
         wireBody = serializeResult.buffer
         originalPayloadBytes = serializeResult.originalSize
       } catch (serializeErr) {
+        for (const event of events) restoreEvent(event)
         if (this.options.route === 'profiles') {
           this.totalDropped += events.length
           this.options.onDrop?.({
@@ -369,9 +433,18 @@ export class BatchManager {
               })
             }
           }
-          if (validEvents.length > 0) {
+          if (validEvents.length > 0 && validEvents.length < events.length) {
             this.options.queue.requeueFront(validEvents)
+            return
           }
+          // Every individual event is JSON-serializable, so failure came from batch
+          // compression or worker/payload constraints; drop rather than spinning in a zero-delay loop.
+          this.totalDropped += events.length
+          this.options.onDrop?.({
+            route: this.options.route,
+            reason: 'serialization_failed',
+            count: events.length,
+          })
           return
         }
 
@@ -385,23 +458,24 @@ export class BatchManager {
         return
       }
 
+      const eventTypes = [...new Set(events.map(event => event.type))]
       getLogger().debug('[TransportRouter] Batch captured', {
         route: this.options.route,
         eventCount: events.length,
-        eventTypes: [...new Set(events.map(event => event.type))],
+        eventTypes,
         queueSize: this.options.queue.size(),
         payloadBytes: originalPayloadBytes,
       })
       sdkConsoleDebug('batch captured', {
         route: this.options.route,
         eventCount: events.length,
-        eventTypes: [...new Set(events.map(event => event.type))],
+        eventTypes,
         payloadBytes: originalPayloadBytes,
       })
       sdkConsoleDebug('batch built', {
         route: this.options.route,
         eventCount: events.length,
-        eventTypes: [...new Set(events.map(event => event.type))],
+        eventTypes,
         payloadBytes: originalPayloadBytes,
       })
 
@@ -442,7 +516,7 @@ export class BatchManager {
           route: this.options.route,
           method: this.options.definition.method,
           eventCount: events.length,
-          eventTypes: [...new Set(events.map(event => event.type))],
+          eventTypes,
           compression: compressionAlgo,
           configuredCompression: this.options.compression,
         })
@@ -450,36 +524,44 @@ export class BatchManager {
           route: this.options.route,
           method: this.options.definition.method,
           eventCount: events.length,
-          eventTypes: [...new Set(events.map(event => event.type))],
+          eventTypes,
           compression: compressionAlgo,
         })
         logTransportConsole('request', {
           route: this.options.route,
           method: this.options.definition.method,
           eventCount: events.length,
-          eventTypes: [...new Set(events.map(event => event.type))],
+          eventTypes,
           compression: compressionAlgo,
         })
         sdkConsoleDebug('batch send request', {
           route: this.options.route,
           method: this.options.definition.method,
           eventCount: events.length,
-          eventTypes: [...new Set(events.map(event => event.type))],
+          eventTypes,
           compression: compressionAlgo,
         })
 
-        const response = await this.fetchImpl(this.options.definition.url, {
+        const dispatcher = getProxyDispatcher(this.options.definition.url)
+          ?? this.options.connectionManager.getDispatcher?.(this.options.route)
+        const request = {
           method: this.options.definition.method,
           headers,
           body: requestBody as unknown as BodyInit,
           signal: controller.signal,
           redirect: 'manual',
-        })
+          ...(dispatcher ? { dispatcher } : {}),
+        } as RequestInit
+        const { url, fallbackUrl } = this.options.definition
+        const response = fallbackUrl
+          ? await sendWithFallback(this.fetchImpl, url, fallbackUrl, request, controller.signal,
+            Math.min(this.options.socketTimeoutMs, deadline === undefined ? Infinity : Math.max(1, deadline - Date.now())), events.length)
+          : await this.fetchImpl(url, request)
 
         const latency = Date.now() - startedAt
 
         // Inspect response status and headers for Quota Controller signals & Retry-After
-        quotaController.inspectResponse(response.status, response.headers)
+        quotaController.inspectResponse(response.status, response.headers, this.options.route)
 
         logTransportConsole('response', {
           route: this.options.route,
@@ -499,6 +581,13 @@ export class BatchManager {
 
         if (response.ok) {
           this.options.healthMonitor.recordSuccess(this.options.route, latency)
+          // Recover throughput when later events are much smaller; growth stays
+          // conservative so every emitted batch still passes the byte ceiling.
+          if (this.serializationBatchSizeLimit < this.options.maxBatchSize
+            && originalPayloadBytes < this.options.maxPayloadBytes / 2) {
+            this.serializationBatchSizeLimit = Math.min(this.options.maxBatchSize,
+              Math.max(this.serializationBatchSizeLimit + 1, Math.floor(this.serializationBatchSizeLimit * 1.25)))
+          }
           this.totalSent += events.length
           this.totalRequests++
           this.totalBatchEvents += events.length
@@ -530,12 +619,12 @@ export class BatchManager {
           inspectTelemetryResponse(response)
           for (const plugin of client.plugins) {
             if (typeof plugin.afterSend === 'function') {
+              for (const event of events) restoreEvent(event)
               try {
                 const hookId = `plugin:${plugin.meta.name}:afterSend`
-                if (!canInvokeAsyncHook(hookId)) continue
-                observeAsyncResult(plugin.afterSend(events), 'Plugin afterSend', {
+                invokeAsyncHook(hookId, () => plugin.afterSend!(events), 'Plugin afterSend', {
                   pluginName: plugin.meta.name,
-                }, hookId)
+                })
               } catch (pluginErr) {
                 getLogger().error('Plugin afterSend failed', { plugin: plugin.meta.name, error: pluginErr })
               }
@@ -593,10 +682,10 @@ export class BatchManager {
             if (typeof plugin.onTransportError === 'function') {
               try {
                 const hookId = `plugin:${plugin.meta.name}:onTransportError`
-                if (!canInvokeAsyncHook(hookId)) continue
-                observeAsyncResult(plugin.onTransportError(nonRetryErr, events), 'Plugin onTransportError', {
+                for (const event of events) restoreEvent(event)
+                invokeAsyncHook(hookId, () => plugin.onTransportError!(nonRetryErr, events), 'Plugin onTransportError', {
                   pluginName: plugin.meta.name,
-                }, hookId)
+                })
               } catch (pluginErr) {
                 getLogger().error('Plugin onTransportError failed', { plugin: plugin.meta.name, error: pluginErr })
               }
@@ -636,6 +725,9 @@ export class BatchManager {
         eventCount: events.length,
       })
     } finally {
+      // Serialization/drop paths can finish before recording a network result.
+      // They must release a HALF_OPEN permit just like a completed request.
+      this.options.healthMonitor.cancelProbe(this.options.route)
       this.activeBatches.delete(events)
       lease.release(true)
       this.activeSends--
@@ -685,6 +777,7 @@ export class BatchManager {
       }
     }
     const retryable: SDKEvent[] = []
+    let retryBytes = 0
     let highestAttempt = 0
 
     for (const event of events) {
@@ -693,8 +786,11 @@ export class BatchManager {
       this.firstAttemptTimestamps.delete(key)
       this.firstAttemptTimestamps.set(key, firstAttempt)
 
-      // Drop poisoned/stale batches exceeding max retention age
-      if (now - firstAttempt > MAX_BATCH_RETENTION_AGE_MS) {
+      // Delayed events live outside the ring. Give them one route capacity at most.
+      const bytes = estimateEventBytes(event)
+      if (now - firstAttempt > MAX_BATCH_RETENTION_AGE_MS ||
+          this.delayedBytes + retryBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE ||
+          this.delayedEventCount + retryable.length >= Math.min(MAX_TRACKED_RETRIES, this.options.queue.maxSize)) {
         this.retryAttempts.delete(key)
         this.firstAttemptTimestamps.delete(key)
         this.totalDropped++
@@ -718,10 +814,9 @@ export class BatchManager {
           if (typeof plugin.onTransportError === 'function') {
             try {
               const hookId = `plugin:${plugin.meta.name}:onTransportError`
-              if (!canInvokeAsyncHook(hookId)) continue
-              observeAsyncResult(plugin.onTransportError(exhaustedErr, [event]), 'Plugin onTransportError', {
+              invokeAsyncHook(hookId, () => plugin.onTransportError!(exhaustedErr, [event]), 'Plugin onTransportError', {
                 pluginName: plugin.meta.name,
-              }, hookId)
+              })
             } catch (pluginErr) {
               getLogger().error('Plugin onTransportError failed', { plugin: plugin.meta.name, error: pluginErr })
             }
@@ -740,10 +835,13 @@ export class BatchManager {
       this.retryAttempts.set(key, attempt)
       highestAttempt = Math.max(highestAttempt, attempt)
       retryable.push(event)
+      retryBytes += bytes
     }
 
     if (retryable.length === 0) return
 
+    this.delayedEventCount += retryable.length
+    this.delayedBytes += retryBytes
     this.totalRetries += retryable.length
     const delayMs = retryDelay(this.options.retry, highestAttempt, retryAfterMs)
     let resolveRetry!: () => void
@@ -751,6 +849,8 @@ export class BatchManager {
     this.pendingRetryPromises.add(pending)
 
     const timer = setTimeout(() => {
+      this.delayedEventCount -= retryable.length
+      this.delayedBytes -= retryBytes
       this.pendingRetryTimers.delete(timer)
       this.pendingRetryPromises.delete(pending)
       this.options.queue.requeueFront(retryable)
@@ -767,12 +867,15 @@ export class BatchManager {
       this.options.queue.requeueFront(pending.events)
       pending.resolve()
     }
+    this.delayedEventCount = 0
+    this.delayedBytes = 0
     this.pendingRetryTimers.clear()
     this.pendingRetryPromises.clear()
   }
 
   private async persistOnFailure(batch: readonly SDKEvent[], reason: string): Promise<void> {
     try {
+      for (const event of batch) restoreEvent(event)
       if (!persistentStorage.isInitialized) return
       const survivable = batch.filter(event => {
         if (this.persistedEvents.has(event)) return false
@@ -813,7 +916,7 @@ export class BatchManager {
 
   private effectiveMaxBatchSize(): number {
     const scaled = Math.floor(this.options.maxBatchSize * this.options.healthMonitor.batchScale(this.options.route))
-    return Math.max(1, scaled)
+    return Math.max(1, Math.min(scaled, this.serializationBatchSizeLimit))
   }
 
   private getEffectiveConcurrency(): number {

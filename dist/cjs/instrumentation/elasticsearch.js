@@ -36,140 +36,128 @@ function createElasticsearchInstrumentation(enabled, options, captureConfig) {
   const origIndex = Client.prototype.index;
   const origBulk = Client.prototype.bulk;
   let active = true;
-  (0, import_safe_wrapper.applyIdempotentPatch)(ES_GUARD, () => {
-    Client.prototype.search = function pulseEsSearch(params, ...args) {
-      if (!active) return origSearch.apply(this, [params, ...args]);
-      const tracer = import_api.trace.getTracer("@lynktrace/node-elasticsearch");
-      const indexName = params?.index ? String(params.index) : "_all";
-      const span = tracer.startSpan("elasticsearch.search", {
-        kind: import_api.SpanKind.CLIENT,
-        attributes: {
-          "db.system": "elasticsearch",
-          "db.operation": "search",
-          "elasticsearch.index": indexName
+  let unpatch = () => {
+  };
+  const applied = (0, import_safe_wrapper.applyIdempotentPatch)(ES_GUARD, () => {
+    const wrapMethod = (op, origFn, extraAttrs) => {
+      return function pulseEsOp(params, ...args) {
+        if (!active) return origFn.apply(this, [params, ...args]);
+        let span;
+        try {
+          const tracer = import_api.trace.getTracer("@lynktrace/node-elasticsearch");
+          const indexName = params?.index ? String(params.index) : op === "search" ? "_all" : void 0;
+          span = tracer.startSpan(`elasticsearch.${op}`, {
+            kind: import_api.SpanKind.CLIENT,
+            attributes: {
+              "db.system": "elasticsearch",
+              "db.operation": op,
+              ...indexName ? { "elasticsearch.index": indexName } : {}
+            }
+          });
+          extraAttrs?.(params, span);
+        } catch {
         }
-      });
+        const maybeCb = args[args.length - 1];
+        if (typeof maybeCb === "function") {
+          const cbArgs = [...args];
+          cbArgs[cbArgs.length - 1] = function(...resArgs) {
+            const [err] = resArgs;
+            try {
+              if (err) {
+                span?.recordException(err instanceof Error ? err : new Error(String(err)));
+                span?.setStatus({ code: import_api.SpanStatusCode.ERROR, message: err?.message ?? String(err) });
+              } else {
+                span?.setStatus({ code: import_api.SpanStatusCode.OK });
+              }
+              span?.end();
+            } catch {
+            }
+            return maybeCb.apply(this, resArgs);
+          };
+          try {
+            return origFn.apply(this, [params, ...cbArgs]);
+          } catch (syncErr) {
+            try {
+              span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+              span?.setStatus({ code: import_api.SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) });
+              span?.end();
+            } catch {
+            }
+            throw syncErr;
+          }
+        }
+        let promise;
+        try {
+          promise = origFn.apply(this, [params, ...args]);
+        } catch (syncErr) {
+          try {
+            span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+            span?.setStatus({ code: import_api.SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) });
+            span?.end();
+          } catch {
+          }
+          throw syncErr;
+        }
+        if (!span) return promise;
+        if (promise && typeof promise.then === "function") {
+          return promise.then(
+            (response) => {
+              try {
+                if (op === "search") {
+                  const body = response?.body ?? response;
+                  if (body?.took != null) span.setAttribute("elasticsearch.took_ms", body.took);
+                  const hits = body?.hits?.total?.value ?? (typeof body?.hits?.total === "number" ? body.hits.total : void 0);
+                  if (hits != null) span.setAttribute("elasticsearch.hits_total", hits);
+                }
+                span.setStatus({ code: import_api.SpanStatusCode.OK });
+                span.end();
+              } catch {
+              }
+              return response;
+            },
+            (error) => {
+              try {
+                span.recordException(error instanceof Error ? error : new Error(String(error)));
+                span.setStatus({ code: import_api.SpanStatusCode.ERROR, message: error?.message ?? String(error) });
+                span.end();
+              } catch {
+              }
+              throw error;
+            }
+          );
+        }
+        try {
+          span.end();
+        } catch {
+        }
+        return promise;
+      };
+    };
+    const wrappedSearch = wrapMethod("search", origSearch, (params, span) => {
       if (options?.captureQueries !== false && captureConfig?.body && params?.body) {
         try {
           span.setAttribute("elasticsearch.query_dsl", JSON.stringify(params.body).slice(0, 1024));
         } catch {
         }
       }
-      const promise = origSearch.apply(this, [params, ...args]);
-      if (promise && typeof promise.then === "function") {
-        return promise.then(
-          (response) => {
-            try {
-              const body = response?.body ?? response;
-              if (body?.took != null) {
-                span.setAttribute("elasticsearch.took_ms", body.took);
-              }
-              const hits = body?.hits?.total?.value ?? (typeof body?.hits?.total === "number" ? body.hits.total : void 0);
-              if (hits != null) {
-                span.setAttribute("elasticsearch.hits_total", hits);
-              }
-              span.setStatus({ code: import_api.SpanStatusCode.OK });
-              span.end();
-            } catch {
-            }
-            return response;
-          },
-          (error) => {
-            try {
-              span.recordException(error instanceof Error ? error : new Error(String(error)));
-              span.setStatus({ code: import_api.SpanStatusCode.ERROR, message: error?.message ?? String(error) });
-              span.end();
-            } catch {
-            }
-            throw error;
-          }
-        );
-      }
-      span.end();
-      return promise;
+    });
+    Client.prototype.search = wrappedSearch;
+    const wrappedIndex = typeof origIndex === "function" ? wrapMethod("index", origIndex) : void 0;
+    if (wrappedIndex) Client.prototype.index = wrappedIndex;
+    const wrappedBulk = typeof origBulk === "function" ? wrapMethod("bulk", origBulk) : void 0;
+    if (wrappedBulk) Client.prototype.bulk = wrappedBulk;
+    let removed = false;
+    unpatch = () => {
+      if (removed) return;
+      removed = true;
+      if (Client.prototype.search === wrappedSearch) Client.prototype.search = origSearch;
+      if (wrappedIndex && Client.prototype.index === wrappedIndex) Client.prototype.index = origIndex;
+      if (wrappedBulk && Client.prototype.bulk === wrappedBulk) Client.prototype.bulk = origBulk;
+      delete globalThis[ES_GUARD];
     };
-    if (typeof origIndex === "function") {
-      Client.prototype.index = function pulseEsIndex(params, ...args) {
-        if (!active) return origIndex.apply(this, [params, ...args]);
-        const tracer = import_api.trace.getTracer("@lynktrace/node-elasticsearch");
-        const span = tracer.startSpan("elasticsearch.index", {
-          kind: import_api.SpanKind.CLIENT,
-          attributes: {
-            "db.system": "elasticsearch",
-            "db.operation": "index",
-            "elasticsearch.index": params?.index ? String(params.index) : void 0
-          }
-        });
-        const promise = origIndex.apply(this, [params, ...args]);
-        if (promise && typeof promise.then === "function") {
-          return promise.then(
-            (res) => {
-              try {
-                span.setStatus({ code: import_api.SpanStatusCode.OK });
-                span.end();
-              } catch {
-              }
-              return res;
-            },
-            (err) => {
-              try {
-                span.recordException(err instanceof Error ? err : new Error(String(err)));
-                span.setStatus({ code: import_api.SpanStatusCode.ERROR, message: err?.message ?? String(err) });
-                span.end();
-              } catch {
-              }
-              throw err;
-            }
-          );
-        }
-        span.end();
-        return promise;
-      };
-    }
-    if (typeof origBulk === "function") {
-      Client.prototype.bulk = function pulseEsBulk(params, ...args) {
-        if (!active) return origBulk.apply(this, [params, ...args]);
-        const tracer = import_api.trace.getTracer("@lynktrace/node-elasticsearch");
-        const span = tracer.startSpan("elasticsearch.bulk", {
-          kind: import_api.SpanKind.CLIENT,
-          attributes: {
-            "db.system": "elasticsearch",
-            "db.operation": "bulk",
-            "elasticsearch.index": params?.index ? String(params.index) : void 0
-          }
-        });
-        const promise = origBulk.apply(this, [params, ...args]);
-        if (promise && typeof promise.then === "function") {
-          return promise.then(
-            (res) => {
-              try {
-                span.setStatus({ code: import_api.SpanStatusCode.OK });
-                span.end();
-              } catch {
-              }
-              return res;
-            },
-            (err) => {
-              try {
-                span.recordException(err instanceof Error ? err : new Error(String(err)));
-                span.setStatus({ code: import_api.SpanStatusCode.ERROR, message: err?.message ?? String(err) });
-                span.end();
-              } catch {
-              }
-              throw err;
-            }
-          );
-        }
-        span.end();
-        return promise;
-      };
-    }
-    return () => {
-      Client.prototype.search = origSearch;
-      if (typeof origIndex === "function") Client.prototype.index = origIndex;
-      if (typeof origBulk === "function") Client.prototype.bulk = origBulk;
-    };
+    return unpatch;
   });
+  if (!applied) return null;
   return {
     enable: () => {
       active = true;
@@ -179,9 +167,7 @@ function createElasticsearchInstrumentation(enabled, options, captureConfig) {
     },
     teardown: () => {
       active = false;
-      Client.prototype.search = origSearch;
-      if (typeof origIndex === "function") Client.prototype.index = origIndex;
-      if (typeof origBulk === "function") Client.prototype.bulk = origBulk;
+      unpatch();
     }
   };
 }

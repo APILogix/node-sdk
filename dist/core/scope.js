@@ -51,6 +51,17 @@ const LYNKTRACE_SCOPE_KEY = createContextKey('lynktrace-sdk-scope');
 const PULSE_SCOPE_KEY = createContextKey('pulse-sdk-scope');
 // ─── Scope Manager ──────────────────────────────────────────────────────────
 export class ScopeManager {
+    isEmpty() {
+        if (this.user)
+            return false;
+        for (const _key in this.tags)
+            return false;
+        for (const _key in this.extra)
+            return false;
+        for (const _key in this.contexts)
+            return false;
+        return true;
+    }
     user = null;
     tags = Object.create(null);
     extra = Object.create(null);
@@ -61,7 +72,12 @@ export class ScopeManager {
      * Pass null to clear the user.
      */
     setUser(user) {
-        this.user = user ? scrubUser(user) : null;
+        try {
+            this.user = user && typeof user === 'object' ? scrubUser(user) : null;
+        }
+        catch {
+            this.user = null;
+        }
     }
     /**
      * Get the current user.
@@ -74,29 +90,37 @@ export class ScopeManager {
      * Set a single tag key/value pair. Tags are string-only and used for filtering.
      */
     setTag(key, value) {
-        if (!isSafeKey(key))
-            return;
-        if (!Object.prototype.hasOwnProperty.call(this.tags, key) && Object.keys(this.tags).length >= MAX_SCOPE_KEYS)
-            return;
-        this.tags[key] = value.slice(0, MAX_SCOPE_TAG_LENGTH);
+        try {
+            if (typeof key !== 'string' || !isSafeKey(key))
+                return;
+            if (!Object.prototype.hasOwnProperty.call(this.tags, key) && Object.keys(this.tags).length >= MAX_SCOPE_KEYS)
+                return;
+            this.tags[key] = (typeof value === 'string' ? value : String(value ?? '')).slice(0, MAX_SCOPE_TAG_LENGTH);
+        }
+        catch { }
     }
     /**
      * Set multiple tags at once.
      */
     setTags(tags) {
-        const bounded = normalizeContextRecord(tags, MAX_SCOPE_KEYS, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES);
-        let currentSize = Object.keys(this.tags).length;
-        for (const key in bounded) {
-            if (!Object.prototype.hasOwnProperty.call(bounded, key))
-                continue;
-            const value = bounded[key];
-            const exists = Object.prototype.hasOwnProperty.call(this.tags, key);
-            if (isSafeKey(key) && typeof value === 'string' && (exists || currentSize < MAX_SCOPE_KEYS)) {
-                this.tags[key] = value;
-                if (!exists)
-                    currentSize++;
+        try {
+            if (!tags || typeof tags !== 'object')
+                return;
+            const bounded = normalizeContextRecord(tags, MAX_SCOPE_KEYS, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES);
+            let currentSize = Object.keys(this.tags).length;
+            for (const key in bounded) {
+                if (!Object.prototype.hasOwnProperty.call(bounded, key))
+                    continue;
+                const value = bounded[key];
+                const exists = Object.prototype.hasOwnProperty.call(this.tags, key);
+                if (isSafeKey(key) && typeof value === 'string' && (exists || currentSize < MAX_SCOPE_KEYS)) {
+                    this.tags[key] = value.slice(0, MAX_SCOPE_TAG_LENGTH);
+                    if (!exists)
+                        currentSize++;
+                }
             }
         }
+        catch { }
     }
     /**
      * Remove a tag by key.
@@ -115,28 +139,36 @@ export class ScopeManager {
      * Set a single extra context key/value. Extra can hold arbitrary data.
      */
     setExtra(key, value) {
-        if (!isSafeKey(key))
-            return;
-        if (!Object.prototype.hasOwnProperty.call(this.extra, key) && Object.keys(this.extra).length >= MAX_SCOPE_EXTRAS)
-            return;
-        this.extra[key] = normalizeContextValue(value, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES);
+        try {
+            if (typeof key !== 'string' || !isSafeKey(key))
+                return;
+            if (!Object.prototype.hasOwnProperty.call(this.extra, key) && Object.keys(this.extra).length >= MAX_SCOPE_EXTRAS)
+                return;
+            this.extra[key] = normalizeContextValue(value, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES);
+        }
+        catch { }
     }
     /**
      * Set multiple extra context entries at once.
      */
     setExtras(extras) {
-        const bounded = normalizeContextRecord(extras, MAX_SCOPE_EXTRAS, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES);
-        let currentSize = Object.keys(this.extra).length;
-        for (const key in bounded) {
-            if (!Object.prototype.hasOwnProperty.call(bounded, key))
-                continue;
-            const exists = Object.prototype.hasOwnProperty.call(this.extra, key);
-            if (isSafeKey(key) && (exists || currentSize < MAX_SCOPE_EXTRAS)) {
-                this.extra[key] = bounded[key];
-                if (!exists)
-                    currentSize++;
+        try {
+            if (!extras || typeof extras !== 'object')
+                return;
+            const bounded = normalizeContextRecord(extras, MAX_SCOPE_EXTRAS, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES);
+            let currentSize = Object.keys(this.extra).length;
+            for (const key in bounded) {
+                if (!Object.prototype.hasOwnProperty.call(bounded, key))
+                    continue;
+                const exists = Object.prototype.hasOwnProperty.call(this.extra, key);
+                if (isSafeKey(key) && (exists || currentSize < MAX_SCOPE_EXTRAS)) {
+                    this.extra[key] = bounded[key];
+                    if (!exists)
+                        currentSize++;
+                }
             }
         }
+        catch { }
     }
     /**
      * Remove an extra context entry by key.
@@ -156,17 +188,20 @@ export class ScopeManager {
      * (e.g., 'device', 'os', 'app', 'culture').
      */
     setContext(name, context) {
-        if (!isSafeKey(name))
-            return;
-        if (context === null) {
-            delete this.contexts[name];
-        }
-        else {
-            if (!Object.prototype.hasOwnProperty.call(this.contexts, name)
-                && Object.keys(this.contexts).length >= MAX_SCOPE_CONTEXTS)
+        try {
+            if (typeof name !== 'string' || !isSafeKey(name))
                 return;
-            this.contexts[name] = normalizeContextRecord(context, MAX_SCOPE_KEYS, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES);
+            if (context == null) {
+                delete this.contexts[name];
+            }
+            else if (typeof context === 'object') {
+                if (!Object.prototype.hasOwnProperty.call(this.contexts, name)
+                    && Object.keys(this.contexts).length >= MAX_SCOPE_CONTEXTS)
+                    return;
+                this.contexts[name] = normalizeContextRecord(context, MAX_SCOPE_KEYS, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES);
+            }
         }
+        catch { }
     }
     /**
      * Get a named context, or all contexts if no name provided.
@@ -358,10 +393,14 @@ export function withScope(fn) {
  *   2. Active scope (withScope clone or global fallback)
  *   3. Event's own values (never overwritten)
  */
-export function applyScopeToEvent(event) {
+export function applyScopeToEvent(event, owned = false) {
     const ctx = getRequestContext();
     const scope = getActiveScope();
-    const enriched = { ...event };
+    const enriched = owned ? event : { ...event };
+    if (owned && !ctx?.userId && scope.isEmpty() &&
+        (!ctx?.tags || Object.keys(ctx.tags).length === 0) &&
+        (!ctx?.extra || Object.keys(ctx.extra).length === 0))
+        return enriched;
     // User: context userId takes precedence, then active scope user
     if (ctx?.userId && !enriched['user']) {
         enriched['user'] = { id: ctx.userId };

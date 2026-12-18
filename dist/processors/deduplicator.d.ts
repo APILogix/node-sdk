@@ -24,13 +24,15 @@ declare class ErrorDeduplicator {
     start(): void;
     stop(): void;
     /**
+     * Check if an error fingerprint should be suppressed and track occurrence counts.
+     */
+    checkDuplicate(fingerprint: string): {
+        isDuplicate: boolean;
+        occurrenceCount: number;
+    };
+    /**
      * Check if an error fingerprint should be suppressed.
      * Returns true if the error is a duplicate within the suppression window.
-     *
-     * Map insertion order is preserved by ECMAScript spec, so we can rely on
-     * `entries.keys().next()` to give us the oldest entry (insertion order),
-     * which correlates closely with `lastSeen` because we re-insert on
-     * window expiry. This makes eviction O(k) instead of O(n log n).
      */
     isDuplicate(fingerprint: string): boolean;
     delete(fingerprint: string): boolean;

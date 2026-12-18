@@ -38,6 +38,7 @@ __export(logger_exports, {
 });
 module.exports = __toCommonJS(logger_exports);
 var import_errors = require("../core/errors.js");
+var import_node_fs = require("node:fs");
 var import_severity = require("../types/severity.js");
 var import_api = require("@opentelemetry/api");
 let debugMode = false;
@@ -68,13 +69,43 @@ class NonBlockingStreamWriter {
   buffer = [];
   isDraining = false;
   droppedCount = 0;
+  observedStreams = /* @__PURE__ */ new WeakSet();
+  pendingDrain;
   constructor(getStream, maxBufferSize = 256) {
     this.getStream = getStream;
     this.maxBufferSize = maxBufferSize;
   }
+  ensureErrorListener(stream) {
+    if (!stream || typeof stream.on !== "function") return;
+    if (this.observedStreams.has(stream)) return;
+    this.observedStreams.add(stream);
+    try {
+      const onUnavailable = () => {
+        if (this.pendingDrain && this.pendingDrain.stream !== stream) return;
+        if (!this.pendingDrain && this.getStream() !== stream) return;
+        if (this.pendingDrain?.stream === stream) {
+          stream.removeListener("drain", this.pendingDrain.listener);
+          this.pendingDrain = void 0;
+        }
+        this.droppedCount += this.buffer.length;
+        this.buffer.length = 0;
+        this.isDraining = false;
+      };
+      stream.on("error", onUnavailable);
+      stream.on("close", onUnavailable);
+    } catch {
+    }
+  }
   write(line, isCritical = false) {
     const formatted = line.endsWith("\n") ? line : line + "\n";
     const stream = this.getStream();
+    this.ensureErrorListener(stream);
+    if (this.pendingDrain && this.pendingDrain.stream !== stream) {
+      this.pendingDrain.stream.removeListener("drain", this.pendingDrain.listener);
+      this.pendingDrain = void 0;
+      this.isDraining = false;
+      this.drainChunk();
+    }
     if (!this.isDraining && this.buffer.length === 0) {
       try {
         const canContinue = stream.write(formatted);
@@ -100,10 +131,12 @@ class NonBlockingStreamWriter {
     if (this.isDraining) return;
     this.isDraining = true;
     const onDrain = () => {
+      this.pendingDrain = void 0;
       this.drainChunk();
     };
     try {
       if (typeof stream.once === "function") {
+        this.pendingDrain = { stream, listener: onDrain };
         stream.once("drain", onDrain);
       } else {
         setImmediate(onDrain);
@@ -120,7 +153,12 @@ class NonBlockingStreamWriter {
         const canContinue = stream.write(item);
         if (canContinue === false) {
           if (typeof stream.once === "function") {
-            stream.once("drain", () => this.drainChunk());
+            const listener = () => {
+              this.pendingDrain = void 0;
+              this.drainChunk();
+            };
+            this.pendingDrain = { stream, listener };
+            stream.once("drain", listener);
           } else {
             setImmediate(() => this.drainChunk());
           }
@@ -137,10 +175,21 @@ class NonBlockingStreamWriter {
   }
   flushSync() {
     const stream = this.getStream();
+    if (this.pendingDrain) this.pendingDrain.stream.removeListener("drain", this.pendingDrain.listener);
+    this.pendingDrain = void 0;
     while (this.buffer.length > 0) {
       const item = this.buffer.shift();
       try {
-        stream.write(item);
+        const fd = stream.fd;
+        if (typeof fd === "number") {
+          const bytes = Buffer.from(item);
+          let offset = 0;
+          while (offset < bytes.length) {
+            const written = (0, import_node_fs.writeSync)(fd, bytes, offset, bytes.length - offset);
+            if (written <= 0) break;
+            offset += written;
+          }
+        } else stream.write(item);
       } catch {
       }
     }
@@ -153,6 +202,8 @@ class NonBlockingStreamWriter {
     return this.buffer.length;
   }
   reset() {
+    if (this.pendingDrain) this.pendingDrain.stream.removeListener("drain", this.pendingDrain.listener);
+    this.pendingDrain = void 0;
     this.buffer = [];
     this.isDraining = false;
     this.droppedCount = 0;

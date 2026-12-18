@@ -24,6 +24,11 @@ export class MemoryPressureMonitor extends EventEmitter {
         this.minHeapTotalMb = options.minHeapTotalMb ?? 100;
         this.maxMemoryMb = options.maxMemoryMb;
     }
+    configure(options) {
+        if (options.maxMemoryMb !== undefined) {
+            this.maxMemoryMb = options.maxMemoryMb;
+        }
+    }
     /** Start monitoring memory pressure. */
     start() {
         if (this.timer)
@@ -48,10 +53,6 @@ export class MemoryPressureMonitor extends EventEmitter {
         const heapTotalMb = mem.heapTotal / (1024 * 1024);
         const rssMb = mem.rss / (1024 * 1024);
         const heapUtilization = mem.heapTotal > 0 ? mem.heapUsed / mem.heapTotal : 0;
-        // Resolve the true effective memory ceiling (either configured maxMemoryMb or V8 heap limit)
-        let effectiveLimitMb = this.maxMemoryMb && this.maxMemoryMb > 0
-            ? this.maxMemoryMb
-            : 0;
         let v8LimitMb = 0;
         try {
             const v8Limit = v8.getHeapStatistics().heap_size_limit;
@@ -59,13 +60,13 @@ export class MemoryPressureMonitor extends EventEmitter {
                 v8LimitMb = v8Limit / (1024 * 1024);
         }
         catch { }
-        if (effectiveLimitMb <= 0) {
-            effectiveLimitMb = v8LimitMb > 0 ? v8LimitMb : 1024;
-        }
-        // In enterprise runtimes with large heaps (e.g. --max-old-space-size),
-        // compute utilization against the active headroom ceiling to prevent false OOM shedding.
-        const activeCeilingMb = Math.max(effectiveLimitMb, v8LimitMb);
-        const effectiveUtilization = activeCeilingMb > 0 ? heapUsedMb / activeCeilingMb : 0;
+        // Honor configured maxMemoryMb ceiling if provided; otherwise fall back to V8 heap limit
+        const effectiveLimitMb = (this.maxMemoryMb && this.maxMemoryMb > 0)
+            ? this.maxMemoryMb
+            : (v8LimitMb > 0 ? v8LimitMb : 1024);
+        // Check both heapUsed and RSS against the ceiling
+        const memoryUsedMb = Math.max(heapUsedMb, rssMb);
+        const effectiveUtilization = effectiveLimitMb > 0 ? memoryUsedMb / effectiveLimitMb : 0;
         // Compute pressure level with hysteresis
         let level = this.lastLevel;
         if (this.lastLevel === 'critical') {
@@ -91,9 +92,9 @@ export class MemoryPressureMonitor extends EventEmitter {
                 level = 'elevated';
             }
         }
-        // Secondary check: if heap is already large (> 75% of limit) AND heapTotal is nearly 100% full
-        if (heapTotalMb >= this.minHeapTotalMb && heapTotalMb >= effectiveLimitMb * 0.75) {
-            if (heapUtilization >= 0.95 && level === 'normal') {
+        // Secondary check: if memory is already large (> 75% of limit) AND heapTotal is nearly 100% full
+        if (Math.max(heapTotalMb, rssMb) >= this.minHeapTotalMb && memoryUsedMb >= effectiveLimitMb * 0.75) {
+            if (effectiveUtilization >= 0.95 && level === 'normal') {
                 level = 'elevated';
             }
         }
@@ -109,7 +110,10 @@ export class MemoryPressureMonitor extends EventEmitter {
             effectiveUtilization,
         };
         if (level !== previousLevel && this.listenerCount('pressure') > 0) {
-            this.emit('pressure', state);
+            try {
+                this.emit('pressure', state);
+            }
+            catch { }
         }
         return state;
     }

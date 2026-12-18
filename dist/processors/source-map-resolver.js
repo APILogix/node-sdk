@@ -19,18 +19,78 @@
  * - Bounded cache growth
  * - Async-safe symbolication (no event-loop blocking)
  */
-import { readFile as fsReadFile } from 'fs/promises';
+import { open as fsOpen } from 'node:fs/promises';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
+import { createRequire } from 'node:module';
 import { resolve, dirname, join, relative, isAbsolute, sep } from 'path';
-import { SourceMapConsumer } from 'source-map-js';
 import { getLogger } from '../utils/logger.js';
 import { isTrustedSourceContextFile } from './source-context.js';
-const DEFAULT_MAX_CACHE_SIZE = 100;
+const DEFAULT_MAX_CACHE_SIZE = 500;
 const DEFAULT_CACHE_TTL_MS = 300_000; // 5 minutes
-const SOURCE_MAP_URL_REGEX = /\/\/[#@]\s*sourceMappingURL\s*=\s*(\S+)/;
+const SOURCE_MAP_URL_REGEX = /\/[/*][#@]\s*sourceMappingURL\s*=\s*([^\s*]+)/g;
 const MAX_SOURCE_MAP_SIZE_BYTES = 16 * 1024 * 1024; // 16 MiB
+const SOURCE_MAP_DISCOVERY_TAIL_BYTES = 64 * 1024;
+/** Permit public unicast destinations, including correctly classified IPv4-mapped IPv6. */
+export function isPublicSourceMapAddress(address) {
+    const normalized = address.replace(/^\[|\]$/g, '').toLowerCase();
+    const family = isIP(normalized);
+    if (family === 4) {
+        const [a = 0, b = 0, c = 0] = normalized.split('.').map(Number);
+        return !(a === 0 || a === 10 || a === 127 || a >= 224 ||
+            (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
+            (a === 172 && b >= 16 && b <= 31) || (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) ||
+            (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) || (a === 203 && b === 0 && c === 113));
+    }
+    if (family !== 6 || normalized.includes('%'))
+        return false;
+    let text = normalized;
+    if (text.includes('.')) {
+        const at = text.lastIndexOf(':');
+        const bytes = text.slice(at + 1).split('.').map(Number);
+        text = text.slice(0, at + 1) + ((bytes[0] << 8) | bytes[1]).toString(16) + ':' + ((bytes[2] << 8) | bytes[3]).toString(16);
+    }
+    const [left = '', right] = text.split('::');
+    const leading = left ? left.split(':').map(value => parseInt(value, 16)) : [];
+    const trailing = right ? right.split(':').map(value => parseInt(value, 16)) : [];
+    const words = right === undefined ? leading : [...leading, ...Array(8 - leading.length - trailing.length).fill(0), ...trailing];
+    if (words.slice(0, 5).every(value => value === 0) && words[5] === 0xffff) {
+        const high = words[6], low = words[7];
+        return isPublicSourceMapAddress(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`);
+    }
+    // Only global unicast; exclude translation/tunnelling and documentation ranges.
+    const first = words[0], second = words[1];
+    return first >= 0x2000 && first <= 0x3fff && first !== 0x2002 && first !== 0x3fff &&
+        !(first === 0x2001 && (second === 0 || second === 2 || second === 0xdb8 || (second >= 0x10 && second <= 0x2f)));
+}
+/** The socket connects only to the validated answers, never a second DNS lookup. */
+export function createSourceMapLookup(hostname, addresses) {
+    const pinned = addresses.map(value => ({ ...value }));
+    return (requestedHostname, options, callback) => {
+        if (requestedHostname.toLowerCase().replace(/\.$/, '') !== hostname.toLowerCase().replace(/\.$/, '') || pinned.length === 0) {
+            callback(new Error('Source map hostname changed after validation'), '', 0);
+            return;
+        }
+        const family = typeof options === 'number' ? options : options.family;
+        const selected = family ? pinned.filter(value => value.family === family) : pinned;
+        if (!selected.length) {
+            callback(new Error('No validated source map address for requested family'), '', 0);
+            return;
+        }
+        if (typeof options === 'object' && options.all)
+            callback(null, selected);
+        else
+            callback(null, selected[0].address, selected[0].family);
+    };
+}
 class SourceMapResolver {
+    network;
     cache = new Map();
     loadingPromises = new Map();
+    sourceMapUrls = new Map();
+    discoveryPromises = new Map();
+    discoveryReads = 0;
+    generation = 0;
     sourceMapPaths = [];
     allowRemoteSourceMaps = false;
     maxCacheSize = DEFAULT_MAX_CACHE_SIZE;
@@ -40,12 +100,18 @@ class SourceMapResolver {
     hits = 0;
     misses = 0;
     errors = 0;
+    remoteTimeoutMs = 5000;
+    constructor(network = {}) {
+        this.network = network;
+    }
     configure(options = {}) {
+        this.clearCache();
         this.sourceMapPaths = options.sourceMapPaths ?? [];
         this.allowRemoteSourceMaps = options.allowRemoteSourceMaps ?? false;
         this.maxCacheSize = options.maxCacheSize ?? DEFAULT_MAX_CACHE_SIZE;
         this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
         this.embedSourceContent = options.embedSourceContent ?? false;
+        this.remoteTimeoutMs = Number.isFinite(options.remoteTimeoutMs) ? Math.max(1, Math.min(5000, options.remoteTimeoutMs)) : 5000;
         this.initialized = true;
     }
     /**
@@ -74,6 +140,8 @@ class SourceMapResolver {
             misses: this.misses,
             errors: this.errors,
             hitRate: total > 0 ? Math.round((this.hits / total) * 100) / 100 : 0,
+            discoveryReads: this.discoveryReads,
+            discoveryCacheSize: this.sourceMapUrls.size,
         };
     }
     /**
@@ -82,6 +150,9 @@ class SourceMapResolver {
     clearCache() {
         this.cache.clear();
         this.loadingPromises.clear();
+        this.sourceMapUrls.clear();
+        this.discoveryPromises.clear();
+        this.generation++;
     }
     /**
      * Reset all state — for testing and SDK lifecycle shutdown.
@@ -97,6 +168,8 @@ class SourceMapResolver {
         this.hits = 0;
         this.misses = 0;
         this.errors = 0;
+        this.discoveryReads = 0;
+        this.remoteTimeoutMs = 5000;
     }
     // ─── Internal ─────────────────────────────────────────────────────────
     async resolveFrame(frame) {
@@ -138,9 +211,63 @@ class SourceMapResolver {
         return resolvedFrame;
     }
     async findSourceMapUrl(filename) {
+        const cached = this.sourceMapUrls.get(filename);
+        if (cached && Date.now() - cached.loadedAt <= this.cacheTtlMs)
+            return cached.url;
+        const inFlight = this.discoveryPromises.get(filename);
+        if (inFlight)
+            return inFlight;
+        const generation = this.generation;
+        const loading = this.discoverSourceMapUrl(filename);
+        this.discoveryPromises.set(filename, loading);
         try {
-            const content = await fsReadFile(filename, { encoding: 'utf8' });
-            const match = SOURCE_MAP_URL_REGEX.exec(content);
+            const url = await loading;
+            if (generation === this.generation) {
+                this.sourceMapUrls.delete(filename);
+                this.sourceMapUrls.set(filename, { url, loadedAt: Date.now() });
+                while (this.sourceMapUrls.size > Math.max(1, this.maxCacheSize))
+                    this.sourceMapUrls.delete(this.sourceMapUrls.keys().next().value);
+            }
+            return url;
+        }
+        finally {
+            if (this.discoveryPromises.get(filename) === loading)
+                this.discoveryPromises.delete(filename);
+        }
+    }
+    async discoverSourceMapUrl(filename) {
+        try {
+            const file = await fsOpen(filename, 'r');
+            let content;
+            try {
+                const stat = await file.stat();
+                if (!stat.isFile())
+                    return null;
+                let length = Math.min(stat.size, SOURCE_MAP_DISCOVERY_TAIL_BYTES);
+                const buffer = Buffer.alloc(length);
+                const { bytesRead } = await file.read(buffer, 0, length, Math.max(0, stat.size - length));
+                content = buffer.subarray(0, bytesRead).toString('utf8');
+                // Inline maps may occupy a very long final line. Read earlier tail
+                // chunks only while the suffix is a plausible encoded data URI, up to
+                // the encoded map limit, rather than scanning an entire normal bundle.
+                const maxTail = Math.min(stat.size, Math.ceil(MAX_SOURCE_MAP_SIZE_BYTES * 4 / 3) + 1024);
+                while (length < maxTail && (/^[A-Za-z0-9+/_=%.,!~'()*:;-]+[\r\n\t ]*$/.test(content) || /^[^\r\n]{0,128}sourceMappingURL\s*=/.test(content))) {
+                    const nextLength = Math.min(maxTail, length * 2);
+                    const prefix = Buffer.alloc(nextLength - length);
+                    const read = await file.read(prefix, 0, prefix.length, Math.max(0, stat.size - nextLength));
+                    content = prefix.subarray(0, read.bytesRead).toString('utf8') + content;
+                    length = nextLength;
+                }
+                this.discoveryReads++;
+            }
+            finally {
+                await file.close();
+            }
+            // Source maps are trailing directives. If a bundle has multiple directives,
+            // the final one wins, just as it does in Node/browser tooling.
+            SOURCE_MAP_URL_REGEX.lastIndex = 0;
+            const matches = [...content.matchAll(SOURCE_MAP_URL_REGEX)];
+            const match = matches[matches.length - 1];
             if (!match)
                 return null;
             const url = match[1];
@@ -183,17 +310,19 @@ class SourceMapResolver {
         if (loadPromise)
             return loadPromise;
         loadPromise = this.doLoadSourceMap(sourceMapUrl, filename);
+        const generation = this.generation;
         this.loadingPromises.set(cacheKey, loadPromise);
         try {
             const entry = await loadPromise;
-            if (entry) {
+            if (entry && generation === this.generation) {
                 this.cache.set(cacheKey, entry);
                 this.evictCache();
             }
             return entry;
         }
         finally {
-            this.loadingPromises.delete(cacheKey);
+            if (this.loadingPromises.get(cacheKey) === loadPromise)
+                this.loadingPromises.delete(cacheKey);
         }
     }
     async doLoadSourceMap(sourceMapUrl, _filename) {
@@ -201,6 +330,9 @@ class SourceMapResolver {
         try {
             let rawJson = null;
             if (sourceMapUrl.startsWith('data:')) {
+                // Bound encoded data before allocating its decoded representation.
+                if (sourceMapUrl.length > MAX_SOURCE_MAP_SIZE_BYTES * 4 / 3 + 1024)
+                    return null;
                 const base64Match = sourceMapUrl.match(/^data:application\/json;[^,]*;base64,(.+)/);
                 if (base64Match && base64Match[1]) {
                     rawJson = Buffer.from(base64Match[1], 'base64').toString('utf8');
@@ -217,34 +349,11 @@ class SourceMapResolver {
                 // though findSourceMapUrl already gated this URL.
                 if (!this.isRemoteSourceMapUrlAllowed(sourceMapUrl))
                     return null;
-                const controller = new AbortController();
-                const timeoutId = setTimeout(() => controller.abort(), 5000);
-                timeoutId.unref?.();
-                try {
-                    const response = await fetch(sourceMapUrl, {
-                        signal: controller.signal,
-                        redirect: 'manual',
-                    });
-                    // Reject redirects to prevent SSRF via attacker-controlled stack
-                    // filenames. The expected source map is at the exact URL.
-                    if (response.status >= 300 && response.status < 400)
-                        return null;
-                    if (!response.ok)
-                        return null;
-                    const contentLength = response.headers.get('content-length');
-                    if (contentLength && parseInt(contentLength, 10) > MAX_SOURCE_MAP_SIZE_BYTES)
-                        return null;
-                    rawJson = await response.text();
-                    if (Buffer.byteLength(rawJson, 'utf8') > MAX_SOURCE_MAP_SIZE_BYTES)
-                        return null;
-                }
-                finally {
-                    clearTimeout(timeoutId);
-                }
+                rawJson = await this.readRemoteSourceMap(sourceMapUrl);
             }
             else if (this.isPathWithinAppRoot(sourceMapUrl)) {
                 try {
-                    rawJson = await fsReadFile(sourceMapUrl, { encoding: 'utf8' });
+                    rawJson = await this.readBoundedMapFile(sourceMapUrl);
                 }
                 catch {
                     // File not found or unreadable, fall through to additional search paths
@@ -255,7 +364,7 @@ class SourceMapResolver {
                 for (const searchPath of this.sourceMapPaths) {
                     const fullPath = join(searchPath, sourceMapUrl.replace(/^.*[\\/]/, ''));
                     try {
-                        rawJson = await fsReadFile(fullPath, { encoding: 'utf8' });
+                        rawJson = await this.readBoundedMapFile(fullPath);
                         break;
                     }
                     catch {
@@ -263,9 +372,10 @@ class SourceMapResolver {
                     }
                 }
             }
-            if (!rawJson)
+            if (!rawJson || Buffer.byteLength(rawJson, 'utf8') > MAX_SOURCE_MAP_SIZE_BYTES)
                 return null;
             const rawMap = JSON.parse(rawJson);
+            const { SourceMapConsumer } = createRequire(import.meta.url)('source-map-js');
             const consumer = new SourceMapConsumer(rawMap);
             return {
                 consumer,
@@ -280,6 +390,89 @@ class SourceMapResolver {
             logger.debug('Source map load failed', { sourceMapUrl, error });
         }
         return null;
+    }
+    async readBoundedMapFile(filename) {
+        const file = await fsOpen(filename, 'r');
+        try {
+            const stat = await file.stat();
+            if (!stat.isFile() || stat.size > MAX_SOURCE_MAP_SIZE_BYTES)
+                return null;
+            // Read at most the configured cap even if the file grows after stat().
+            const buffer = Buffer.alloc(Math.min(stat.size + 1, MAX_SOURCE_MAP_SIZE_BYTES + 1));
+            let offset = 0;
+            while (offset < buffer.length) {
+                const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, offset);
+                if (bytesRead === 0)
+                    break;
+                offset += bytesRead;
+            }
+            return offset > MAX_SOURCE_MAP_SIZE_BYTES ? null : buffer.subarray(0, offset).toString('utf8');
+        }
+        finally {
+            await file.close();
+        }
+    }
+    async readRemoteSourceMap(rawUrl) {
+        const controller = new AbortController();
+        let timer;
+        let dispatcher;
+        const request = async () => {
+            const url = new URL(rawUrl);
+            const hostname = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+            const literalFamily = isIP(hostname);
+            const addresses = literalFamily
+                ? [{ address: hostname, family: literalFamily }]
+                : await (this.network.lookup ?? (host => dnsLookup(host, { all: true, verbatim: true })))(hostname);
+            // Refuse mixed public/private answers instead of allowing an address-family
+            // fallback to connect to a private host. Revalidate immediately before I/O.
+            if (controller.signal.aborted || addresses.length === 0 || addresses.some(address => isIP(address.address) !== address.family || !isPublicSourceMapAddress(address.address)))
+                return null;
+            const { Agent } = createRequire(import.meta.url)('undici');
+            dispatcher = new Agent({ connect: { lookup: createSourceMapLookup(hostname, addresses) } });
+            const fetchImpl = this.network.fetchImpl ?? fetch;
+            const response = await fetchImpl(rawUrl, { signal: controller.signal, redirect: 'manual', dispatcher });
+            if (!response.ok || (response.status >= 300 && response.status < 400)) {
+                void response.body?.cancel().catch(() => { });
+                return null;
+            }
+            const length = response.headers.get('content-length');
+            if (length && Number(length) > MAX_SOURCE_MAP_SIZE_BYTES) {
+                void response.body?.cancel().catch(() => { });
+                return null;
+            }
+            const reader = response.body?.getReader();
+            if (!reader)
+                return null;
+            let body = '', size = 0;
+            const decoder = new TextDecoder();
+            try {
+                while (!controller.signal.aborted) {
+                    const { done, value } = await reader.read();
+                    if (done)
+                        return body + decoder.decode();
+                    size += value.byteLength;
+                    if (size > MAX_SOURCE_MAP_SIZE_BYTES)
+                        return null;
+                    body += decoder.decode(value, { stream: true });
+                }
+            }
+            finally {
+                void reader.cancel().catch(() => { });
+            }
+            return null;
+        };
+        try {
+            return await Promise.race([request(), new Promise(resolve => {
+                    timer = setTimeout(() => { controller.abort(); resolve(null); }, this.remoteTimeoutMs);
+                })]);
+        }
+        finally {
+            if (timer)
+                clearTimeout(timer);
+            controller.abort();
+            if (dispatcher)
+                await dispatcher.destroy().catch(() => { });
+        }
     }
     /**
      * Look up the original location for a generated position using
@@ -347,34 +540,21 @@ class SourceMapResolver {
         }
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
             return false;
-        const hostname = parsed.hostname.toLowerCase();
+        if (parsed.username || parsed.password)
+            return false;
+        const hostname = parsed.hostname.toLowerCase().replace(/\.$/, '');
         if (!hostname)
             return false;
-        if (/^(localhost|.*\.(local|internal|lan|home|corp))$/.test(hostname))
+        const blockedHostnames = new Set([
+            'localhost',
+            'metadata',
+            'metadata.google.internal',
+            'instance-data',
+        ]);
+        if (blockedHostnames.has(hostname) || /^(localhost|.*\.(local|internal|lan|home|corp|arpa))$/.test(hostname))
             return false;
-        // Literal IPv4 — block loopback, private, link-local, multicast ranges.
-        const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
-        if (ipv4) {
-            const a = Number(ipv4[1]);
-            const b = Number(ipv4[2]);
-            if (a === 0 || a === 10 || a === 127)
-                return false;
-            if (a === 169 && b === 254)
-                return false;
-            if (a === 172 && b >= 16 && b <= 31)
-                return false;
-            if (a === 192 && b === 168)
-                return false;
-            if (a >= 224)
-                return false;
-        }
-        // Literal IPv6 (URL.hostname keeps brackets) — loopback, link-local,
-        // and unique-local addresses.
-        const v6 = hostname.replace(/^\[|\]$/g, '');
-        if (v6 === '::1' || v6 === '::' || v6.startsWith('fe80:') || v6.startsWith('fc') || v6.startsWith('fd')) {
-            return false;
-        }
-        return true;
+        const address = hostname.replace(/^\[|\]$/g, '');
+        return isIP(address) ? isPublicSourceMapAddress(address) : true;
     }
     /**
      * Path traversal guard — absolute paths must stay inside the app root

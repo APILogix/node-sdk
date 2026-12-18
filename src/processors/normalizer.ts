@@ -6,6 +6,7 @@
 import type { SDKEvent, EventMetadata, AggregatedSpanEvent } from '../types/event.js'
 import { generateId } from '../utils/uuid.js'
 import { epochMs } from '../utils/time.js'
+import { mapSpanTree } from '../utils/span-tree.js'
 
 const MAX_STRING_LENGTH = 8192
 const MAX_MESSAGE_LENGTH = 2048
@@ -17,6 +18,12 @@ const MAX_OBJECT_NODES = 2_000
 const MAX_TOTAL_STRING_CHARS = 512 * 1024
 const MAX_SNAPSHOT_OBJECT_NODES = 1_000
 const MAX_SNAPSHOT_STRING_CHARS = 128 * 1024
+let normalizationPasses = 0
+let snapshotPasses = 0
+/** Internal diagnostics for measuring traversal work across extension boundaries. */
+export function getNormalizationStats(): { normalizations: number; snapshots: number } {
+  return { normalizations: normalizationPasses, snapshots: snapshotPasses }
+}
 const TYPE_NORMALIZED_FIELDS: Record<SDKEvent['type'], ReadonlySet<string>> = {
   error: new Set(['message', 'name', 'context']),
   request: new Set(['url', 'method', 'headers', 'query', 'body']),
@@ -32,6 +39,7 @@ const TYPE_NORMALIZED_FIELDS: Record<SDKEvent['type'], ReadonlySet<string>> = {
 interface NormalizationBudget {
   remainingNodes: number
   remainingStringChars: number
+  remainingKeyChars: number
 }
 
 function createBudget(
@@ -41,14 +49,60 @@ function createBudget(
   return {
     remainingNodes,
     remainingStringChars,
+    remainingKeyChars: Math.max(1024, remainingStringChars),
   }
+}
+
+function admitKey(key: string, budget: NormalizationBudget): boolean {
+  // Omit rather than truncate names, which could collide or change redaction.
+  if (key.length > 1024 || key.length > budget.remainingKeyChars) return false
+  budget.remainingKeyChars -= key.length
+  return true
+}
+
+/** Normalize an SDK-owned OTel span without duplicating its scalar dictionary.
+ * The provider labels travel separately and are merged under the current policy.
+ * Public events and spans with events or links never use this path. */
+export function normalizeOwnedSpan(span: Record<string, unknown>, metadata: EventMetadata): SDKEvent {
+  const attrs = span.attributes as Record<string, unknown>
+  let chars = 0
+  let count = 0
+  let simple = !!attrs && Object.getPrototypeOf(attrs) === null
+  if (simple) {
+    for (const key in attrs) {
+      const v = attrs[key]
+      if (++count > MAX_OBJECT_KEYS || key.length > 1024 || key === 'constructor' || key === '__proto__' ||
+          key === 'prototype' || (typeof v !== 'number' && typeof v !== 'boolean' && typeof v !== 'string') ||
+          (typeof v === 'string' && (v.length > MAX_STRING_LENGTH || (chars += v.length) > MAX_SNAPSHOT_STRING_CHARS))) {
+        simple = false
+        break
+      }
+    }
+  }
+  if (!simple) {
+    const { resource: _shared, ...rest } = span
+    return normalizeEvent(rest as unknown as SDKEvent, metadata)
+  }
+  normalizationPasses++
+  const budget = createBudget()
+  const output: Record<string, unknown> = { type: 'span', timestamp: epochMs(), metadata }
+  for (const key of Object.keys(span)) {
+    if (key === 'resource' || key === 'metadata' || key === 'type' || key === '__lynktraceInternal' ||
+        key === '__pulseInternal' || key === '__proto__' || key === 'prototype' || key === 'constructor') continue
+    if (key === 'name') output.name = truncateString(span.name, 256, budget)
+    else if (key === 'attributes') output.attributes = attrs
+    else if (key === 'events' || key === 'links') output[key] = []
+    else output[key] = truncateObject(span[key], MAX_OBJECT_DEPTH, 0, undefined, budget)
+  }
+  return output as unknown as SDKEvent
 }
 
 /**
  * Normalize an event — fills in missing required fields, truncates oversized data.
  */
 export function normalizeEvent(event: SDKEvent, metadata: EventMetadata): SDKEvent {
-  const budget = createBudget()
+  normalizationPasses++
+  const budget = createBudget(event.type === 'trace' ? 50_000 : MAX_OBJECT_NODES)
   // `timestamp` is present on every event variant except `TraceEvent`, which
   // carries timing on `rootSpan.startTime`. Read it via an unknown-cast so
   // the assignment stays compatible with the discriminated union.
@@ -133,7 +187,7 @@ export function normalizeEvent(event: SDKEvent, metadata: EventMetadata): SDKEve
         message: truncateString(base.message, MAX_MESSAGE_LENGTH, budget),
         level: typeof base.level === 'string' ? base.level.toLowerCase() : 'info',
         args: Array.isArray(base.args)
-          ? base.args.slice(0, 10).map(arg => truncateObject(arg, MAX_OBJECT_DEPTH, 0, new WeakSet<object>(), budget))
+          ? base.args.slice(0, 10).map(arg => truncateObject(arg, MAX_OBJECT_DEPTH, 0, undefined, budget))
           : undefined,
         attributes: base.attributes
           ? truncateObject(base.attributes, MAX_OBJECT_DEPTH, 0, new WeakSet<object>(), budget) as Readonly<Record<string, unknown>>
@@ -150,7 +204,7 @@ export function normalizeEvent(event: SDKEvent, metadata: EventMetadata): SDKEve
     case 'trace':
       return {
         ...base,
-        rootSpan: truncateObject(base.rootSpan, MAX_OBJECT_DEPTH, 0, new WeakSet<object>(), budget) as AggregatedSpanEvent,
+        rootSpan: normalizeSpanNode(base.rootSpan, new WeakSet<object>(), budget),
       }
     case 'cron_checkin':
       return {
@@ -163,7 +217,26 @@ export function normalizeEvent(event: SDKEvent, metadata: EventMetadata): SDKEve
 }
 
 /**
+ * Normalize an aggregated span tree without truncating child hierarchy by object depth.
+ * Bounded by span hierarchy and node budget rather than shallow object depth.
+ */
+function normalizeSpanNode(
+  span: AggregatedSpanEvent,
+  seen: WeakSet<object>,
+  budget: NormalizationBudget,
+): AggregatedSpanEvent {
+  return mapSpanTree(span, node => {
+    const { children: _children, ...fields } = node
+    return {
+      ...truncateObject(fields, MAX_OBJECT_DEPTH, 0, seen, budget) as Record<string, unknown>,
+      name: truncateString(node.name, 256, budget),
+    } as unknown as AggregatedSpanEvent
+  })
+}
+
+/**
  * Truncate a string to a maximum length, appending '...[truncated]' if cut.
+ * Safe against breaking UTF-16 surrogate pairs (U+D800..U+DBFF).
  */
 function truncateString(value: unknown, maxLength: number, budget?: NormalizationBudget): string {
   const allowedLength = budget
@@ -171,12 +244,31 @@ function truncateString(value: unknown, maxLength: number, budget?: Normalizatio
     : maxLength
   if (typeof value !== 'string') {
     if (value === undefined || value === null) return ''
-    const result = String(value).slice(0, allowedLength)
+    const str = String(value)
+    let sliceLen = Math.min(str.length, allowedLength)
+    if (sliceLen > 0 && sliceLen < str.length) {
+      const code = str.charCodeAt(sliceLen - 1)
+      if (code >= 0xd800 && code <= 0xdbff) {
+        sliceLen -= 1
+      }
+    }
+    const result = str.slice(0, sliceLen)
     if (budget) budget.remainingStringChars -= result.length
     return result
   }
-  const truncated = value.length > allowedLength
-  const result = truncated ? value.slice(0, Math.max(0, allowedLength - 14)) + '...[truncated]' : value
+  if (value.length <= allowedLength) {
+    if (budget) budget.remainingStringChars -= value.length
+    return value
+  }
+  const suffix = '...[truncated]'
+  let targetLen = Math.max(0, allowedLength - suffix.length)
+  if (targetLen > 0 && targetLen < value.length) {
+    const code = value.charCodeAt(targetLen - 1)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      targetLen -= 1
+    }
+  }
+  const result = value.slice(0, targetLen) + suffix.slice(0, allowedLength)
   if (budget) budget.remainingStringChars -= Math.min(value.length, allowedLength)
   return result
 }
@@ -192,7 +284,7 @@ function truncateObject(
   value: unknown,
   maxDepth: number,
   currentDepth = 0,
-  seen: WeakSet<object> = new WeakSet<object>(),
+  seen: WeakSet<object> | undefined = undefined,
   budget: NormalizationBudget = createBudget(),
 ): unknown {
   if (budget.remainingNodes <= 0) return '[truncated]'
@@ -202,6 +294,10 @@ function truncateObject(
   if (typeof value === 'string') {
     return truncateString(value, MAX_STRING_LENGTH, budget)
   }
+  if (typeof value === 'bigint') {
+    return truncateString(value.toString(), MAX_STRING_LENGTH, budget)
+  }
+
   if (typeof value === 'function' || typeof value === 'symbol') {
     return '[Unserializable]'
   }
@@ -210,7 +306,8 @@ function truncateObject(
     return value
   }
 
-  // Cycle guard — skip already-visited objects so the recursion terminates.
+  // Primitive fields dominate event snapshots and never need a cycle guard.
+  seen ??= new WeakSet<object>()
   if (seen.has(value)) {
     return '[circular]'
   }
@@ -227,6 +324,17 @@ function truncateObject(
   }
 
   const result: Record<string, unknown> = Object.create(null)
+  // V8 may materialize every numeric key before a for-in loop can break.
+  // Preserve the existing indexed shape without enumerating large views.
+  if (ArrayBuffer.isView(value) && 'length' in value && Number(value.length) > MAX_OBJECT_KEYS) {
+    const view = value as unknown as ArrayLike<unknown>
+    for (let i = 0; i < MAX_OBJECT_KEYS && budget.remainingNodes > 0; i++) {
+      if (!admitKey(String(i), budget)) break
+      result[i] = truncateObject(view[i], maxDepth, currentDepth + 1, seen, budget)
+    }
+    result['__truncated'] = '[truncated]'
+    return result
+  }
   let count = 0
   let omitted = false
   for (const key in value as Record<string, unknown>) {
@@ -238,8 +346,13 @@ function truncateObject(
     count++
     // Defense-in-depth against prototype pollution from user-supplied keys.
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
-    const nested = (value as Record<string, unknown>)[key]
-    result[key] = truncateObject(nested, maxDepth, currentDepth + 1, seen, budget)
+    if (!admitKey(key, budget)) { omitted = true; continue }
+    try {
+      const nested = (value as Record<string, unknown>)[key]
+      result[key] = truncateObject(nested, maxDepth, currentDepth + 1, seen, budget)
+    } catch {
+      result[key] = '[Unserializable]'
+    }
   }
   if (omitted) result['__truncated'] = '[truncated]'
   return result
@@ -251,7 +364,7 @@ export function normalizeContextValue(
   maxTotalStringChars = MAX_TOTAL_STRING_CHARS,
   maxNodes = MAX_OBJECT_NODES,
 ): unknown {
-  return truncateObject(value, MAX_OBJECT_DEPTH, 0, new WeakSet<object>(), createBudget(maxNodes, maxTotalStringChars))
+  return truncateObject(value, MAX_OBJECT_DEPTH, 0, undefined, createBudget(maxNodes, maxTotalStringChars))
 }
 
 /** Copy at most the configured scope keys under one shared traversal budget. */
@@ -262,6 +375,7 @@ export function normalizeContextRecord(
   maxNodes = MAX_OBJECT_NODES,
 ): Record<string, unknown> {
   const result: Record<string, unknown> = Object.create(null)
+  if (!value || typeof value !== 'object') return result
   const budget = createBudget(maxNodes, maxTotalStringChars)
   let count = 0
   let omitted = false
@@ -273,7 +387,12 @@ export function normalizeContextRecord(
     }
     count++
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
-    result[key] = truncateObject(value[key], MAX_OBJECT_DEPTH, 0, new WeakSet<object>(), budget)
+    if (!admitKey(key, budget)) { omitted = true; continue }
+    try {
+      result[key] = truncateObject(value[key], MAX_OBJECT_DEPTH, 0, undefined, budget)
+    } catch {
+      result[key] = '[Unserializable]'
+    }
   }
   if (omitted) result['__truncated'] = '[truncated]'
   return result
@@ -285,9 +404,10 @@ export function normalizeContextRecord(
  * contains unusually large nested values.
  */
 export function snapshotEvent(event: SDKEvent): SDKEvent {
+  snapshotPasses++
   return copyBoundedEventFields(
     event,
-    createBudget(MAX_SNAPSHOT_OBJECT_NODES, MAX_SNAPSHOT_STRING_CHARS),
+    createBudget(event.type === 'trace' ? 50_000 : MAX_SNAPSHOT_OBJECT_NODES, MAX_SNAPSHOT_STRING_CHARS),
     true,
   ) as unknown as SDKEvent
 }
@@ -307,18 +427,28 @@ function copyBoundedEventFields(
   let omitted = false
   for (const key in event as unknown as Record<string, unknown>) {
     if (!Object.prototype.hasOwnProperty.call(event, key) || key === 'type') continue
+    if (!snapshotAllValues && (key === '__lynktraceInternal' || key === '__pulseInternal')) continue
     if (count >= MAX_EVENT_FIELDS) {
       omitted = true
       break
     }
     count++
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
-    const value = (event as unknown as Record<string, unknown>)[key]
+    if (!admitKey(key, budget)) { omitted = true; continue }
+    let value: unknown
+    try {
+      value = (event as unknown as Record<string, unknown>)[key]
+    } catch {
+      result[key] = '[Unserializable]'
+      continue
+    }
     const normalizedFields = TYPE_NORMALIZED_FIELDS[event.type]
-    if (!snapshotAllValues && (key === 'eventId' || key === 'timestamp' || key === 'metadata' || normalizedFields?.has(key))) {
+    if (snapshotAllValues && event.type === 'trace' && key === 'rootSpan') {
+      result[key] = normalizeSpanNode(value as AggregatedSpanEvent, new WeakSet<object>(), budget)
+    } else if (!snapshotAllValues && (key === 'eventId' || key === 'timestamp' || key === 'metadata' || normalizedFields?.has(key))) {
       result[key] = value
     } else {
-      result[key] = truncateObject(value, MAX_OBJECT_DEPTH, 0, new WeakSet<object>(), budget)
+      result[key] = truncateObject(value, MAX_OBJECT_DEPTH, 0, undefined, budget)
     }
   }
   if (omitted) result['__truncated'] = '[truncated]'

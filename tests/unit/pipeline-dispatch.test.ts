@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict'
+import { it, afterEach } from 'node:test'
+import { SecurityScrubber } from '../../src/processors/security-scrubber.js'
+import { closePipelineWorker, dispatchPipeline, pipelineStats } from '../../src/processors/pipeline-dispatch.js'
+import { normalizeEvent } from '../../src/processors/normalizer.js'
+import { packForQueue, prepareScrubbedBatch, receiveWorkerEvent, restoreEvent, snapshotEventForExit } from '../../src/transport/wire-snapshot.js'
+import type { SDKEvent, EventMetadata } from '../../src/types/event.js'
+import type { ConfigDiff } from '../../src/types/config.js'
+import { TEST_REMOTE_CONFIG as config } from '../fixtures/remote-config.js'
+
+const metadata = { projectId: 'worker-test', sdkVersion: 'test' } as EventMetadata
+const request = {
+  type: 'request', eventId: 'id', timestamp: 100, url: '/payment?password=private',
+  method: 'post', headers: { authorization: 'private' }, body: { password: 'private' },
+} as unknown as SDKEvent
+
+afterEach(() => closePipelineWorker())
+
+it('reuses stable settings and rotates privacy and metadata without leaking old labels', async () => {
+  const policy = SecurityScrubber.createIsolated(config.privacy)
+  const fixed = Object.freeze({ ...metadata })
+  const event = { ...request, body: { city: 'Jaipur' } } as SDKEvent
+  const first = await dispatchPipeline({ event, labels: { region: 'west' } }, fixed, policy)
+  assert.ok(first)
+  assert.equal(JSON.parse(first).resource.region, 'west')
+  const second = await dispatchPipeline({ event }, fixed, policy)
+  assert.ok(second)
+  assert.equal(JSON.parse(second).body.city, 'Jaipur')
+  assert.equal(JSON.parse(second).resource, undefined)
+  const record = receiveWorkerEvent(event, policy, second)
+  assert.equal(packForQueue(record), record)
+  assert.equal('body' in record, false)
+  assert.deepEqual(snapshotEventForExit(record), JSON.parse(second))
+  assert.equal(prepareScrubbedBatch([record], policy, 'requests', {})?.parts[0], second)
+  policy.handleConfigChange({} as ConfigDiff, { ...config, privacy: { ...config.privacy,
+    scrubbing: { ...config.privacy.scrubbing, enabled: true, fields: ['city'] } } })
+  assert.equal(prepareScrubbedBatch([record], policy, 'requests', {}), undefined)
+  assert.deepEqual(restoreEvent(record), JSON.parse(second))
+  const rotated = await dispatchPipeline({ event }, fixed, policy)
+  assert.ok(rotated && !rotated.includes('Jaipur'))
+  const next = await dispatchPipeline({ event }, Object.freeze({ ...fixed, projectId: 'second' }), policy)
+  assert.ok(next)
+  assert.equal(JSON.parse(next).metadata.projectId, 'second')
+})
+
+it('keeps oversized worker output available to the bounded transport serializer', () => {
+  const policy = SecurityScrubber.createIsolated(config.privacy)
+  const json = JSON.stringify({ type: 'request', eventId: 'id', body: 'x'.repeat(16384) })
+  const event = receiveWorkerEvent(request, policy, json)
+  assert.deepEqual(event, JSON.parse(json))
+  assert.equal(prepareScrubbedBatch([event], policy, 'requests', {}), undefined)
+})
+
+it('matches local normalization, redaction and JSON across worker batches', async () => {
+  const policy = SecurityScrubber.createIsolated(config.privacy)
+  const values = await Promise.all(Array.from({ length: 99 }, (_, i) => {
+    const event = { ...request, eventId: String(i) } as SDKEvent
+    return dispatchPipeline({ event }, metadata, policy)
+  }))
+  values.forEach((value, i) => {
+    assert.ok(value)
+    const event = { ...request, eventId: String(i) } as SDKEvent
+    const expected = { ...policy.scrub(normalizeEvent(event, metadata)), metadata }
+    assert.deepEqual(JSON.parse(value), JSON.parse(JSON.stringify(expected)))
+    assert.equal(value.includes('private'), false)
+  })
+  assert.equal(pipelineStats().pending, 0)
+})
+
+it('returns stale and cancelled work for local reprocessing', async () => {
+  const policy = SecurityScrubber.createIsolated(config.privacy)
+  const stale = dispatchPipeline({ event: request }, metadata, policy)
+  policy.handleConfigChange({} as ConfigDiff, config)
+  assert.equal(await stale, undefined)
+  const pending = Array.from({ length: 1025 }, () => dispatchPipeline({ event: request }, metadata, policy))
+  assert.equal(pending.at(-1), undefined)
+  assert.equal(pipelineStats().pending, 1024)
+  closePipelineWorker()
+  assert.ok((await Promise.all(pending)).every(v => v === undefined))
+  assert.equal(pipelineStats().pending, 0)
+})
+
+it('releases uncloneable inputs and continues using the worker', async () => {
+  const policy = SecurityScrubber.createIsolated(config.privacy)
+  const bad = { ...request, bad: () => {} }
+  assert.equal(await dispatchPipeline({ event: bad }, metadata, policy), undefined)
+  assert.ok(await dispatchPipeline({ event: request }, metadata, policy))
+})
+
+it('reserves bounded slots for owned spans and releases them on reset and completion', async () => {
+  const policy = SecurityScrubber.createIsolated(config.privacy)
+  const event = { type: 'span', name: 'test', eventId: 'owned', timestamp: 100 } as SDKEvent
+  const submit = () => dispatchPipeline({ event }, metadata, policy, true)
+  const jobs = Array.from({ length: 512 }, submit)
+  for (let i = 0; i < 1024; i++) jobs.push(dispatchPipeline({ event: request }, metadata, policy))
+  assert.equal(pipelineStats().pending, 1536)
+  assert.equal(submit(), undefined)
+  assert.equal(dispatchPipeline({ event: request }, metadata, policy, true), undefined)
+  closePipelineWorker()
+  assert.ok((await Promise.all(jobs)).every(v => v === undefined))
+  assert.equal(pipelineStats().pending, 0)
+  assert.ok(await submit())
+  assert.equal(pipelineStats().pending, 0)
+})

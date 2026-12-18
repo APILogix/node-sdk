@@ -1,5 +1,5 @@
-const { pathToFileURL } = require('node:url');
 "use strict";
+const { pathToFileURL } = require('node:url');
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -28,6 +28,7 @@ var import_compression = require("../utils/compression.js");
 var import_security_scrubber = require("../processors/security-scrubber.js");
 var import_sanitizer = require("../processors/sanitizer.js");
 var import_safe_json = require("../utils/safe-json.js");
+var import_resource_context = require("../utils/resource-context.js");
 const import_meta = { url: pathToFileURL(__filename).href };
 const MAX_PENDING_REQUESTS = 64;
 class SerializationPool {
@@ -119,7 +120,7 @@ class SerializationPool {
           });
         } else {
           req.resolve({
-            buffer: Buffer.isBuffer(msg.buffer) ? msg.buffer : Buffer.from(msg.buffer),
+            buffer: Buffer.isBuffer(msg.buffer) ? msg.buffer : Buffer.from(msg.buffer.buffer, msg.buffer.byteOffset, msg.buffer.byteLength),
             algorithm: msg.algorithm,
             originalSize: msg.originalSize,
             compressedSize: msg.compressedSize,
@@ -152,6 +153,9 @@ class SerializationPool {
         req.reject(new Error("Serialization worker crashed"));
       }
     }
+    if (this.workers.length === 0 && !this.destroyed) {
+      this.started = false;
+    }
   }
   static initialize(poolSize = 1) {
     if (!SerializationPool.instance) {
@@ -173,6 +177,19 @@ class SerializationPool {
       compressedSize: res.compressedSize
     };
   }
+  // No waiting queue for the low-latency path. If a worker is starting,
+  // saturated or unavailable the caller can assemble the same bytes locally.
+  async tryPrepared(prepared, compression, maxPayloadBytes, allowStartup = false) {
+    if (this.destroyed || this.poolSize <= 0 || prepared.chars > 1024 * 1024) return;
+    if (!this.started && allowStartup) this.startWorkers();
+    if (!this.readyWorkers.size || this.pendingRequests.size >= 2 * this.readyWorkers.size) return;
+    const worker = [...this.readyWorkers][this.roundRobinIndex++ % this.readyWorkers.size];
+    try {
+      return await this.submit(worker, { type: "prepared", prepared, compression, maxPayloadBytes });
+    } catch {
+      return void 0;
+    }
+  }
   async serializeBatch(options) {
     if (this.destroyed) {
       return this.fallbackSerializeBatch(options);
@@ -184,10 +201,16 @@ class SerializationPool {
     }
     if (isLarge && this.readyWorkers.size === 0 && this.workerEntries.length > 0) {
       const waitTime = isProfileBatch ? 2500 : 250;
+      let raceTimer;
       await Promise.race([
         Promise.all(this.workerEntries.map((e) => e.onlinePromise)),
-        new Promise((r) => setTimeout(r, waitTime))
-      ]);
+        new Promise((r) => {
+          raceTimer = setTimeout(r, waitTime);
+          raceTimer.unref?.();
+        })
+      ]).finally(() => {
+        if (raceTimer) clearTimeout(raceTimer);
+      });
     }
     const ready = [...this.readyWorkers];
     if (ready.length === 0 || !isLarge || this.destroyed || this.pendingRequests.size >= MAX_PENDING_REQUESTS) {
@@ -195,35 +218,39 @@ class SerializationPool {
     }
     const worker = ready[this.roundRobinIndex % ready.length];
     this.roundRobinIndex = (this.roundRobinIndex + 1) % ready.length;
+    return this.submit(worker, {
+      events: options.events,
+      route: options.route,
+      timestamp: options.timestamp,
+      privacyConfig: options.privacyConfig,
+      compression: options.compression,
+      maxPayloadBytes: options.maxPayloadBytes,
+      resource: options.resource
+    }).catch((err) => {
+      (0, import_logger.getLogger)().debug("Worker serialization failed, falling back to main thread", { error: err });
+      return this.fallbackSerializeBatch(options);
+    });
+  }
+  submit(worker, message) {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(id);
         reject(new Error("Serialization worker timeout"));
       }, 5e3);
+      timer.unref?.();
       this.pendingRequests.set(id, { worker, resolve, reject, timer });
       try {
-        worker.postMessage({
-          id,
-          events: options.events,
-          route: options.route,
-          timestamp: options.timestamp,
-          privacyConfig: options.privacyConfig,
-          compression: options.compression,
-          maxPayloadBytes: options.maxPayloadBytes
-        });
+        worker.postMessage({ id, ...message });
       } catch (postErr) {
         clearTimeout(timer);
         this.pendingRequests.delete(id);
         reject(postErr);
       }
-    }).catch((err) => {
-      (0, import_logger.getLogger)().debug("Worker serialization failed, falling back to main thread", { error: err });
-      return this.fallbackSerializeBatch(options);
     });
   }
   async fallbackSerializeBatch(options) {
-    const { events, route, timestamp, privacyConfig, compression, maxPayloadBytes } = options;
+    const { events, route, timestamp, privacyConfig, compression, maxPayloadBytes, resource } = options;
     const isProfileBatch = route === "profiles" || Array.isArray(events) && events.some((e) => e?.type === "profile");
     if (isProfileBatch) {
       (0, import_logger.getLogger)().warn("[SerializationPool] Profile serialization failed or unavailable in worker thread; refusing main-thread fallback to protect event loop", { route });
@@ -238,7 +265,7 @@ class SerializationPool {
         safeEvents = events.map((e) => (0, import_sanitizer.sanitizeEvent)(e));
       }
     }
-    const payload = route ? { events: safeEvents, route, timestamp: timestamp ?? Date.now() } : safeEvents;
+    const payload = route ? { events: safeEvents, route, timestamp: timestamp ?? Date.now(), ...resource ? { resource: (0, import_resource_context.sanitizeResourceAttributes)(resource) } : {} } : safeEvents;
     const jsonStr = (0, import_safe_json.safeJsonStringify)(payload);
     const buf = Buffer.from(jsonStr, "utf8");
     const originalSize = buf.byteLength;

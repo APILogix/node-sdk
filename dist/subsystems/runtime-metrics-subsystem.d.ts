@@ -8,7 +8,7 @@
  *   - runtime.memory.external
  *   - runtime.memory.rss
  *   - runtime.memory.array_buffers
- *   - runtime.handles.active
+ *   - runtime.resources.active (public Node active resource inventory)
  *   - runtime.eventloop.lag (p99 + p50/p90/p95/max/mean)
  *   - runtime.eventloop.utilization
  *   - runtime.gc.pause
@@ -31,7 +31,7 @@
  * - Active when remote config `features.runtimeMetrics = true`.
  * - Polled on an unref timer (default: 15s) with sub-millisecond CPU cost.
  * - Records metrics into `metricsRegistry` / `captureMetric` with type 'gauge', 'counter', or 'histogram'.
- * - Safe on all supported Node.js versions (>=18.19.0).
+ * - Safe on the Node.js versions declared by the package's engines field.
  * - Full lifecycle integration: starts in `init()`, resets on `shutdown()`.
  */
 import type { RemoteConfigResponse, ConfigDiff } from '../types/config.js';
@@ -41,7 +41,9 @@ export declare const RUNTIME_METRIC_NAMES: {
     readonly external: "runtime.memory.external";
     readonly rss: "runtime.memory.rss";
     readonly arrayBuffers: "runtime.memory.array_buffers";
+    /** @deprecated Legacy metric name; collection now reports public active resources. */
     readonly handles: "runtime.handles.active";
+    readonly resources: "runtime.resources.active";
     readonly eventLoopLag: "runtime.eventloop.lag";
     readonly eventLoopUtilization: "runtime.eventloop.utilization";
     readonly eventLoopLagP50: "runtime.eventloop.lag.p50";

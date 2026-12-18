@@ -1,4 +1,5 @@
 "use strict";
+const { pathToFileURL } = require('node:url');
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -48,8 +49,7 @@ module.exports = __toCommonJS(tracer_exports);
 var import_api = require("@opentelemetry/api");
 var import_span_duration = require("./span-duration.js");
 var import_trace_aggregator = require("./trace-aggregator.js");
-var import_sdk_trace_node = require("@opentelemetry/sdk-trace-node");
-var import_sdk_trace_base = require("@opentelemetry/sdk-trace-base");
+var import_node_module = require("node:module");
 var import_resources = require("@opentelemetry/resources");
 var import_semantic_conventions = require("@opentelemetry/semantic-conventions");
 var import_context_async_hooks = require("@opentelemetry/context-async-hooks");
@@ -61,12 +61,15 @@ var import_uuid = require("../utils/uuid.js");
 var import_event_pipeline = require("../core/event-pipeline.js");
 var import_context = require("../core/context.js");
 var import_cost_governor = require("../utils/cost-governor.js");
-var import_remote_config_sampler = require("./remote-config-sampler.js");
+var import_resource_context = require("../utils/resource-context.js");
 var import_config_manager = require("../core/config-manager.js");
+var import_sampling_engine = require("../core/sampling-engine.js");
+var import_security_scrubber = require("../processors/security-scrubber.js");
 var import_profiling_subsystem = require("../subsystems/profiling-subsystem.js");
 var import_entitlement_gate = require("../core/entitlement-gate.js");
 var import_node_os = __toESM(require("node:os"), 1);
 var import_version = require("../constants/version.js");
+const import_meta = { url: pathToFileURL(__filename).href };
 let provider = null;
 let tracer = null;
 const noopTracer = null;
@@ -92,86 +95,49 @@ function createNoopSpan(_name) {
 function areCustomSpansAllowed() {
   return import_entitlement_gate.EntitlementGate.isAllowed("customSpans");
 }
-const convertedSpanCache = /* @__PURE__ */ new WeakMap();
-const deniedSpanCache = /* @__PURE__ */ new WeakSet();
-function getOrConvertSpanEvent(span) {
-  if (deniedSpanCache.has(span)) return null;
-  const existing = convertedSpanCache.get(span);
-  if (existing) return existing;
-  const ctx = span.spanContext();
+let sdkResource;
+let cachedLabels;
+function spanLabels(span) {
+  const resource = span.resource;
+  if (!resource) return void 0;
+  if (resource !== sdkResource) return (0, import_resource_context.sanitizeResourceAttributes)(resource.attributes);
+  const policy = import_security_scrubber.SecurityScrubber.getInstance();
+  const revision = policy?.policyRevision ?? 0;
+  if (!cachedLabels || cachedLabels.policy !== policy || cachedLabels.revision !== revision) {
+    cachedLabels = { policy, revision, labels: Object.freeze((0, import_resource_context.sanitizeResourceAttributes)(resource.attributes, policy)) };
+  }
+  return cachedLabels.labels;
+}
+function convertSpanEvent(span, ctx) {
   if (!import_cost_governor.costGovernor.canCreateSpan(ctx.traceId) || !import_cost_governor.costGovernor.canContinueTrace(ctx.traceId)) {
-    deniedSpanCache.add(span);
     return null;
   }
   const parentSpanId = span.parentSpanContext?.spanId;
+  const start = hrTimeToMs(span.startTime);
+  const end = hrTimeToMs(span.endTime);
   if (parentSpanId) {
     import_span_duration.spanDurationTracker.recordChildInterval(
       ctx.traceId,
       parentSpanId,
-      hrTimeToMs(span.startTime),
-      hrTimeToMs(span.endTime)
+      start,
+      end
     );
   }
-  const event = spanToEvent(span);
-  convertedSpanCache.set(span, event);
-  return event;
+  return spanToEvent(span, ctx, start, end);
 }
-class PipelineSpanExporter {
-  export(spans, resultCallback) {
-    const activeCtx = import_api.context.active();
-    if (activeCtx.getValue(LYNKTRACE_INTERNAL_CONTEXT_KEY) || activeCtx.getValue(PULSE_INTERNAL_CONTEXT_KEY)) {
-      (0, import_logger.getLogger)().warn("Exporter recursion detected: dropping spans to prevent telemetry loop", {
-        droppedSpans: spans.length,
-        event: "EXPORTER_RECURSION_PREVENTED"
-      });
-      resultCallback({ code: 0 });
-      return;
-    }
-    const safeCtx = (0, import_core.suppressTracing)(
-      activeCtx.setValue(LYNKTRACE_INTERNAL_CONTEXT_KEY, true).setValue(PULSE_INTERNAL_CONTEXT_KEY, true)
-    );
-    import_api.context.with(safeCtx, () => {
-      try {
-        let allAccepted = true;
-        const traceIdsInBatch = /* @__PURE__ */ new Set();
-        for (const span of spans) {
-          const traceEvent = getOrConvertSpanEvent(span);
-          if (!traceEvent) continue;
-          const ctx = span.spanContext();
-          const traceId = ctx.traceId;
-          traceIdsInBatch.add(traceId);
-          const isSampled = (ctx.traceFlags & 1) === 1;
-          if (isSampled) {
-            if (!(0, import_event_pipeline.processEvent)(traceEvent)) {
-              allAccepted = false;
-            }
-          }
-        }
-        for (const traceId of traceIdsInBatch) {
-          try {
-            (0, import_trace_aggregator.getTraceAggregator)().flushIfComplete(traceId);
-          } catch {
-          }
-        }
-        resultCallback({ code: allAccepted ? 0 : 1 });
-      } catch (err) {
-        (0, import_logger.getLogger)().error("Span export failed", { error: err, spanCount: spans.length });
-        resultCallback({ code: 1, error: err instanceof Error ? err : new Error(String(err)) });
-      }
-    });
+const suppressedContexts = /* @__PURE__ */ new WeakMap();
+function exportStandalone(event) {
+  if (!event.isSampled || import_sampling_engine.SamplingEngine.getInstance()?.standaloneSpansDisabled()) return;
+  const ctx = import_api.context.active();
+  if (ctx.getValue(LYNKTRACE_INTERNAL_CONTEXT_KEY) || ctx.getValue(PULSE_INTERNAL_CONTEXT_KEY)) return;
+  let safe = suppressedContexts.get(ctx);
+  if (!safe) {
+    safe = (0, import_core.suppressTracing)(ctx.setValue(LYNKTRACE_INTERNAL_CONTEXT_KEY, true).setValue(PULSE_INTERNAL_CONTEXT_KEY, true));
+    suppressedContexts.set(ctx, safe);
   }
-  shutdown() {
-    return Promise.resolve();
-  }
-  async forceFlush() {
-    try {
-      (0, import_trace_aggregator.getTraceAggregator)().flushAll();
-    } catch {
-    }
-  }
+  import_api.context.with(safe, import_event_pipeline.processFinishedSpan, void 0, event);
 }
-function spanToEvent(span) {
-  const ctx = span.spanContext();
+function spanToEvent(span, ctx, startTimeMs, endTimeMs) {
   const attrs = span.attributes;
   const status = span.status;
   const rawDurationMs = hrTimeToMs(span.duration);
@@ -179,66 +145,45 @@ function spanToEvent(span) {
   const statusLabel = status.code === 0 ? "unset" : status.code === 1 ? "ok" : "error";
   const activeConfig = import_config_manager.ConfigManager.getInstance().getConfig();
   const capture = activeConfig.privacy.capture;
-  let filteredAttrs = Object.fromEntries(
-    Object.entries(attrs).filter(([, value]) => value !== void 0)
-  );
-  if (!capture.headers) {
-    filteredAttrs = Object.fromEntries(
-      Object.entries(filteredAttrs).filter(
-        ([key]) => !key.startsWith("http.request.header.") && !key.startsWith("http.response.header.")
-      )
-    );
-  }
-  if (!capture.body) {
-    delete filteredAttrs["http.request.body"];
-    delete filteredAttrs["http.response.body"];
-  }
-  if (!capture.query) {
-    for (const key of ["http.url", "http.target", "url.full"]) {
-      const value = filteredAttrs[key];
-      if (typeof value === "string") filteredAttrs[key] = value.split("?")[0] ?? value;
-    }
-  }
-  if (!capture.cookies) {
-    delete filteredAttrs["http.request.header.cookie"];
-    delete filteredAttrs["http.request.header.set-cookie"];
-  }
-  if (!capture.response) {
-    delete filteredAttrs["http.response.body"];
-  }
+  const filteredAttrs = /* @__PURE__ */ Object.create(null);
   const maxAttrs = activeConfig.limits.maxSpanAttributes;
-  const attrEntries = Object.entries(filteredAttrs);
-  if (attrEntries.length > maxAttrs) {
-    const retained = Math.max(0, maxAttrs - Math.min(2, maxAttrs));
-    filteredAttrs = Object.fromEntries(attrEntries.slice(0, retained));
+  let count = 0;
+  for (const key of Object.keys(attrs)) {
+    let value = attrs[key];
+    if (value === void 0) continue;
+    if (!capture.headers && (key.startsWith("http.request.header.") || key.startsWith("http.response.header."))) continue;
+    if (!capture.body && (key === "http.request.body" || key === "http.response.body")) continue;
+    if (!capture.response && key === "http.response.body") continue;
+    if (!capture.cookies && (key === "http.request.header.cookie" || key === "http.request.header.set-cookie")) continue;
+    if (!capture.query && typeof value === "string" && (key === "http.url" || key === "http.target" || key === "url.full")) {
+      const query = value.indexOf("?");
+      if (query >= 0) value = value.slice(0, query);
+    }
+    if (++count <= maxAttrs) filteredAttrs[key] = value;
+  }
+  if (count > maxAttrs) {
+    const keys = Object.keys(filteredAttrs);
+    for (let i = Math.max(0, maxAttrs - 2); i < keys.length; i++) delete filteredAttrs[keys[i]];
     if (maxAttrs >= 1) {
       filteredAttrs["lynktrace.attributes_truncated"] = true;
       filteredAttrs["pulse.attributes_truncated"] = true;
     }
     if (maxAttrs >= 2) {
-      filteredAttrs["lynktrace.original_attribute_count"] = attrEntries.length;
-      filteredAttrs["pulse.original_attribute_count"] = attrEntries.length;
+      filteredAttrs["lynktrace.original_attribute_count"] = count;
+      filteredAttrs["pulse.original_attribute_count"] = count;
     }
   }
-  const rawStartTimeMs = hrTimeToMs(span.startTime);
-  const rawEndTimeMs = hrTimeToMs(span.endTime);
   const childIntervals = import_span_duration.spanDurationTracker.getChildIntervals(ctx.traceId, ctx.spanId);
-  let startTimeMs = rawStartTimeMs;
-  let endTimeMs = rawEndTimeMs;
-  if (childIntervals.length > 0) {
-    for (const child of childIntervals) {
-      if (child.startTime < startTimeMs) startTimeMs = child.startTime;
-      if (child.endTime > endTimeMs) endTimeMs = child.endTime;
-    }
-  }
-  const durationMs = Math.max(rawDurationMs, endTimeMs - startTimeMs);
+  const durationMs = rawDurationMs;
   const durationBreakdown = (0, import_span_duration.computeExclusiveDuration)(startTimeMs, endTimeMs, childIntervals, span.name);
+  const resourceAttrs = spanLabels(span);
   return {
     type: "span",
     eventId: (0, import_uuid.generateId)(),
     spanId: ctx.spanId,
     traceId: ctx.traceId,
     parentSpanId,
+    parentIsRemote: Boolean(span.parentSpanContext?.isRemote),
     name: span.name,
     kind: spanKindToString(span.kind),
     startTime: startTimeMs,
@@ -248,6 +193,7 @@ function spanToEvent(span) {
     status: statusLabel,
     statusMessage: status.message,
     attributes: filteredAttrs,
+    resource: resourceAttrs,
     isSampled: (ctx.traceFlags & 1) === 1,
     traceFlags: ctx.traceFlags,
     events: span.events.map((e) => ({
@@ -296,12 +242,12 @@ class AggregatorSpanProcessor {
     try {
       const ctx = span.spanContext();
       if (!ctx?.traceId || !ctx?.spanId) return;
-      const traceEvent = getOrConvertSpanEvent(span);
-      const isRoot = !span.parentSpanContext?.spanId;
-      if (traceEvent) {
-        (0, import_trace_aggregator.getTraceAggregator)().addSpan(traceEvent);
-      }
-      (0, import_trace_aggregator.getTraceAggregator)().onSpanEnd(ctx.traceId, ctx.spanId, isRoot);
+      const traceEvent = convertSpanEvent(span, ctx);
+      const isRoot = !span.parentSpanContext?.spanId || span.parentSpanContext?.isRemote === true;
+      const aggregator = (0, import_trace_aggregator.getTraceAggregator)();
+      if (traceEvent) aggregator.addSpan(traceEvent, true);
+      aggregator.onSpanEnd(ctx.traceId, ctx.spanId, isRoot);
+      if (traceEvent) exportStandalone(traceEvent);
     } catch (err) {
       (0, import_logger.getLogger)().debug("AggregatorSpanProcessor.onEnd failed", { error: err });
     }
@@ -318,17 +264,13 @@ function initTracer(config, customResources) {
   const logger = (0, import_logger.getLogger)();
   try {
     const globalState = globalThis;
+    const load = (0, import_node_module.createRequire)(import_meta.url);
+    const { ParentBasedSampler, AlwaysOnSampler, AlwaysOffSampler } = load("@opentelemetry/sdk-trace-base");
     const existingProvider = getExistingGlobalProvider();
     if (existingProvider && existingProvider !== provider) {
       ownsProvider = false;
       const sdkProcessors = [
-        new AggregatorSpanProcessor(),
-        new import_sdk_trace_base.BatchSpanProcessor(new PipelineSpanExporter(), {
-          maxQueueSize: 2048,
-          maxExportBatchSize: 512,
-          scheduledDelayMillis: 2e3,
-          exportTimeoutMillis: 3e4
-        })
+        new AggregatorSpanProcessor()
       ];
       let attached = false;
       if (typeof existingProvider.addSpanProcessor === "function") {
@@ -378,25 +320,23 @@ function initTracer(config, customResources) {
       "telemetry.sdk.language": "nodejs",
       ...customResources ?? {}
     });
-    const remoteConfigSampler = new import_remote_config_sampler.RemoteConfigSampler();
-    provider = new import_sdk_trace_node.NodeTracerProvider({
+    sdkResource = resource;
+    cachedLabels = void 0;
+    const { NodeTracerProvider } = load("@opentelemetry/sdk-trace-node");
+    const { RemoteConfigSampler, LocalRecordSampler } = load("./remote-config-sampler.js");
+    const remoteConfigSampler = new RemoteConfigSampler();
+    provider = new NodeTracerProvider({
       resource,
-      sampler: new import_sdk_trace_base.ParentBasedSampler({
+      sampler: new ParentBasedSampler({
         root: remoteConfigSampler,
         // RemoteConfigSampler implements shouldSample
-        localParentSampled: new import_sdk_trace_base.AlwaysOnSampler(),
-        localParentNotSampled: new import_remote_config_sampler.LocalRecordSampler(),
-        remoteParentSampled: new import_sdk_trace_base.AlwaysOnSampler(),
-        remoteParentNotSampled: new import_sdk_trace_base.AlwaysOffSampler()
+        localParentSampled: new AlwaysOnSampler(),
+        localParentNotSampled: new LocalRecordSampler(),
+        remoteParentSampled: new AlwaysOnSampler(),
+        remoteParentNotSampled: new AlwaysOffSampler()
       }),
       spanProcessors: [
-        new AggregatorSpanProcessor(),
-        new import_sdk_trace_base.BatchSpanProcessor(new PipelineSpanExporter(), {
-          maxQueueSize: 2048,
-          maxExportBatchSize: 512,
-          scheduledDelayMillis: 2e3,
-          exportTimeoutMillis: 3e4
-        })
+        new AggregatorSpanProcessor()
       ]
     });
     const contextManager = new import_context_async_hooks.AsyncLocalStorageContextManager();
@@ -1062,6 +1002,8 @@ async function shutdownTracer() {
     logger.debug("Tracer shutdown finished \u2014 host provider preserved");
     return;
   }
+  sdkResource = void 0;
+  cachedLabels = void 0;
   provider = null;
   tracer = null;
   ownsProvider = false;

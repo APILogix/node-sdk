@@ -84,10 +84,10 @@ function extractCallSites(error: Error): V8CallSite[] | null {
   let callSites: V8CallSite[] | null = null
 
   try {
-    Error.prepareStackTrace = (_err: Error, sites: V8CallSite[]): string => {
+    Error.prepareStackTrace = (err: Error, sites: V8CallSite[]): string => {
       callSites = sites
-      // Return a dummy string — we don't need the formatted output
-      return ''
+      // Return a real formatted stack trace to prevent V8 from memoizing '' into error.stack
+      return `${err?.name || 'Error'}: ${err?.message || ''}\n` + sites.map(s => `    at ${s}`).join('\n')
     }
 
     // Access .stack to trigger V8's prepareStackTrace

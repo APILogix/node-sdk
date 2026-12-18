@@ -1,4 +1,12 @@
 import type { EnterpriseRoute } from './route-registry.js'
+import { createRequire } from 'node:module'
+import type { Agent, Dispatcher, Pool } from 'undici'
+
+interface ManagedDispatcher {
+  dispatcher: Agent
+  createdAt: number
+  pools: Set<Dispatcher>
+}
 
 export interface ConnectionManagerOptions {
   readonly maxTotalConnections: number
@@ -24,13 +32,16 @@ export interface ConnectionPoolStats {
 
 export class Semaphore {
   private available: number
+  private disposed = false
   private readonly waiters = new Set<() => void>()
+  private readonly cancelWaiters = new Set<() => void>()
 
   constructor(private readonly capacity: number) {
     this.available = capacity
   }
 
   async acquire(timeoutMs: number): Promise<boolean> {
+    if (this.disposed) return false
     if (this.available > 0) {
       this.available--
       return true
@@ -39,22 +50,28 @@ export class Semaphore {
 
     return new Promise(resolve => {
       let settled = false
+      const cleanup = () => {
+        clearTimeout(timer)
+        this.waiters.delete(wake)
+        this.cancelWaiters.delete(cancel)
+      }
       const wake = () => {
         if (settled) return
         settled = true
-        clearTimeout(timer)
-        this.waiters.delete(wake)
-        resolve(true)
+        cleanup()
+        resolve(!this.disposed)
       }
-      const timer = setTimeout(() => {
+      const cancel = () => {
         if (settled) return
         settled = true
-        this.waiters.delete(wake)
+        cleanup()
         resolve(false)
-      }, timeoutMs)
+      }
+      const timer = setTimeout(cancel, timeoutMs)
       timer.unref?.()
 
       this.waiters.add(wake)
+      this.cancelWaiters.add(cancel)
     })
   }
 
@@ -66,6 +83,13 @@ export class Semaphore {
       return
     }
     this.available = Math.min(this.capacity, this.available + 1)
+  }
+
+  dispose(): void {
+    this.disposed = true
+    for (const cancel of [...this.cancelWaiters]) cancel()
+    this.waiters.clear()
+    this.cancelWaiters.clear()
   }
 
   inUse(): number {
@@ -88,6 +112,9 @@ export class ConnectionManager {
     requests: 0,
   }
   private totalInUse = 0
+  private readonly dispatchers = new Map<EnterpriseRoute, ManagedDispatcher>()
+  private readonly closingDispatchers = new Map<Promise<void>, ManagedDispatcher>()
+  private destroyed = false
 
   constructor(private readonly options: ConnectionManagerOptions) {
     this.globalSemaphore = new Semaphore(options.maxTotalConnections)
@@ -98,6 +125,7 @@ export class ConnectionManager {
   }
 
   async acquire(route: EnterpriseRoute): Promise<ConnectionLease | null> {
+    if (this.destroyed) return null
     const routeSemaphore = this.routeSemaphores.get(route)
     if (!routeSemaphore) return null
 
@@ -109,6 +137,11 @@ export class ConnectionManager {
     const globalAcquired = await this.globalSemaphore.acquire(remainingMs)
     if (!globalAcquired) {
       routeSemaphore.release()
+      return null
+    }
+    if (this.destroyed) {
+      routeSemaphore.release()
+      this.globalSemaphore.release()
       return null
     }
 
@@ -128,6 +161,79 @@ export class ConnectionManager {
         this.globalSemaphore.release()
       },
     }
+  }
+
+  /** Lazily construct the real HTTP pool only when an outbound batch needs it. */
+  getDispatcher(route: EnterpriseRoute): Dispatcher | undefined {
+    if (this.destroyed) return undefined
+    const now = Date.now()
+    const previous = this.dispatchers.get(route)
+    if (previous && now - previous.createdAt < this.options.connectionTTLMs) return previous.dispatcher
+
+    let undiciMod: typeof import('undici')
+    try {
+      undiciMod = createRequire(import.meta.url)('undici') as typeof import('undici')
+    } catch {
+      return undefined
+    }
+    const { Agent, Pool } = undiciMod
+    // Agent.close() may detach its origin pools while waiting for their active
+    // requests. Keep the public pool objects so a later deadline can still abort
+    // both current and TTL-retired requests through Pool.destroy().
+    const pools = new Set<Dispatcher>()
+    const dispatcher = new Agent({
+      factory(origin, poolOptions) {
+        const pool = new Pool(origin, poolOptions as Pool.Options)
+        pools.add(pool)
+        return pool
+      },
+      connections: Math.max(1, this.options.maxConnectionsPerRoute[route]),
+      connectTimeout: this.options.connectionTimeoutMs,
+      headersTimeout: this.options.socketTimeoutMs,
+      bodyTimeout: this.options.socketTimeoutMs,
+      keepAliveTimeout: this.options.idleConnectionTimeoutMs,
+      keepAliveMaxTimeout: this.options.idleConnectionTimeoutMs,
+      keepAliveTimeoutThreshold: 0,
+    })
+    this.dispatchers.set(route, { dispatcher, createdAt: now, pools })
+    // Expired pools accept no more work; already-dispatched requests can finish.
+    if (previous) this.closeDispatcher(previous)
+    return dispatcher
+  }
+
+  /** Stop the pools after the transport has drained its in-flight sends. */
+  async shutdown(timeoutMs = 4000): Promise<void> {
+    this.destroyed = true
+    this.globalSemaphore.dispose()
+    for (const sem of this.routeSemaphores.values()) sem.dispose()
+    for (const managed of this.dispatchers.values()) this.closeDispatcher(managed)
+    this.dispatchers.clear()
+    if (this.closingDispatchers.size === 0) return
+    let timer: NodeJS.Timeout | undefined
+    try {
+      const complete = await Promise.race([
+        Promise.all([...this.closingDispatchers.keys()]).then(() => true),
+        new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs)) }),
+      ])
+      if (!complete) {
+        const error = new Error('Transport connection shutdown deadline reached')
+        for (const managed of this.closingDispatchers.values()) {
+          for (const pool of managed.pools) void pool.destroy(error).catch(() => undefined)
+          void managed.dispatcher.destroy(error).catch(() => undefined)
+        }
+      }
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  private closeDispatcher(managed: ManagedDispatcher): void {
+    const operation = managed.dispatcher.close().catch(() => undefined)
+    this.closingDispatchers.set(operation, managed)
+    void operation.finally(() => {
+      managed.pools.clear()
+      this.closingDispatchers.delete(operation)
+    })
   }
 
   getStats(): ConnectionPoolStats {

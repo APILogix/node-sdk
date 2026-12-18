@@ -29,9 +29,10 @@ function extractCallSites(error) {
   const originalPrepare = Error.prepareStackTrace;
   let callSites = null;
   try {
-    Error.prepareStackTrace = (_err, sites) => {
+    Error.prepareStackTrace = (err, sites) => {
       callSites = sites;
-      return "";
+      return `${err?.name || "Error"}: ${err?.message || ""}
+` + sites.map((s) => `    at ${s}`).join("\n");
     };
     void error.stack;
   } finally {

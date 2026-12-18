@@ -9,6 +9,14 @@
  * - Safe span execution boundaries
  */
 import { type Span, type SpanOptions, type Tracer } from '@opentelemetry/api';
+type DeferredInstrumentation = (() => void) & {
+    enable?: () => void;
+    disable?: () => void;
+    isEnabled?: () => boolean;
+    updateConfig?: (...args: any[]) => void;
+};
+/** Retry custom driver patches against the real ESM namespace as it loads. */
+export declare function deferModuleInstrumentation(name: string, factory: () => any, onReady: (instance: any) => void): DeferredInstrumentation;
 /**
  * Safely resolves an optional dependency from the host application's working
  * directory or local module resolution without throwing MODULE_NOT_FOUND.
@@ -30,3 +38,4 @@ export declare function sanitizeQueryStatement(query: unknown, maxLength?: numbe
  * Guarantees that any instrumentation failure never affects host application execution.
  */
 export declare function withSafeSpan<T>(tracer: Tracer, name: string, options: SpanOptions, execute: (span: Span) => T): T;
+export {};

@@ -20,6 +20,8 @@ export declare class SecurityScrubber {
     private scrubbingConfig;
     private piiConfig;
     private destroyed;
+    private revision;
+    get policyRevision(): number;
     private sensitiveHeaders;
     private sensitiveFields;
     private normalizedHeaders;
@@ -39,6 +41,8 @@ export declare class SecurityScrubber {
      */
     static isValidLuhn(digits: string): boolean;
     private constructor();
+    /** Independent scrubber for resource snapshots; does not replace the event policy. */
+    static createIsolated(config: PrivacyConfig): SecurityScrubber;
     getPrivacyConfig(): PrivacyConfig;
     static initialize(config: PrivacyConfig): SecurityScrubber;
     static getInstance(): SecurityScrubber | null;

@@ -25,53 +25,87 @@ export function createCassandraInstrumentation(enabled, options, _captureConfig)
     const origExecute = Client.prototype.execute;
     const origBatch = Client.prototype.batch;
     let active = true;
-    applyIdempotentPatch(CASSANDRA_GUARD, () => {
-        Client.prototype.execute = function pulseCassandraExecute(query, params, execOptions, callback) {
+    let unpatch = () => { };
+    const applied = applyIdempotentPatch(CASSANDRA_GUARD, () => {
+        const wrappedExecute = function pulseCassandraExecute(...allArgs) {
             if (!active) {
-                return origExecute.apply(this, [query, params, execOptions, callback]);
+                return origExecute.apply(this, allArgs);
             }
-            const tracer = trace.getTracer('@lynktrace/node-cassandra');
-            const keyspace = this.keyspace ?? execOptions?.keyspace ?? 'system';
-            const statement = sanitizeQueryStatement(query, 2048);
-            const span = tracer.startSpan('cassandra.execute', {
-                kind: SpanKind.CLIENT,
-                attributes: {
-                    'db.system': 'cassandra',
-                    'db.cassandra.keyspace': keyspace,
-                    'db.statement': options?.captureQueries !== false ? statement : undefined,
-                    'db.cassandra.consistency_level': execOptions?.consistency != null ? String(execOptions.consistency) : undefined,
-                },
-            });
+            const [query, params, execOptions, callback] = allArgs;
+            let span;
+            try {
+                const tracer = trace.getTracer('@lynktrace/node-cassandra');
+                const keyspace = this?.keyspace ?? execOptions?.keyspace ?? 'system';
+                const statement = sanitizeQueryStatement(query, 2048);
+                span = tracer.startSpan('cassandra.execute', {
+                    kind: SpanKind.CLIENT,
+                    attributes: {
+                        'db.system': 'cassandra',
+                        'db.cassandra.keyspace': keyspace,
+                        ...(options?.captureQueries !== false ? { 'db.statement': statement } : {}),
+                        ...(execOptions?.consistency != null ? { 'db.cassandra.consistency_level': String(execOptions.consistency) } : {}),
+                    },
+                });
+            }
+            catch { }
             // Normalize callback vs promise
             const actualCallback = typeof execOptions === 'function' ? execOptions : callback;
             if (typeof actualCallback === 'function') {
-                const wrappedCb = (err, result) => {
+                const wrappedCb = function (...cbArgs) {
+                    const [err, result] = cbArgs;
                     try {
                         if (err) {
-                            span.recordException(err instanceof Error ? err : new Error(String(err)));
-                            span.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
+                            span?.recordException(err instanceof Error ? err : new Error(String(err)));
+                            span?.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) });
                         }
                         else {
                             if (result?.info?.queriedHost) {
-                                span.setAttribute('db.cassandra.coordinator.ip', String(result.info.queriedHost));
+                                span?.setAttribute('db.cassandra.coordinator.ip', String(result.info.queriedHost));
                             }
                             if (result?.rowLength != null) {
-                                span.setAttribute('db.cassandra.rows_count', result.rowLength);
+                                span?.setAttribute('db.cassandra.rows_count', result.rowLength);
                             }
-                            span.setStatus({ code: SpanStatusCode.OK });
+                            span?.setStatus({ code: SpanStatusCode.OK });
                         }
-                        span.end();
+                        span?.end();
                     }
                     catch { }
-                    actualCallback(err, result);
+                    return actualCallback.apply(this, cbArgs);
                 };
-                if (typeof execOptions === 'function') {
-                    return origExecute.call(this, query, params, wrappedCb);
+                const cbArgs = [...allArgs];
+                if (typeof execOptions === 'function')
+                    cbArgs[2] = wrappedCb;
+                else
+                    cbArgs[3] = wrappedCb;
+                try {
+                    return origExecute.apply(this, cbArgs);
                 }
-                return origExecute.call(this, query, params, execOptions, wrappedCb);
+                catch (syncErr) {
+                    try {
+                        span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+                        span?.setStatus({ code: SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) });
+                        span?.end();
+                    }
+                    catch { }
+                    throw syncErr;
+                }
             }
             // Promise form
-            const promise = origExecute.apply(this, [query, params, execOptions]);
+            let promise;
+            try {
+                promise = origExecute.apply(this, allArgs);
+            }
+            catch (syncErr) {
+                try {
+                    span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+                    span?.setStatus({ code: SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) });
+                    span?.end();
+                }
+                catch { }
+                throw syncErr;
+            }
+            if (!span)
+                return promise;
             if (promise && typeof promise.then === 'function') {
                 return promise.then((result) => {
                     try {
@@ -89,52 +123,90 @@ export function createCassandraInstrumentation(enabled, options, _captureConfig)
                 }, (err) => {
                     try {
                         span.recordException(err instanceof Error ? err : new Error(String(err)));
-                        span.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
+                        span.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) });
                         span.end();
                     }
                     catch { }
                     throw err;
                 });
             }
-            span.end();
+            try {
+                span.end();
+            }
+            catch { }
             return promise;
         };
+        Client.prototype.execute = wrappedExecute;
+        let wrappedBatch;
         if (typeof origBatch === 'function') {
-            Client.prototype.batch = function pulseCassandraBatch(queries, batchOptions, callback) {
+            wrappedBatch = function pulseCassandraBatch(...allArgs) {
                 if (!active) {
-                    return origBatch.apply(this, [queries, batchOptions, callback]);
+                    return origBatch.apply(this, allArgs);
                 }
-                const tracer = trace.getTracer('@lynktrace/node-cassandra');
-                const span = tracer.startSpan('cassandra.batch', {
-                    kind: SpanKind.CLIENT,
-                    attributes: {
-                        'db.system': 'cassandra',
-                        'db.cassandra.keyspace': this.keyspace ?? 'system',
-                        'db.cassandra.batch_size': Array.isArray(queries) ? queries.length : 0,
-                    },
-                });
+                const [queries, batchOptions, callback] = allArgs;
+                let span;
+                try {
+                    const tracer = trace.getTracer('@lynktrace/node-cassandra');
+                    span = tracer.startSpan('cassandra.batch', {
+                        kind: SpanKind.CLIENT,
+                        attributes: {
+                            'db.system': 'cassandra',
+                            'db.cassandra.keyspace': this?.keyspace ?? 'system',
+                            'db.cassandra.batch_size': Array.isArray(queries) ? queries.length : 0,
+                        },
+                    });
+                }
+                catch { }
                 const actualCallback = typeof batchOptions === 'function' ? batchOptions : callback;
                 if (typeof actualCallback === 'function') {
-                    const wrappedCb = (err, result) => {
+                    const wrappedCb = function (...cbArgs) {
+                        const [err] = cbArgs;
                         try {
                             if (err) {
-                                span.recordException(err instanceof Error ? err : new Error(String(err)));
-                                span.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
+                                span?.recordException(err instanceof Error ? err : new Error(String(err)));
+                                span?.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) });
                             }
                             else {
-                                span.setStatus({ code: SpanStatusCode.OK });
+                                span?.setStatus({ code: SpanStatusCode.OK });
                             }
-                            span.end();
+                            span?.end();
                         }
                         catch { }
-                        actualCallback(err, result);
+                        return actualCallback.apply(this, cbArgs);
                     };
-                    if (typeof batchOptions === 'function') {
-                        return origBatch.call(this, queries, wrappedCb);
+                    const cbArgs = [...allArgs];
+                    if (typeof batchOptions === 'function')
+                        cbArgs[1] = wrappedCb;
+                    else
+                        cbArgs[2] = wrappedCb;
+                    try {
+                        return origBatch.apply(this, cbArgs);
                     }
-                    return origBatch.call(this, queries, batchOptions, wrappedCb);
+                    catch (syncErr) {
+                        try {
+                            span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+                            span?.setStatus({ code: SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) });
+                            span?.end();
+                        }
+                        catch { }
+                        throw syncErr;
+                    }
                 }
-                const promise = origBatch.apply(this, [queries, batchOptions]);
+                let promise;
+                try {
+                    promise = origBatch.apply(this, allArgs);
+                }
+                catch (syncErr) {
+                    try {
+                        span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+                        span?.setStatus({ code: SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) });
+                        span?.end();
+                    }
+                    catch { }
+                    throw syncErr;
+                }
+                if (!span)
+                    return promise;
                 if (promise && typeof promise.then === 'function') {
                     return promise.then((res) => {
                         try {
@@ -146,33 +218,43 @@ export function createCassandraInstrumentation(enabled, options, _captureConfig)
                     }, (err) => {
                         try {
                             span.recordException(err instanceof Error ? err : new Error(String(err)));
-                            span.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
+                            span.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) });
                             span.end();
                         }
                         catch { }
                         throw err;
                     });
                 }
-                span.end();
+                try {
+                    span.end();
+                }
+                catch { }
                 return promise;
             };
+            Client.prototype.batch = wrappedBatch;
         }
-        return () => {
-            Client.prototype.execute = origExecute;
-            if (typeof origBatch === 'function') {
+        let removed = false;
+        unpatch = () => {
+            if (removed)
+                return;
+            removed = true;
+            if (Client.prototype.execute === wrappedExecute)
+                Client.prototype.execute = origExecute;
+            if (wrappedBatch && typeof origBatch === 'function' && Client.prototype.batch === wrappedBatch) {
                 Client.prototype.batch = origBatch;
             }
+            delete globalThis[CASSANDRA_GUARD];
         };
+        return unpatch;
     });
+    if (!applied)
+        return null;
     return {
         enable: () => { active = true; },
         disable: () => { active = false; },
         teardown: () => {
             active = false;
-            Client.prototype.execute = origExecute;
-            if (typeof origBatch === 'function') {
-                Client.prototype.batch = origBatch;
-            }
+            unpatch();
         },
     };
 }

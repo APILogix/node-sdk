@@ -68,7 +68,10 @@ export declare class NonBlockingStreamWriter {
     private buffer;
     private isDraining;
     private droppedCount;
+    private readonly observedStreams;
+    private pendingDrain;
     constructor(getStream: () => NodeJS.WriteStream, maxBufferSize?: number);
+    private ensureErrorListener;
     write(line: string, isCritical?: boolean): void;
     private startDraining;
     private drainChunk;

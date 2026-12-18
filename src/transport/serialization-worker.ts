@@ -5,6 +5,8 @@ import { sanitizeEvent } from '../processors/sanitizer.js'
 import type { PrivacyConfig } from '../types/config.js'
 import type { SDKEvent } from '../types/event.js'
 import { safeJsonStringify } from '../utils/safe-json.js'
+import { sanitizeResourceAttributes } from '../utils/resource-context.js'
+import { assembleWire } from './wire-snapshot.js'
 
 let workerScrubber: SecurityScrubber | null = null
 let currentPrivacyConfigJson = ''
@@ -32,7 +34,7 @@ if (parentPort) {
       return
     }
 
-    const { id, events, route, timestamp, privacyConfig, compression, maxPayloadBytes } = message
+    const { id, events, route, timestamp, privacyConfig, compression, maxPayloadBytes, resource } = message
     try {
       let safeEvents = events
       if (Array.isArray(events)) {
@@ -45,10 +47,10 @@ if (parentPort) {
       }
 
       const payload = route
-        ? { events: safeEvents, route, timestamp: timestamp ?? Date.now() }
+        ? { events: safeEvents, route, timestamp: timestamp ?? Date.now(), ...(resource ? { resource: sanitizeResourceAttributes(resource, workerScrubber) } : {}) }
         : safeEvents
 
-      const jsonStr = safeJsonStringify(payload)
+      const jsonStr = message.type === 'prepared' ? assembleWire(message.prepared) : safeJsonStringify(payload)
       const originalSize = Buffer.byteLength(jsonStr, 'utf8')
 
       if (typeof maxPayloadBytes === 'number' && maxPayloadBytes > 0 && originalSize > maxPayloadBytes) {
@@ -79,7 +81,11 @@ if (parentPort) {
           { id, buffer: Buffer.from(ab), algorithm, originalSize, compressedSize },
           [ab]
         )
-      } catch {}
+      } catch (postErr) {
+        try {
+          parentPort!.postMessage({ id, error: postErr instanceof Error ? postErr.message : String(postErr) })
+        } catch {}
+      }
     } catch (err) {
       try {
         parentPort!.postMessage({ id, error: err instanceof Error ? err.message : String(err) })

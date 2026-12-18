@@ -21,6 +21,7 @@ export class ProfilingSubsystem {
     coolingTimer = null;
     continuousChunkStartTime = 0;
     isContinuousRunning = false;
+    continuousStart = null;
     isCooling = false;
     activeTracesInChunk = new Set();
     constructor(config, emitter, metadata) {
@@ -83,11 +84,18 @@ export class ProfilingSubsystem {
                     disconnect: () => rawSession.disconnect(),
                 };
             }
+            if (this.destroyed) {
+                try {
+                    session.disconnect();
+                }
+                catch { }
+                return;
+            }
             this.inspectorSession = session;
             this.inspectorAvailable = true;
             logger.info('[ProfilingSubsystem] Inspector session connected');
             // If continuous wall-clock profiling is enabled by remote config, launch immediately
-            if (this.config.continuous && this.canProfile('cpu')) {
+            if (!this.destroyed && this.config.continuous && this.canProfile('cpu')) {
                 await this.startContinuousProfiling();
             }
         }
@@ -106,15 +114,26 @@ export class ProfilingSubsystem {
         }
         if (this.isContinuousRunning)
             return true;
+        if (this.continuousStart || this.activeCpuProfileKey !== null)
+            return false;
         const session = this.inspectorSession;
         if (!session)
             return false;
+        const attempt = {};
+        this.continuousStart = attempt;
+        const cancelled = () => this.continuousStart !== attempt || session !== this.inspectorSession || this.destroyed;
         try {
             await session.post('Profiler.enable');
+            if (cancelled())
+                return false;
             if (this.config.sampleIntervalMicroseconds > 0) {
                 await session.post('Profiler.setSamplingInterval', { interval: this.config.sampleIntervalMicroseconds });
             }
+            if (cancelled())
+                return false;
             await session.post('Profiler.start');
+            if (cancelled())
+                return false;
             this.isContinuousRunning = true;
             this.isCooling = false;
             this.continuousChunkStartTime = Date.now();
@@ -128,10 +147,16 @@ export class ProfilingSubsystem {
             return true;
         }
         catch (error) {
+            if (cancelled())
+                return false;
             getLogger().warn('[ProfilingSubsystem] Failed to start continuous CPU profiling', { error });
             this.isContinuousRunning = false;
             this.isCooling = false;
             return false;
+        }
+        finally {
+            if (this.continuousStart === attempt)
+                this.continuousStart = null;
         }
     }
     scheduleNextContinuousChunk() {
@@ -156,13 +181,15 @@ export class ProfilingSubsystem {
             return;
         try {
             const result = await session.post('Profiler.stop');
+            if (this.destroyed || !this.isContinuousRunning)
+                return;
             const endTime = Date.now();
             const chunkDuration = endTime - this.continuousChunkStartTime;
             const traceIds = Array.from(this.activeTracesInChunk);
             this.activeTracesInChunk.clear();
             this.continuousChunkStartTime = endTime;
             const restartContinuousProfiler = async () => {
-                if (!this.isContinuousRunning)
+                if (this.destroyed || !this.isContinuousRunning)
                     return;
                 this.isCooling = false;
                 this.continuousChunkStartTime = Date.now();
@@ -172,7 +199,9 @@ export class ProfilingSubsystem {
                 catch (startErr) {
                     getLogger().debug('[ProfilingSubsystem] Failed to restart continuous profiler chunk', { error: startErr });
                 }
-                this.scheduleNextContinuousChunk();
+                if (!this.destroyed && this.isContinuousRunning) {
+                    this.scheduleNextContinuousChunk();
+                }
             };
             // Enforce cooling duty cycle if configured
             if (this.config.coolingIntervalMs > 0) {
@@ -188,6 +217,8 @@ export class ProfilingSubsystem {
             else {
                 await restartContinuousProfiler();
             }
+            if (this.destroyed)
+                return;
             const scrubber = SecurityScrubber.getInstance();
             const profile = scrubber ? scrubber.scrubValue(result?.profile) : result?.profile;
             const event = {
@@ -208,9 +239,19 @@ export class ProfilingSubsystem {
         catch (error) {
             if (isNoRecordingProfilesError(error)) {
                 getLogger().debug('[ProfilingSubsystem] Continuous chunk was already stopped', { error });
+                if (!this.destroyed && this.isContinuousRunning && !this.isCooling) {
+                    try {
+                        await session.post('Profiler.start');
+                    }
+                    catch { }
+                    this.scheduleNextContinuousChunk();
+                }
             }
             else {
                 getLogger().warn('[ProfilingSubsystem] Failed to flush continuous CPU profile chunk', { error });
+                if (!this.destroyed && this.isContinuousRunning && !this.isCooling) {
+                    this.scheduleNextContinuousChunk();
+                }
             }
         }
     }
@@ -218,6 +259,8 @@ export class ProfilingSubsystem {
      * Stops the continuous profiling loop and shuts down the V8 profiler.
      */
     async stopContinuousProfiling() {
+        const starting = this.continuousStart !== null;
+        this.continuousStart = null;
         if (this.continuousTimer) {
             clearTimeout(this.continuousTimer);
             this.continuousTimer = null;
@@ -226,7 +269,7 @@ export class ProfilingSubsystem {
             clearTimeout(this.coolingTimer);
             this.coolingTimer = null;
         }
-        if (!this.isContinuousRunning)
+        if (!this.isContinuousRunning && !starting)
             return;
         const wasCooling = this.isCooling;
         this.isContinuousRunning = false;
@@ -248,8 +291,9 @@ export class ProfilingSubsystem {
      * Correlates an active traceId with the current continuous profiling chunk.
      */
     recordActiveTrace(traceId) {
-        if (this.isContinuousRunning && traceId) {
-            this.activeTracesInChunk.add(traceId);
+        // Match the normalizer's wire limits before retaining IDs for a whole chunk.
+        if (this.isContinuousRunning && traceId && this.activeTracesInChunk.size < 100) {
+            this.activeTracesInChunk.add(traceId.slice(0, 256));
         }
     }
     /**
@@ -289,7 +333,7 @@ export class ProfilingSubsystem {
         const resolvedSpanId = spanId ?? activeSpanContext?.spanId;
         const requestId = getRequestContext()?.requestId;
         const key = `cpu:${resolvedTraceId}`;
-        if (this.activeCpuProfileKey !== null)
+        if (this.activeCpuProfileKey !== null || this.continuousStart)
             return false;
         if (this.activeProfiles.has(key))
             return false;
@@ -304,10 +348,14 @@ export class ProfilingSubsystem {
             activeSpan?.setAttribute('pulse.profile.continuous', true);
             return true;
         }
+        this.activeCpuProfileKey = key;
         try {
             await session.post('Profiler.enable');
+            if (this.destroyed || session !== this.inspectorSession)
+                return false;
             await session.post('Profiler.start');
-            this.activeCpuProfileKey = key;
+            if (this.destroyed || session !== this.inspectorSession)
+                return false;
             const startTime = Date.now();
             const timeoutHandle = setTimeout(() => void this.stopCpuProfile(resolvedTraceId), this.config.maxDurationMs);
             timeoutHandle.unref?.();
@@ -326,6 +374,8 @@ export class ProfilingSubsystem {
             return true;
         }
         catch (error) {
+            if (session === this.inspectorSession && !this.activeProfiles.has(key))
+                this.activeCpuProfileKey = null;
             getLogger().warn('[ProfilingSubsystem] Failed to start CPU profile', { error });
             return false;
         }
@@ -412,10 +462,14 @@ export class ProfilingSubsystem {
             return false;
         if (this.activeProfiles.has(key))
             return false;
+        this.activeHeapProfileKey = key;
         try {
             await session.post('HeapProfiler.enable');
+            if (this.destroyed || session !== this.inspectorSession)
+                return false;
             await session.post('HeapProfiler.startSampling', { samplingInterval: 524288 });
-            this.activeHeapProfileKey = key;
+            if (this.destroyed || session !== this.inspectorSession)
+                return false;
             const startTime = Date.now();
             const timeoutHandle = setTimeout(() => void this.stopHeapProfile(resolvedTraceId), this.config.maxDurationMs);
             timeoutHandle.unref?.();
@@ -431,6 +485,8 @@ export class ProfilingSubsystem {
             return true;
         }
         catch (error) {
+            if (session === this.inspectorSession && !this.activeProfiles.has(key))
+                this.activeHeapProfileKey = null;
             getLogger().warn('[ProfilingSubsystem] Failed to start heap profile', { error });
             return false;
         }
@@ -557,8 +613,8 @@ export class ProfilingSubsystem {
         return (hash >>> 0) / 0x100000000 < this.config.sampleRate;
     }
     destroy() {
-        void this.stop();
         this.destroyed = true;
+        void this.stop();
         if (ProfilingSubsystem.instance === this)
             ProfilingSubsystem.instance = null;
     }

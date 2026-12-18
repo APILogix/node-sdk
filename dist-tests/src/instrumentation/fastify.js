@@ -114,10 +114,20 @@ export function lynktraceFastifyPlugin(fastify, opts, done) {
                 captureBody: decision.allowBody,
             };
             request.pulse = request.lynktrace;
+            let doneCalled = false;
+            const safeHookDone = () => {
+                if (doneCalled)
+                    return;
+                doneCalled = true;
+                hookDone();
+            };
             const runHook = () => {
                 withContext(store, () => {
-                    attachRequestContextToActiveSpan(store);
-                    hookDone();
+                    try {
+                        attachRequestContextToActiveSpan(store);
+                    }
+                    catch { }
+                    safeHookDone();
                 });
             };
             if (createdServerSpan && activeSpan) {
@@ -138,17 +148,32 @@ export function lynktraceFastifyPlugin(fastify, opts, done) {
             hookDone();
             return;
         }
+        let doneCalled = false;
+        const safeHookDone = () => {
+            if (doneCalled)
+                return;
+            doneCalled = true;
+            hookDone();
+        };
         const runInScope = () => {
             withContext(state.store, () => {
-                attachRequestContextToActiveSpan(state.store);
-                hookDone();
+                try {
+                    attachRequestContextToActiveSpan(state.store);
+                }
+                catch { }
+                safeHookDone();
             });
         };
-        if (state.createdServerSpan && state.activeSpan) {
-            context.with(trace.setSpan(context.active(), state.activeSpan), runInScope);
+        try {
+            if (state.createdServerSpan && state.activeSpan) {
+                context.with(trace.setSpan(context.active(), state.activeSpan), runInScope);
+            }
+            else {
+                runInScope();
+            }
         }
-        else {
-            runInScope();
+        catch {
+            safeHookDone();
         }
     });
     fastify.addHook('onResponse', (request, reply, hookDone) => {
@@ -185,147 +210,162 @@ export function lynktraceFastifyPlugin(fastify, opts, done) {
         });
     });
     fastify.addHook('preSerialization', (request, reply, payload, hookDone) => {
-        const state = request.lynktrace ?? request.pulse;
-        if (state) {
-            const actualStatusCode = payload?.statusCode
-                ?? reply.statusCode
-                ?? reply.raw?.statusCode
-                ?? 200;
-            if (shouldCaptureFastifyError(actualStatusCode, payload instanceof Error, options.captureValidationErrors === true)
-                && (payload instanceof Error || (payload && typeof payload === 'object' && payload.message))) {
-                withContext(state.store, () => {
-                    try {
-                        if (state.store.extra) {
-                            ;
-                            state.store.extra.mechanism = 'fastify.onError';
-                            state.store.extra.handled = true;
-                            state.store.extra.statusCode = actualStatusCode;
-                            state.store.extra.getStatusCode = () => actualStatusCode;
-                            state.store.extra.fastifyErrorCaptured = true;
+        try {
+            const state = request.lynktrace ?? request.pulse;
+            if (state) {
+                const actualStatusCode = payload?.statusCode
+                    ?? reply.statusCode
+                    ?? reply.raw?.statusCode
+                    ?? 200;
+                if (shouldCaptureFastifyError(actualStatusCode, payload instanceof Error, options.captureValidationErrors === true)
+                    && (payload instanceof Error || (payload && typeof payload === 'object' && payload.message))) {
+                    withContext(state.store, () => {
+                        try {
+                            if (state.store.extra) {
+                                ;
+                                state.store.extra.mechanism = 'fastify.onError';
+                                state.store.extra.handled = true;
+                                state.store.extra.statusCode = actualStatusCode;
+                                state.store.extra.getStatusCode = () => actualStatusCode;
+                                state.store.extra.fastifyErrorCaptured = true;
+                            }
+                            attachRequestContextToActiveSpan(state.store);
+                            captureException(payload instanceof Error ? payload : new Error(String(payload.message)));
                         }
-                        attachRequestContextToActiveSpan(state.store);
-                        captureException(payload instanceof Error ? payload : new Error(String(payload.message)));
-                    }
-                    catch (err) {
-                        getLogger().error('lynktraceFastifyPlugin preSerialization error capture failed', { error: err });
-                    }
-                });
+                        catch (err) {
+                            getLogger().error('lynktraceFastifyPlugin preSerialization error capture failed', { error: err });
+                        }
+                    });
+                }
             }
         }
+        catch { }
         hookDone(null, payload);
     });
     fastify.addHook('onError', (request, reply, error, hookDone) => {
-        const state = request.lynktrace ?? request.pulse;
-        if (!state) {
-            if (typeof hookDone === 'function')
-                hookDone();
-            return;
-        }
-        const errStatusCode = error?.statusCode
-            ?? error?.status
-            ?? (reply.statusCode && reply.statusCode !== 200 ? reply.statusCode : undefined)
-            ?? (reply.raw?.statusCode && reply.raw.statusCode !== 200 ? reply.raw.statusCode : undefined)
-            ?? 500;
-        if (!shouldCaptureFastifyError(errStatusCode, true, options.captureValidationErrors === true)) {
-            hookDone();
-            return;
-        }
-        withContext(state.store, () => {
-            try {
-                if (state.store.extra) {
-                    ;
-                    state.store.extra.mechanism = 'fastify.onError';
-                    state.store.extra.handled = true;
-                    state.store.extra.statusCode = errStatusCode;
-                    state.store.extra.getStatusCode = () => errStatusCode;
-                    state.store.extra.fastifyErrorCaptured = true;
-                }
-                attachRequestContextToActiveSpan(state.store);
-                captureException(error);
-                const currentActiveSpan = trace.getActiveSpan() ?? state.activeSpan;
-                if (currentActiveSpan) {
-                    try {
-                        currentActiveSpan.recordException(error);
-                        currentActiveSpan.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+        try {
+            const state = request.lynktrace ?? request.pulse;
+            if (!state) {
+                if (typeof hookDone === 'function')
+                    hookDone();
+                return;
+            }
+            const errStatusCode = error?.statusCode
+                ?? error?.status
+                ?? (reply.statusCode && reply.statusCode !== 200 ? reply.statusCode : undefined)
+                ?? (reply.raw?.statusCode && reply.raw.statusCode !== 200 ? reply.raw.statusCode : undefined)
+                ?? 500;
+            if (!shouldCaptureFastifyError(errStatusCode, true, options.captureValidationErrors === true)) {
+                if (typeof hookDone === 'function')
+                    hookDone();
+                return;
+            }
+            withContext(state.store, () => {
+                try {
+                    if (state.store.extra) {
+                        ;
+                        state.store.extra.mechanism = 'fastify.onError';
+                        state.store.extra.handled = true;
+                        state.store.extra.statusCode = errStatusCode;
+                        state.store.extra.getStatusCode = () => errStatusCode;
+                        state.store.extra.fastifyErrorCaptured = true;
                     }
-                    catch { /* fail-open */ }
+                    attachRequestContextToActiveSpan(state.store);
+                    captureException(error);
+                    const currentActiveSpan = trace.getActiveSpan() ?? state.activeSpan;
+                    if (currentActiveSpan) {
+                        try {
+                            currentActiveSpan.recordException(error);
+                            currentActiveSpan.setStatus({ code: SpanStatusCode.ERROR, message: error?.message ?? String(error) });
+                        }
+                        catch { /* fail-open */ }
+                    }
                 }
-            }
-            catch (err) {
-                getLogger().error('lynktraceFastifyPlugin error capture failed', { error: err });
-            }
-            if (typeof hookDone === 'function')
-                hookDone();
-        });
+                catch (err) {
+                    getLogger().error('lynktraceFastifyPlugin error capture failed', { error: err });
+                }
+            });
+        }
+        catch { }
+        if (typeof hookDone === 'function')
+            hookDone();
     });
     fastify.addHook('onSend', (request, reply, payload, hookDone) => {
-        const state = request.lynktrace ?? request.pulse;
-        const statusCode = reply.statusCode ?? reply.raw?.statusCode ?? 200;
-        // BUG-18: Fast-path for non-error responses (< 400).
-        // Avoid expensive Buffer stringification and JSON.parse on every 200 OK.
-        if (statusCode < 400 && !(payload instanceof Error)) {
-            hookDone(null, payload);
-            return;
-        }
-        if (state && !state.store.extra?.['fastifyErrorCaptured']) {
-            let errToCapture = null;
-            let effectiveStatusCode = statusCode;
-            if (payload instanceof Error) {
-                errToCapture = payload;
-                effectiveStatusCode = payload.statusCode ?? effectiveStatusCode;
+        try {
+            const state = request.lynktrace ?? request.pulse;
+            const statusCode = reply.statusCode ?? reply.raw?.statusCode ?? 200;
+            // BUG-18: Fast-path for non-error responses (< 400).
+            // Avoid expensive Buffer stringification and JSON.parse on every 200 OK.
+            if (statusCode < 400 && !(payload instanceof Error)) {
+                hookDone(null, payload);
+                return;
             }
-            else {
-                let payloadStr = '';
-                if (typeof payload === 'string') {
-                    payloadStr = payload;
+            if (state && !state.store.extra?.['fastifyErrorCaptured']) {
+                let errToCapture = null;
+                let effectiveStatusCode = statusCode;
+                if (payload instanceof Error) {
+                    errToCapture = payload;
+                    effectiveStatusCode = payload.statusCode ?? effectiveStatusCode;
                 }
-                else if (Buffer.isBuffer(payload)) {
-                    payloadStr = payload.toString('utf8');
-                }
-                else if (payload && typeof payload === 'object') {
-                    const obj = payload;
-                    if (typeof obj['statusCode'] === 'number') {
-                        effectiveStatusCode = obj['statusCode'];
-                    }
-                    if (typeof obj['message'] === 'string' && effectiveStatusCode >= 400) {
-                        errToCapture = new Error(String(obj['message']));
-                    }
-                }
-                if (payloadStr) {
-                    try {
-                        const parsed = JSON.parse(payloadStr);
-                        if (parsed && typeof parsed === 'object') {
-                            if (typeof parsed['statusCode'] === 'number') {
-                                effectiveStatusCode = parsed['statusCode'];
-                            }
-                            if (typeof parsed['message'] === 'string' && effectiveStatusCode >= 400) {
-                                errToCapture = new Error(parsed['message']);
-                            }
+                else {
+                    let payloadStr = '';
+                    const MAX_ERROR_PAYLOAD_BYTES = 64 * 1024;
+                    if (typeof payload === 'string') {
+                        if (payload.length <= MAX_ERROR_PAYLOAD_BYTES) {
+                            payloadStr = payload;
                         }
                     }
-                    catch { }
+                    else if (Buffer.isBuffer(payload)) {
+                        if (payload.byteLength <= MAX_ERROR_PAYLOAD_BYTES) {
+                            payloadStr = payload.toString('utf8');
+                        }
+                    }
+                    else if (payload && typeof payload === 'object') {
+                        const obj = payload;
+                        if (typeof obj['statusCode'] === 'number') {
+                            effectiveStatusCode = obj['statusCode'];
+                        }
+                        if (typeof obj['message'] === 'string' && effectiveStatusCode >= 400) {
+                            errToCapture = new Error(String(obj['message']));
+                        }
+                    }
+                    if (payloadStr) {
+                        try {
+                            const parsed = JSON.parse(payloadStr);
+                            if (parsed && typeof parsed === 'object') {
+                                if (typeof parsed['statusCode'] === 'number') {
+                                    effectiveStatusCode = parsed['statusCode'];
+                                }
+                                if (typeof parsed['message'] === 'string' && effectiveStatusCode >= 400) {
+                                    errToCapture = new Error(parsed['message']);
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                if (errToCapture && shouldCaptureFastifyError(effectiveStatusCode, payload instanceof Error, options.captureValidationErrors === true)) {
+                    withContext(state.store, () => {
+                        try {
+                            if (state.store.extra) {
+                                ;
+                                state.store.extra.mechanism = 'fastify.onError';
+                                state.store.extra.handled = true;
+                                state.store.extra.statusCode = effectiveStatusCode;
+                                state.store.extra.getStatusCode = () => effectiveStatusCode;
+                                state.store.extra.fastifyErrorCaptured = true;
+                            }
+                            attachRequestContextToActiveSpan(state.store);
+                            captureException(errToCapture);
+                        }
+                        catch (err) {
+                            getLogger().error('lynktraceFastifyPlugin onSend error capture failed', { error: err });
+                        }
+                    });
                 }
             }
-            if (errToCapture && shouldCaptureFastifyError(effectiveStatusCode, payload instanceof Error, options.captureValidationErrors === true)) {
-                withContext(state.store, () => {
-                    try {
-                        if (state.store.extra) {
-                            ;
-                            state.store.extra.mechanism = 'fastify.onError';
-                            state.store.extra.handled = true;
-                            state.store.extra.statusCode = effectiveStatusCode;
-                            state.store.extra.getStatusCode = () => effectiveStatusCode;
-                            state.store.extra.fastifyErrorCaptured = true;
-                        }
-                        attachRequestContextToActiveSpan(state.store);
-                        captureException(errToCapture);
-                    }
-                    catch (err) {
-                        getLogger().error('lynktraceFastifyPlugin onSend error capture failed', { error: err });
-                    }
-                });
-            }
         }
+        catch { }
         hookDone(null, payload);
     });
     done();
@@ -354,13 +394,14 @@ function captureFastifyCompletion(request, reply, state) {
     const rawQuery = request.query;
     const route = normalizeRoute(request);
     const method = request.method;
+    const reqUrl = String(request.url ?? '');
     // Release request/reply closure references from context extra (BUG-11)
     if (state.store.extra) {
         const extra = state.store.extra;
         extra.statusCode = statusCode;
         extra.getStatusCode = () => statusCode;
         extra.getMethod = () => method;
-        extra.getUrl = () => request.url;
+        extra.getUrl = () => reqUrl;
         extra.getRoute = () => route;
     }
     const currentActiveSpan = trace.getActiveSpan() ?? state.activeSpan;
@@ -402,26 +443,11 @@ function captureFastifyCompletion(request, reply, state) {
         }
     }
     if (state.createdServerSpan && state.activeSpan) {
-        const serverSpan = state.activeSpan;
-        const traceId = serverSpan.spanContext().traceId;
-        let ended = false;
-        const endFastifySpan = () => {
-            if (ended)
-                return;
-            ended = true;
-            try {
-                serverSpan.end();
-            }
-            catch (endErr) {
-                getLogger().error('Failed to end Fastify server span', { error: endErr });
-            }
-        };
-        const aggregator = getTraceAggregator();
-        if (aggregator.getActiveSpanCount(traceId) > 1) {
-            aggregator.waitForActiveChildren(traceId, endFastifySpan, 10000);
+        try {
+            state.activeSpan.end();
         }
-        else {
-            endFastifySpan();
+        catch (endErr) {
+            getLogger().error('Failed to end Fastify server span', { error: endErr });
         }
     }
     // SEC-05: Defer heavy body snapshotting, PII scrubbing, and captureRequest
@@ -430,12 +456,6 @@ function captureFastifyCompletion(request, reply, state) {
         withContext(state.store, () => {
             try {
                 const bodySnapshot = captureBodySnapshot(rawBody, state.captureBody);
-                if (currentActiveSpan && bodySnapshot.bodySize !== undefined) {
-                    try {
-                        currentActiveSpan.setAttribute('http.request.body.size', bodySnapshot.bodySize);
-                    }
-                    catch { }
-                }
                 captureRequest({
                     type: 'request',
                     requestId: state.requestId,

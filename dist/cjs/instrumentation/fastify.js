@@ -127,10 +127,19 @@ function lynktraceFastifyPlugin(fastify, opts, done) {
         captureBody: decision.allowBody
       };
       request.pulse = request.lynktrace;
+      let doneCalled = false;
+      const safeHookDone = () => {
+        if (doneCalled) return;
+        doneCalled = true;
+        hookDone();
+      };
       const runHook = () => {
         (0, import_context.withContext)(store, () => {
-          (0, import_context.attachRequestContextToActiveSpan)(store);
-          hookDone();
+          try {
+            (0, import_context.attachRequestContextToActiveSpan)(store);
+          } catch {
+          }
+          safeHookDone();
         });
       };
       if (createdServerSpan && activeSpan) {
@@ -149,16 +158,29 @@ function lynktraceFastifyPlugin(fastify, opts, done) {
       hookDone();
       return;
     }
+    let doneCalled = false;
+    const safeHookDone = () => {
+      if (doneCalled) return;
+      doneCalled = true;
+      hookDone();
+    };
     const runInScope = () => {
       (0, import_context.withContext)(state.store, () => {
-        (0, import_context.attachRequestContextToActiveSpan)(state.store);
-        hookDone();
+        try {
+          (0, import_context.attachRequestContextToActiveSpan)(state.store);
+        } catch {
+        }
+        safeHookDone();
       });
     };
-    if (state.createdServerSpan && state.activeSpan) {
-      import_api.context.with(import_api.trace.setSpan(import_api.context.active(), state.activeSpan), runInScope);
-    } else {
-      runInScope();
+    try {
+      if (state.createdServerSpan && state.activeSpan) {
+        import_api.context.with(import_api.trace.setSpan(import_api.context.active(), state.activeSpan), runInScope);
+      } else {
+        runInScope();
+      }
+    } catch {
+      safeHookDone();
     }
   });
   fastify.addHook("onResponse", (request, reply, hookDone) => {
@@ -192,132 +214,146 @@ function lynktraceFastifyPlugin(fastify, opts, done) {
     });
   });
   fastify.addHook("preSerialization", (request, reply, payload, hookDone) => {
-    const state = request.lynktrace ?? request.pulse;
-    if (state) {
-      const actualStatusCode = payload?.statusCode ?? reply.statusCode ?? reply.raw?.statusCode ?? 200;
-      if (shouldCaptureFastifyError(actualStatusCode, payload instanceof Error, options.captureValidationErrors === true) && (payload instanceof Error || payload && typeof payload === "object" && payload.message)) {
-        (0, import_context.withContext)(state.store, () => {
-          try {
-            if (state.store.extra) {
-              ;
-              state.store.extra.mechanism = "fastify.onError";
-              state.store.extra.handled = true;
-              state.store.extra.statusCode = actualStatusCode;
-              state.store.extra.getStatusCode = () => actualStatusCode;
-              state.store.extra.fastifyErrorCaptured = true;
+    try {
+      const state = request.lynktrace ?? request.pulse;
+      if (state) {
+        const actualStatusCode = payload?.statusCode ?? reply.statusCode ?? reply.raw?.statusCode ?? 200;
+        if (shouldCaptureFastifyError(actualStatusCode, payload instanceof Error, options.captureValidationErrors === true) && (payload instanceof Error || payload && typeof payload === "object" && payload.message)) {
+          (0, import_context.withContext)(state.store, () => {
+            try {
+              if (state.store.extra) {
+                ;
+                state.store.extra.mechanism = "fastify.onError";
+                state.store.extra.handled = true;
+                state.store.extra.statusCode = actualStatusCode;
+                state.store.extra.getStatusCode = () => actualStatusCode;
+                state.store.extra.fastifyErrorCaptured = true;
+              }
+              (0, import_context.attachRequestContextToActiveSpan)(state.store);
+              (0, import_captureException.captureException)(payload instanceof Error ? payload : new Error(String(payload.message)));
+            } catch (err) {
+              (0, import_logger.getLogger)().error("lynktraceFastifyPlugin preSerialization error capture failed", { error: err });
             }
-            (0, import_context.attachRequestContextToActiveSpan)(state.store);
-            (0, import_captureException.captureException)(payload instanceof Error ? payload : new Error(String(payload.message)));
-          } catch (err) {
-            (0, import_logger.getLogger)().error("lynktraceFastifyPlugin preSerialization error capture failed", { error: err });
-          }
-        });
+          });
+        }
       }
+    } catch {
     }
     hookDone(null, payload);
   });
   fastify.addHook("onError", (request, reply, error, hookDone) => {
-    const state = request.lynktrace ?? request.pulse;
-    if (!state) {
-      if (typeof hookDone === "function") hookDone();
-      return;
-    }
-    const errStatusCode = error?.statusCode ?? error?.status ?? (reply.statusCode && reply.statusCode !== 200 ? reply.statusCode : void 0) ?? (reply.raw?.statusCode && reply.raw.statusCode !== 200 ? reply.raw.statusCode : void 0) ?? 500;
-    if (!shouldCaptureFastifyError(errStatusCode, true, options.captureValidationErrors === true)) {
-      hookDone();
-      return;
-    }
-    (0, import_context.withContext)(state.store, () => {
-      try {
-        if (state.store.extra) {
-          ;
-          state.store.extra.mechanism = "fastify.onError";
-          state.store.extra.handled = true;
-          state.store.extra.statusCode = errStatusCode;
-          state.store.extra.getStatusCode = () => errStatusCode;
-          state.store.extra.fastifyErrorCaptured = true;
-        }
-        (0, import_context.attachRequestContextToActiveSpan)(state.store);
-        (0, import_captureException.captureException)(error);
-        const currentActiveSpan = import_api.trace.getActiveSpan() ?? state.activeSpan;
-        if (currentActiveSpan) {
-          try {
-            currentActiveSpan.recordException(error);
-            currentActiveSpan.setStatus({ code: import_api.SpanStatusCode.ERROR, message: error.message });
-          } catch {
-          }
-        }
-      } catch (err) {
-        (0, import_logger.getLogger)().error("lynktraceFastifyPlugin error capture failed", { error: err });
+    try {
+      const state = request.lynktrace ?? request.pulse;
+      if (!state) {
+        if (typeof hookDone === "function") hookDone();
+        return;
       }
-      if (typeof hookDone === "function") hookDone();
-    });
+      const errStatusCode = error?.statusCode ?? error?.status ?? (reply.statusCode && reply.statusCode !== 200 ? reply.statusCode : void 0) ?? (reply.raw?.statusCode && reply.raw.statusCode !== 200 ? reply.raw.statusCode : void 0) ?? 500;
+      if (!shouldCaptureFastifyError(errStatusCode, true, options.captureValidationErrors === true)) {
+        if (typeof hookDone === "function") hookDone();
+        return;
+      }
+      (0, import_context.withContext)(state.store, () => {
+        try {
+          if (state.store.extra) {
+            ;
+            state.store.extra.mechanism = "fastify.onError";
+            state.store.extra.handled = true;
+            state.store.extra.statusCode = errStatusCode;
+            state.store.extra.getStatusCode = () => errStatusCode;
+            state.store.extra.fastifyErrorCaptured = true;
+          }
+          (0, import_context.attachRequestContextToActiveSpan)(state.store);
+          (0, import_captureException.captureException)(error);
+          const currentActiveSpan = import_api.trace.getActiveSpan() ?? state.activeSpan;
+          if (currentActiveSpan) {
+            try {
+              currentActiveSpan.recordException(error);
+              currentActiveSpan.setStatus({ code: import_api.SpanStatusCode.ERROR, message: error?.message ?? String(error) });
+            } catch {
+            }
+          }
+        } catch (err) {
+          (0, import_logger.getLogger)().error("lynktraceFastifyPlugin error capture failed", { error: err });
+        }
+      });
+    } catch {
+    }
+    if (typeof hookDone === "function") hookDone();
   });
   fastify.addHook("onSend", (request, reply, payload, hookDone) => {
-    const state = request.lynktrace ?? request.pulse;
-    const statusCode = reply.statusCode ?? reply.raw?.statusCode ?? 200;
-    if (statusCode < 400 && !(payload instanceof Error)) {
-      hookDone(null, payload);
-      return;
-    }
-    if (state && !state.store.extra?.["fastifyErrorCaptured"]) {
-      let errToCapture = null;
-      let effectiveStatusCode = statusCode;
-      if (payload instanceof Error) {
-        errToCapture = payload;
-        effectiveStatusCode = payload.statusCode ?? effectiveStatusCode;
-      } else {
-        let payloadStr = "";
-        if (typeof payload === "string") {
-          payloadStr = payload;
-        } else if (Buffer.isBuffer(payload)) {
-          payloadStr = payload.toString("utf8");
-        } else if (payload && typeof payload === "object") {
-          const obj = payload;
-          if (typeof obj["statusCode"] === "number") {
-            effectiveStatusCode = obj["statusCode"];
+    try {
+      const state = request.lynktrace ?? request.pulse;
+      const statusCode = reply.statusCode ?? reply.raw?.statusCode ?? 200;
+      if (statusCode < 400 && !(payload instanceof Error)) {
+        hookDone(null, payload);
+        return;
+      }
+      if (state && !state.store.extra?.["fastifyErrorCaptured"]) {
+        let errToCapture = null;
+        let effectiveStatusCode = statusCode;
+        if (payload instanceof Error) {
+          errToCapture = payload;
+          effectiveStatusCode = payload.statusCode ?? effectiveStatusCode;
+        } else {
+          let payloadStr = "";
+          const MAX_ERROR_PAYLOAD_BYTES = 64 * 1024;
+          if (typeof payload === "string") {
+            if (payload.length <= MAX_ERROR_PAYLOAD_BYTES) {
+              payloadStr = payload;
+            }
+          } else if (Buffer.isBuffer(payload)) {
+            if (payload.byteLength <= MAX_ERROR_PAYLOAD_BYTES) {
+              payloadStr = payload.toString("utf8");
+            }
+          } else if (payload && typeof payload === "object") {
+            const obj = payload;
+            if (typeof obj["statusCode"] === "number") {
+              effectiveStatusCode = obj["statusCode"];
+            }
+            if (typeof obj["message"] === "string" && effectiveStatusCode >= 400) {
+              errToCapture = new Error(String(obj["message"]));
+            }
           }
-          if (typeof obj["message"] === "string" && effectiveStatusCode >= 400) {
-            errToCapture = new Error(String(obj["message"]));
+          if (payloadStr) {
+            try {
+              const parsed = JSON.parse(payloadStr);
+              if (parsed && typeof parsed === "object") {
+                if (typeof parsed["statusCode"] === "number") {
+                  effectiveStatusCode = parsed["statusCode"];
+                }
+                if (typeof parsed["message"] === "string" && effectiveStatusCode >= 400) {
+                  errToCapture = new Error(parsed["message"]);
+                }
+              }
+            } catch {
+            }
           }
         }
-        if (payloadStr) {
-          try {
-            const parsed = JSON.parse(payloadStr);
-            if (parsed && typeof parsed === "object") {
-              if (typeof parsed["statusCode"] === "number") {
-                effectiveStatusCode = parsed["statusCode"];
+        if (errToCapture && shouldCaptureFastifyError(
+          effectiveStatusCode,
+          payload instanceof Error,
+          options.captureValidationErrors === true
+        )) {
+          (0, import_context.withContext)(state.store, () => {
+            try {
+              if (state.store.extra) {
+                ;
+                state.store.extra.mechanism = "fastify.onError";
+                state.store.extra.handled = true;
+                state.store.extra.statusCode = effectiveStatusCode;
+                state.store.extra.getStatusCode = () => effectiveStatusCode;
+                state.store.extra.fastifyErrorCaptured = true;
               }
-              if (typeof parsed["message"] === "string" && effectiveStatusCode >= 400) {
-                errToCapture = new Error(parsed["message"]);
-              }
+              (0, import_context.attachRequestContextToActiveSpan)(state.store);
+              (0, import_captureException.captureException)(errToCapture);
+            } catch (err) {
+              (0, import_logger.getLogger)().error("lynktraceFastifyPlugin onSend error capture failed", { error: err });
             }
-          } catch {
-          }
+          });
         }
       }
-      if (errToCapture && shouldCaptureFastifyError(
-        effectiveStatusCode,
-        payload instanceof Error,
-        options.captureValidationErrors === true
-      )) {
-        (0, import_context.withContext)(state.store, () => {
-          try {
-            if (state.store.extra) {
-              ;
-              state.store.extra.mechanism = "fastify.onError";
-              state.store.extra.handled = true;
-              state.store.extra.statusCode = effectiveStatusCode;
-              state.store.extra.getStatusCode = () => effectiveStatusCode;
-              state.store.extra.fastifyErrorCaptured = true;
-            }
-            (0, import_context.attachRequestContextToActiveSpan)(state.store);
-            (0, import_captureException.captureException)(errToCapture);
-          } catch (err) {
-            (0, import_logger.getLogger)().error("lynktraceFastifyPlugin onSend error capture failed", { error: err });
-          }
-        });
-      }
+    } catch {
     }
     hookDone(null, payload);
   });
@@ -343,12 +379,13 @@ function captureFastifyCompletion(request, reply, state) {
   const rawQuery = request.query;
   const route = normalizeRoute(request);
   const method = request.method;
+  const reqUrl = String(request.url ?? "");
   if (state.store.extra) {
     const extra = state.store.extra;
     extra.statusCode = statusCode;
     extra.getStatusCode = () => statusCode;
     extra.getMethod = () => method;
-    extra.getUrl = () => request.url;
+    extra.getUrl = () => reqUrl;
     extra.getRoute = () => route;
   }
   const currentActiveSpan = import_api.trace.getActiveSpan() ?? state.activeSpan;
@@ -385,35 +422,16 @@ function captureFastifyCompletion(request, reply, state) {
     }
   }
   if (state.createdServerSpan && state.activeSpan) {
-    const serverSpan = state.activeSpan;
-    const traceId = serverSpan.spanContext().traceId;
-    let ended = false;
-    const endFastifySpan = () => {
-      if (ended) return;
-      ended = true;
-      try {
-        serverSpan.end();
-      } catch (endErr) {
-        (0, import_logger.getLogger)().error("Failed to end Fastify server span", { error: endErr });
-      }
-    };
-    const aggregator = (0, import_trace_aggregator.getTraceAggregator)();
-    if (aggregator.getActiveSpanCount(traceId) > 1) {
-      aggregator.waitForActiveChildren(traceId, endFastifySpan, 1e4);
-    } else {
-      endFastifySpan();
+    try {
+      state.activeSpan.end();
+    } catch (endErr) {
+      (0, import_logger.getLogger)().error("Failed to end Fastify server span", { error: endErr });
     }
   }
   setImmediate(() => {
     (0, import_context.withContext)(state.store, () => {
       try {
         const bodySnapshot = (0, import_request_capture_utils.captureBodySnapshot)(rawBody, state.captureBody);
-        if (currentActiveSpan && bodySnapshot.bodySize !== void 0) {
-          try {
-            currentActiveSpan.setAttribute("http.request.body.size", bodySnapshot.bodySize);
-          } catch {
-          }
-        }
         (0, import_captureRequest.captureRequest)({
           type: "request",
           requestId: state.requestId,

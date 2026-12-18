@@ -41,7 +41,12 @@ var import_serialization_pool = require("./serialization-pool.js");
 var import_safe_json = require("../utils/safe-json.js");
 var import_uuid = require("../utils/uuid.js");
 var import_client = require("../core/client.js");
+var import_resource_detector = require("../utils/resource-detector.js");
 var import_observe_async_result = require("../utils/observe-async-result.js");
+var import_resource_context = require("../utils/resource-context.js");
+var import_proxy = require("../utils/proxy.js");
+var import_failover = require("./failover.js");
+var import_wire_snapshot = require("./wire-snapshot.js");
 const WORKER_SERIALIZATION_THRESHOLD_BYTES = 50 * 1024;
 const WARMUP_SUCCESS_THRESHOLD = 5;
 const MAX_BATCH_RETENTION_AGE_MS = 3e5;
@@ -57,6 +62,8 @@ class BatchManager {
   activeBatches = /* @__PURE__ */ new Set();
   activeAbortControllers = /* @__PURE__ */ new Set();
   handedOffEvents = /* @__PURE__ */ new WeakSet();
+  delayedEventCount = 0;
+  delayedBytes = 0;
   pendingRetryPromises = /* @__PURE__ */ new Set();
   pendingRetryTimers = /* @__PURE__ */ new Map();
   retryAttempts = /* @__PURE__ */ new Map();
@@ -71,6 +78,7 @@ class BatchManager {
   totalBatchEvents = 0;
   destroyed = false;
   firstQueuedAt = 0;
+  serializationBatchSizeLimit = Number.POSITIVE_INFINITY;
   fetchImpl;
   enqueue(event) {
     if (this.destroyed) return false;
@@ -103,17 +111,18 @@ class BatchManager {
     return true;
   }
   /** Drain without event-loop polling; waits only on tracked work promises. */
-  async flush() {
+  async flush(timeoutMs = 4e3) {
     this.clearTimer();
-    const deadline = Date.now() + 4e3;
-    const failedAtStart = this.totalFailed;
-    const droppedAtStart = this.totalDropped;
-    let deferBackoffRetries = import_quota_controller.quotaController.isExhausted();
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    let failedRounds = 0;
+    let deferBackoffRetries = import_quota_controller.quotaController.isExhausted(this.options.route);
     while (true) {
-      if (import_quota_controller.quotaController.isExhausted()) deferBackoffRetries = true;
+      if (import_quota_controller.quotaController.isExhausted(this.options.route)) deferBackoffRetries = true;
       const hasWork = !this.options.queue.isEmpty() || this.activeSendPromises.size > 0 || !deferBackoffRetries && this.pendingRetryPromises.size > 0;
       if (!hasWork) break;
-      this.pump(true);
+      if (Date.now() >= deadline) break;
+      const failuresBeforeRound = this.totalFailed + this.totalDropped;
+      this.pump(true, deadline);
       const work = [
         ...this.activeSendPromises,
         ...deferBackoffRetries ? [] : this.pendingRetryPromises
@@ -123,8 +132,9 @@ class BatchManager {
       if (remainingMs <= 0) break;
       const completed = await settleWithin(work, remainingMs);
       if (!completed) break;
-      const newFailures = this.totalFailed - failedAtStart + (this.totalDropped - droppedAtStart);
-      if (newFailures >= Math.max(5, this.options.retry.maxRetries + 1)) break;
+      if (this.totalFailed + this.totalDropped > failuresBeforeRound) {
+        if (++failedRounds >= Math.max(5, this.options.retry.maxRetries + 1)) break;
+      }
     }
   }
   /**
@@ -142,7 +152,7 @@ class BatchManager {
     this.firstAttemptTimestamps.clear();
     if (completed) return [];
     const residual = [...this.activeBatches].flatMap((events) => [...events]);
-    for (const event of residual) this.handedOffEvents.add(event);
+    for (const event of residual) this.handedOffEvents.add((0, import_wire_snapshot.restoreEvent)(event));
     return residual;
   }
   getStats() {
@@ -160,12 +170,17 @@ class BatchManager {
     };
   }
   /** Snapshot all unsent work synchronously for the process `exit` hook. */
-  drainForExit() {
-    const events = this.options.queue.drain(this.options.queue.size());
-    for (const batch of this.activeBatches) events.push(...batch);
-    for (const retry of this.pendingRetryTimers.values()) events.push(...retry.events);
+  drainForExit(preserveQueue = false) {
+    const events = preserveQueue ? this.options.queue.snapshot() : this.options.queue.drain(this.options.queue.size());
+    for (const batch of this.activeBatches) {
+      for (const item of batch) events.push(item);
+    }
+    for (const retry of this.pendingRetryTimers.values()) {
+      for (const item of retry.events) events.push(item);
+    }
     const seen = /* @__PURE__ */ new Set();
     return events.filter((event) => {
+      (0, import_wire_snapshot.restoreEvent)(event);
       const key = event.eventId ?? "";
       if (!key) return true;
       if (seen.has(key)) return false;
@@ -177,45 +192,63 @@ class BatchManager {
   stats() {
     return this.getStats();
   }
-  pump(force = false) {
+  /** Trigger a non-forced pump for externally requeued items (e.g. during transport reconfiguration). */
+  schedulePump() {
+    this.pump();
+  }
+  pump(force = false, deadline) {
     if (this.destroyed && !force) return;
     if (!this.options.healthMonitor.canSend(this.options.route)) {
       this.ensureTimer(true);
       return;
     }
-    const concurrency = this.getEffectiveConcurrency();
-    while (this.activeSends < concurrency && !this.options.queue.isEmpty()) {
-      if (!force && this.options.queue.size() < this.options.minBatchSize && !this.hasMaxWaitElapsed()) {
-        this.ensureTimer();
-        break;
-      }
-      const batch = this.nextSerializableBatch();
-      if (!batch) break;
-      this.activeSends++;
-      this.batched += batch.events.length;
-      this.activeBatches.add(batch.events);
-      const sendPromise = this.sendBatch(batch);
-      this.activeSendPromises.add(sendPromise);
-      void sendPromise.then(
-        () => this.activeSendPromises.delete(sendPromise),
-        (error) => {
-          this.activeSendPromises.delete(sendPromise);
-          (0, import_logger.getLogger)().warn("[TransportRouter] Unhandled batch send failure", { route: this.options.route, error });
+    let batchesSent = 0;
+    try {
+      const concurrency = this.getEffectiveConcurrency();
+      while (this.activeSends < concurrency && !this.options.queue.isEmpty()) {
+        if (!force && this.options.queue.size() < this.options.minBatchSize && !this.hasMaxWaitElapsed()) {
+          this.ensureTimer();
+          break;
         }
-      );
+        const batch = this.nextSerializableBatch();
+        if (!batch) break;
+        batchesSent++;
+        this.activeSends++;
+        this.batched += batch.events.length;
+        this.activeBatches.add(batch.events);
+        const sendPromise = this.sendBatch(batch, deadline);
+        this.activeSendPromises.add(sendPromise);
+        void sendPromise.then(
+          () => this.activeSendPromises.delete(sendPromise),
+          (error) => {
+            this.activeSendPromises.delete(sendPromise);
+            (0, import_logger.getLogger)().warn("[TransportRouter] Unhandled batch send failure", { route: this.options.route, error });
+          }
+        );
+      }
+    } finally {
+      if (batchesSent === 0) {
+        this.options.healthMonitor.cancelProbe(this.options.route);
+      }
     }
   }
   nextSerializableBatch() {
     const targetSize = this.getEffectiveMaxBatchSize();
-    const batch = this.options.queue.drain(targetSize);
+    const batch = this.options.queue.drainForSend(targetSize);
     if (batch.length === 0) return null;
     return { events: batch };
   }
-  async sendBatch(batch) {
+  async sendBatch(batch, deadline) {
     const startedAt = Date.now();
     const { events } = batch;
-    const lease = await this.options.connectionManager.acquire(this.options.route);
+    let lease = null;
+    try {
+      lease = await this.options.connectionManager.acquire(this.options.route);
+    } catch (error) {
+      (0, import_logger.getLogger)().warn("[TransportRouter] Connection acquisition failed", { route: this.options.route, error });
+    }
     if (!lease) {
+      this.options.healthMonitor.cancelProbe(this.options.route);
       this.activeBatches.delete(events);
       this.activeSends--;
       this.batched -= events.length;
@@ -235,27 +268,47 @@ class BatchManager {
       try {
         let serializeResult;
         let offloadThreshold = WORKER_SERIALIZATION_THRESHOLD_BYTES;
+        let explicitOffload = false;
         try {
           const remoteThreshold = import_config_manager.ConfigManager.getCurrent()?.getConfigOrNull()?.transport?.workerOffloadThresholdBytes;
           if (typeof remoteThreshold === "number") {
             offloadThreshold = remoteThreshold;
+            explicitOffload = true;
           }
         } catch {
         }
         const estimatedBytes = events.reduce((acc, ev) => acc + (typeof ev.message === "string" ? ev.message.length : 256), 0);
         const shouldOffload = Boolean(pool && (this.options.route === "profiles" || events.length > 5 || estimatedBytes >= offloadThreshold));
-        if (shouldOffload && pool) {
+        const resource = (0, import_resource_context.sanitizeResourceAttributes)(import_client.client.resource ?? (0, import_resource_detector.detectResources)(import_client.client.metadata.sdkVersion), scrubber);
+        const prepared = scrubber && (0, import_wire_snapshot.prepareScrubbedBatch)(events, scrubber, this.options.route, resource);
+        if (!prepared) for (const event of events) (0, import_wire_snapshot.restoreEvent)(event);
+        const processed = prepared && pool && prepared.chars >= offloadThreshold ? await pool.tryPrepared(prepared, compressionAlgo, this.options.maxPayloadBytes, explicitOffload) : void 0;
+        if (processed) {
+          serializeResult = processed;
+        } else if (prepared) {
+          const encoded = Buffer.from((0, import_wire_snapshot.assembleWire)(prepared));
+          const tooLarge = encoded.byteLength > this.options.maxPayloadBytes;
+          const buffer = isGzip && !tooLarge ? await (0, import_compression.compressGzip)(encoded) : encoded;
+          serializeResult = {
+            buffer,
+            algorithm: compressionAlgo,
+            originalSize: encoded.byteLength,
+            compressedSize: buffer.byteLength,
+            tooLarge
+          };
+        } else if (shouldOffload && pool) {
           serializeResult = await pool.serializeBatch({
             events,
             route: this.options.route,
             timestamp: Date.now(),
             privacyConfig,
             compression: compressionAlgo,
-            maxPayloadBytes: this.options.maxPayloadBytes
+            maxPayloadBytes: this.options.maxPayloadBytes,
+            resource
           });
         } else {
           const safeBatch = scrubber ? scrubber.scrubBatch(events) : events.map((e) => (0, import_sanitizer.sanitizeEvent)(e));
-          const payload = { events: safeBatch, route: this.options.route, timestamp: Date.now() };
+          const payload = { events: safeBatch, route: this.options.route, timestamp: Date.now(), resource };
           const jsonStr = (0, import_safe_json.safeJsonStringify)(payload);
           const rawBuf = Buffer.from(jsonStr, "utf8");
           const compressed = isGzip ? await (0, import_compression.compressGzip)(rawBuf) : rawBuf;
@@ -279,6 +332,7 @@ class BatchManager {
             return;
           }
           const half = Math.max(1, Math.floor(events.length / 2));
+          this.serializationBatchSizeLimit = Math.min(this.serializationBatchSizeLimit, half);
           const firstHalf = events.slice(0, half);
           const secondHalf = events.slice(half);
           this.options.queue.requeueFront(secondHalf);
@@ -288,6 +342,7 @@ class BatchManager {
         wireBody = serializeResult.buffer;
         originalPayloadBytes = serializeResult.originalSize;
       } catch (serializeErr) {
+        for (const event of events) (0, import_wire_snapshot.restoreEvent)(event);
         if (this.options.route === "profiles") {
           this.totalDropped += events.length;
           this.options.onDrop?.({
@@ -321,9 +376,16 @@ class BatchManager {
               });
             }
           }
-          if (validEvents.length > 0) {
+          if (validEvents.length > 0 && validEvents.length < events.length) {
             this.options.queue.requeueFront(validEvents);
+            return;
           }
+          this.totalDropped += events.length;
+          this.options.onDrop?.({
+            route: this.options.route,
+            reason: "serialization_failed",
+            count: events.length
+          });
           return;
         }
         this.totalDropped += events.length;
@@ -335,23 +397,24 @@ class BatchManager {
         });
         return;
       }
+      const eventTypes = [...new Set(events.map((event) => event.type))];
       (0, import_logger.getLogger)().debug("[TransportRouter] Batch captured", {
         route: this.options.route,
         eventCount: events.length,
-        eventTypes: [...new Set(events.map((event) => event.type))],
+        eventTypes,
         queueSize: this.options.queue.size(),
         payloadBytes: originalPayloadBytes
       });
       (0, import_console_debug.sdkConsoleDebug)("batch captured", {
         route: this.options.route,
         eventCount: events.length,
-        eventTypes: [...new Set(events.map((event) => event.type))],
+        eventTypes,
         payloadBytes: originalPayloadBytes
       });
       (0, import_console_debug.sdkConsoleDebug)("batch built", {
         route: this.options.route,
         eventCount: events.length,
-        eventTypes: [...new Set(events.map((event) => event.type))],
+        eventTypes,
         payloadBytes: originalPayloadBytes
       });
       const configMgr = import_config_manager.ConfigManager.getCurrent();
@@ -383,7 +446,7 @@ class BatchManager {
           route: this.options.route,
           method: this.options.definition.method,
           eventCount: events.length,
-          eventTypes: [...new Set(events.map((event) => event.type))],
+          eventTypes,
           compression: compressionAlgo,
           configuredCompression: this.options.compression
         });
@@ -391,32 +454,44 @@ class BatchManager {
           route: this.options.route,
           method: this.options.definition.method,
           eventCount: events.length,
-          eventTypes: [...new Set(events.map((event) => event.type))],
+          eventTypes,
           compression: compressionAlgo
         });
         logTransportConsole("request", {
           route: this.options.route,
           method: this.options.definition.method,
           eventCount: events.length,
-          eventTypes: [...new Set(events.map((event) => event.type))],
+          eventTypes,
           compression: compressionAlgo
         });
         (0, import_console_debug.sdkConsoleDebug)("batch send request", {
           route: this.options.route,
           method: this.options.definition.method,
           eventCount: events.length,
-          eventTypes: [...new Set(events.map((event) => event.type))],
+          eventTypes,
           compression: compressionAlgo
         });
-        const response = await this.fetchImpl(this.options.definition.url, {
+        const dispatcher = (0, import_proxy.getProxyDispatcher)(this.options.definition.url) ?? this.options.connectionManager.getDispatcher?.(this.options.route);
+        const request = {
           method: this.options.definition.method,
           headers,
           body: requestBody,
           signal: controller.signal,
-          redirect: "manual"
-        });
+          redirect: "manual",
+          ...dispatcher ? { dispatcher } : {}
+        };
+        const { url, fallbackUrl } = this.options.definition;
+        const response = fallbackUrl ? await (0, import_failover.sendWithFallback)(
+          this.fetchImpl,
+          url,
+          fallbackUrl,
+          request,
+          controller.signal,
+          Math.min(this.options.socketTimeoutMs, deadline === void 0 ? Infinity : Math.max(1, deadline - Date.now())),
+          events.length
+        ) : await this.fetchImpl(url, request);
         const latency = Date.now() - startedAt;
-        import_quota_controller.quotaController.inspectResponse(response.status, response.headers);
+        import_quota_controller.quotaController.inspectResponse(response.status, response.headers, this.options.route);
         logTransportConsole("response", {
           route: this.options.route,
           statusCode: response.status,
@@ -434,6 +509,12 @@ class BatchManager {
         });
         if (response.ok) {
           this.options.healthMonitor.recordSuccess(this.options.route, latency);
+          if (this.serializationBatchSizeLimit < this.options.maxBatchSize && originalPayloadBytes < this.options.maxPayloadBytes / 2) {
+            this.serializationBatchSizeLimit = Math.min(
+              this.options.maxBatchSize,
+              Math.max(this.serializationBatchSizeLimit + 1, Math.floor(this.serializationBatchSizeLimit * 1.25))
+            );
+          }
           this.totalSent += events.length;
           this.totalRequests++;
           this.totalBatchEvents += events.length;
@@ -463,12 +544,12 @@ class BatchManager {
           (0, import_config_manager.inspectTelemetryResponse)(response);
           for (const plugin of import_client.client.plugins) {
             if (typeof plugin.afterSend === "function") {
+              for (const event of events) (0, import_wire_snapshot.restoreEvent)(event);
               try {
                 const hookId = `plugin:${plugin.meta.name}:afterSend`;
-                if (!(0, import_observe_async_result.canInvokeAsyncHook)(hookId)) continue;
-                (0, import_observe_async_result.observeAsyncResult)(plugin.afterSend(events), "Plugin afterSend", {
+                (0, import_observe_async_result.invokeAsyncHook)(hookId, () => plugin.afterSend(events), "Plugin afterSend", {
                   pluginName: plugin.meta.name
-                }, hookId);
+                });
               } catch (pluginErr) {
                 (0, import_logger.getLogger)().error("Plugin afterSend failed", { plugin: plugin.meta.name, error: pluginErr });
               }
@@ -524,10 +605,10 @@ class BatchManager {
             if (typeof plugin.onTransportError === "function") {
               try {
                 const hookId = `plugin:${plugin.meta.name}:onTransportError`;
-                if (!(0, import_observe_async_result.canInvokeAsyncHook)(hookId)) continue;
-                (0, import_observe_async_result.observeAsyncResult)(plugin.onTransportError(nonRetryErr, events), "Plugin onTransportError", {
+                for (const event of events) (0, import_wire_snapshot.restoreEvent)(event);
+                (0, import_observe_async_result.invokeAsyncHook)(hookId, () => plugin.onTransportError(nonRetryErr, events), "Plugin onTransportError", {
                   pluginName: plugin.meta.name
-                }, hookId);
+                });
               } catch (pluginErr) {
                 (0, import_logger.getLogger)().error("Plugin onTransportError failed", { plugin: plugin.meta.name, error: pluginErr });
               }
@@ -564,6 +645,7 @@ class BatchManager {
         eventCount: events.length
       });
     } finally {
+      this.options.healthMonitor.cancelProbe(this.options.route);
       this.activeBatches.delete(events);
       lease.release(true);
       this.activeSends--;
@@ -611,13 +693,15 @@ class BatchManager {
       }
     }
     const retryable = [];
+    let retryBytes = 0;
     let highestAttempt = 0;
     for (const event of events) {
       const key = event.eventId || (event.eventId = (0, import_uuid.generateId)());
       const firstAttempt = this.firstAttemptTimestamps.get(key) ?? now;
       this.firstAttemptTimestamps.delete(key);
       this.firstAttemptTimestamps.set(key, firstAttempt);
-      if (now - firstAttempt > MAX_BATCH_RETENTION_AGE_MS) {
+      const bytes = (0, import_transport_event_queue.estimateEventBytes)(event);
+      if (now - firstAttempt > MAX_BATCH_RETENTION_AGE_MS || this.delayedBytes + retryBytes + bytes > import_transport_event_queue.MAX_BUFFERED_BYTES_PER_ROUTE || this.delayedEventCount + retryable.length >= Math.min(MAX_TRACKED_RETRIES, this.options.queue.maxSize)) {
         this.retryAttempts.delete(key);
         this.firstAttemptTimestamps.delete(key);
         this.totalDropped++;
@@ -640,10 +724,9 @@ class BatchManager {
           if (typeof plugin.onTransportError === "function") {
             try {
               const hookId = `plugin:${plugin.meta.name}:onTransportError`;
-              if (!(0, import_observe_async_result.canInvokeAsyncHook)(hookId)) continue;
-              (0, import_observe_async_result.observeAsyncResult)(plugin.onTransportError(exhaustedErr, [event]), "Plugin onTransportError", {
+              (0, import_observe_async_result.invokeAsyncHook)(hookId, () => plugin.onTransportError(exhaustedErr, [event]), "Plugin onTransportError", {
                 pluginName: plugin.meta.name
-              }, hookId);
+              });
             } catch (pluginErr) {
               (0, import_logger.getLogger)().error("Plugin onTransportError failed", { plugin: plugin.meta.name, error: pluginErr });
             }
@@ -661,8 +744,11 @@ class BatchManager {
       this.retryAttempts.set(key, attempt);
       highestAttempt = Math.max(highestAttempt, attempt);
       retryable.push(event);
+      retryBytes += bytes;
     }
     if (retryable.length === 0) return;
+    this.delayedEventCount += retryable.length;
+    this.delayedBytes += retryBytes;
     this.totalRetries += retryable.length;
     const delayMs = retryDelay(this.options.retry, highestAttempt, retryAfterMs);
     let resolveRetry;
@@ -671,6 +757,8 @@ class BatchManager {
     });
     this.pendingRetryPromises.add(pending);
     const timer = setTimeout(() => {
+      this.delayedEventCount -= retryable.length;
+      this.delayedBytes -= retryBytes;
       this.pendingRetryTimers.delete(timer);
       this.pendingRetryPromises.delete(pending);
       this.options.queue.requeueFront(retryable);
@@ -686,11 +774,14 @@ class BatchManager {
       this.options.queue.requeueFront(pending.events);
       pending.resolve();
     }
+    this.delayedEventCount = 0;
+    this.delayedBytes = 0;
     this.pendingRetryTimers.clear();
     this.pendingRetryPromises.clear();
   }
   async persistOnFailure(batch, reason) {
     try {
+      for (const event of batch) (0, import_wire_snapshot.restoreEvent)(event);
       if (!import_persistent_storage.persistentStorage.isInitialized) return;
       const survivable = batch.filter((event) => {
         if (this.persistedEvents.has(event)) return false;
@@ -726,7 +817,7 @@ class BatchManager {
   }
   effectiveMaxBatchSize() {
     const scaled = Math.floor(this.options.maxBatchSize * this.options.healthMonitor.batchScale(this.options.route));
-    return Math.max(1, scaled);
+    return Math.max(1, Math.min(scaled, this.serializationBatchSizeLimit));
   }
   getEffectiveConcurrency() {
     return this.effectiveConcurrency();

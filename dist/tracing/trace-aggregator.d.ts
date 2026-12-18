@@ -186,7 +186,7 @@ export declare class TraceAggregator {
      *
      * @param spanEvent - The flat span event from PipelineSpanExporter
      */
-    addSpan(spanEvent: Record<string, unknown>): void;
+    addSpan(spanEvent: Record<string, unknown>, endImmediatelyFollows?: boolean): void;
     /**
      * Called by the exporter at the end of a batch process.
      * Ensures the trace is evaluated within the grace period if root has ended.

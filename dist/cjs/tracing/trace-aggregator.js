@@ -232,7 +232,7 @@ class TraceAggregator {
    *
    * @param spanEvent - The flat span event from PipelineSpanExporter
    */
-  addSpan(spanEvent) {
+  addSpan(spanEvent, endImmediatelyFollows = false) {
     const traceId = spanEvent.traceId;
     const spanId = spanEvent.spanId;
     const parentSpanId = spanEvent.parentSpanId;
@@ -253,8 +253,13 @@ class TraceAggregator {
     if (!trace) trace = this.getOrCreateTrace(traceId);
     if (!trace.spans.has(spanId)) this.bufferedSpanCount++;
     trace.spans.set(spanId, spanEvent);
+    if (endImmediatelyFollows) {
+      if (!parentSpanId || spanEvent.parentIsRemote === true) trace.rootSpan = spanEvent;
+      return;
+    }
     trace.lastActivityAt = Date.now();
-    if (!parentSpanId) {
+    const isRootSpan = !parentSpanId || spanEvent.parentIsRemote === true;
+    if (isRootSpan) {
       trace.rootSpan = spanEvent;
       trace.rootEnded = true;
       if (!trace.finalizationDeadline) {
@@ -381,7 +386,7 @@ class TraceAggregator {
       if (spans.length === 0) return;
       let rootSpanEvent = trace.rootSpan;
       if (!rootSpanEvent) {
-        rootSpanEvent = spans.find((s) => !s.parentSpanId) ?? null;
+        rootSpanEvent = spans.find((s) => !s.parentSpanId || s.parentIsRemote === true) ?? null;
       }
       const isPartial = !rootSpanEvent;
       if (!rootSpanEvent) {
@@ -471,7 +476,7 @@ class TraceAggregator {
           }
         }
       }
-      (0, import_event_pipeline.processEvent)(traceDocument);
+      (0, import_event_pipeline.processTraceDocument)(traceDocument);
       logger.debug("Trace aggregated and emitted", {
         traceId,
         spanCount: spans.length,

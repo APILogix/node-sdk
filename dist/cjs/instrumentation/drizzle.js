@@ -25,34 +25,57 @@ module.exports = __toCommonJS(drizzle_exports);
 var import_api = require("@opentelemetry/api");
 var import_safe_wrapper = require("./safe-wrapper.js");
 class LynkTraceDrizzleLogger {
+  active = true;
+  captureQueries;
+  captureParams;
+  constructor(options) {
+    this.captureQueries = options?.captureQueries ?? true;
+    this.captureParams = options?.captureParams ?? false;
+  }
+  enable() {
+    this.active = true;
+  }
+  disable() {
+    this.active = false;
+  }
   logQuery(query, params) {
+    if (!this.active) return;
     try {
-      const activeSpan = import_api.trace.getActiveSpan();
-      if (activeSpan) {
-        activeSpan.setAttribute("db.orm", "drizzle");
-        activeSpan.setAttribute("db.statement", (0, import_safe_wrapper.sanitizeQueryStatement)(query, 2048));
-        if (params && params.length > 0) {
-          activeSpan.setAttribute("db.drizzle.param_count", params.length);
+      const tracer = import_api.trace.getTracer("lynktrace-drizzle");
+      const span = tracer.startSpan("drizzle.query", {
+        kind: import_api.SpanKind.CLIENT
+      });
+      span.setAttribute("db.system", "rdbms");
+      span.setAttribute("db.orm", "drizzle");
+      if (this.captureQueries) {
+        span.setAttribute("db.statement", (0, import_safe_wrapper.sanitizeQueryStatement)(query, 2048));
+      }
+      if (params && params.length > 0) {
+        span.setAttribute("db.drizzle.param_count", params.length);
+        if (this.captureParams) {
+          try {
+            span.setAttribute("db.drizzle.params", JSON.stringify(params).slice(0, 1024));
+          } catch {
+          }
         }
       }
+      span.setStatus({ code: import_api.SpanStatusCode.OK });
+      span.end();
     } catch {
     }
   }
 }
-function createDrizzleInstrumentation(enabled, _options, _captureConfig) {
+function createDrizzleInstrumentation(enabled, options, captureConfig) {
   if (!enabled) return null;
-  const logger = new LynkTraceDrizzleLogger();
-  let active = true;
+  const logger = new LynkTraceDrizzleLogger({
+    captureQueries: options?.captureQueries ?? captureConfig?.body ?? false,
+    captureParams: (options?.captureParams ?? false) && (captureConfig?.body ?? true)
+  });
+  if (options?.enabled === false) logger.disable();
   return {
-    enable: () => {
-      active = true;
-    },
-    disable: () => {
-      active = false;
-    },
-    teardown: () => {
-      active = false;
-    },
+    enable: () => logger.enable(),
+    disable: () => logger.disable(),
+    teardown: () => logger.disable(),
     logger
   };
 }

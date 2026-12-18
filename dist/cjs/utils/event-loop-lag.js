@@ -42,10 +42,18 @@ class EventLoopLagMonitor extends import_events.EventEmitter {
   /** Start monitoring the event loop. */
   start() {
     if (this.histogram) return;
-    this.histogram = (0, import_perf_hooks.monitorEventLoopDelay)({ resolution: this.resolutionMs });
-    this.histogram.enable();
+    try {
+      this.histogram = (0, import_perf_hooks.monitorEventLoopDelay)({ resolution: this.resolutionMs });
+      this.histogram.enable();
+    } catch {
+      this.histogram = null;
+      return;
+    }
     this.timer = setInterval(() => {
-      this.emitStats();
+      try {
+        this.emitStats();
+      } catch {
+      }
     }, this.emitIntervalMs);
     this.timer.unref();
   }

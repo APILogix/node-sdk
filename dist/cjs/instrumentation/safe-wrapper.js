@@ -1,5 +1,5 @@
-const { pathToFileURL } = require('node:url');
 "use strict";
+const { pathToFileURL } = require('node:url');
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -20,6 +20,7 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 var safe_wrapper_exports = {};
 __export(safe_wrapper_exports, {
   applyIdempotentPatch: () => applyIdempotentPatch,
+  deferModuleInstrumentation: () => deferModuleInstrumentation,
   resolveModuleSafe: () => resolveModuleSafe,
   sanitizeQueryStatement: () => sanitizeQueryStatement,
   withSafeSpan: () => withSafeSpan
@@ -30,29 +31,148 @@ var import_api = require("@opentelemetry/api");
 var import_logger = require("../utils/logger.js");
 const import_meta = { url: pathToFileURL(__filename).href };
 const TEARDOWN_REGISTRY = /* @__PURE__ */ Symbol.for("pulse-sdk.auto-instrumentation.teardowns");
-function resolveModuleSafe(moduleName, force = false) {
+const esmModules = /* @__PURE__ */ new Map();
+const ESM_DRIVER_MODULES = /* @__PURE__ */ new Set([
+  "kafkajs",
+  "amqplib",
+  "dynamodb",
+  "cassandra",
+  "elasticsearch",
+  "mssql",
+  "sqlite",
+  "typeorm",
+  "mikroorm",
+  "sequelize",
+  "knex",
+  "pubsub",
+  "grpc",
+  "sqs_sns"
+]);
+function deferModuleInstrumentation(name, factory, onReady) {
+  if (!ESM_DRIVER_MODULES.has(name)) return () => {
+  };
+  const candidates = {
+    pubsub: ["@google-cloud/pubsub"],
+    grpc: ["@grpc/grpc-js"],
+    mikroorm: ["@mikro-orm/core"],
+    dynamodb: ["@aws-sdk/client-dynamodb"],
+    cassandra: ["cassandra-driver"],
+    elasticsearch: ["@elastic/elasticsearch", "@opensearch-project/opensearch"],
+    sqlite: ["better-sqlite3", "sqlite3"],
+    sqs_sns: ["@aws-sdk/client-sqs", "@aws-sdk/client-sns"]
+  }[name] ?? [name];
+  const requirements = [(0, import_node_module.createRequire)(process.cwd() + "/package.json"), (0, import_node_module.createRequire)(import_meta.url)];
+  const moduleNames = candidates.filter((moduleName) => requirements.some((requireModule) => {
+    try {
+      requireModule.resolve(moduleName);
+      return true;
+    } catch (error) {
+      return error?.code === "ERR_PACKAGE_PATH_NOT_EXPORTED";
+    }
+  }));
+  if (moduleNames.length === 0) return () => {
+  };
+  const entryNames = /* @__PURE__ */ new Map();
+  for (const moduleName of moduleNames) {
+    for (const requirement of requirements) {
+      try {
+        entryNames.set(requirement.resolve(moduleName), moduleName);
+      } catch {
+      }
+    }
+  }
+  const instances = [];
+  const activatedModules = /* @__PURE__ */ new Set();
+  let active = true;
+  let stopped = false;
+  let pendingConfig;
+  const activate = () => {
+    if (stopped || !active) return;
+    const pending = moduleNames.filter((name2) => esmModules.has(name2) && !activatedModules.has(name2));
+    if (!pending.length) return;
+    try {
+      const instance = factory();
+      if (instance) {
+        if (pendingConfig) instance.updateConfig?.(...pendingConfig);
+        instances.push(instance);
+        for (const moduleName of pending) activatedModules.add(moduleName);
+        onReady(instance);
+      } else (0, import_logger.getLogger)().warn(`ESM driver '${name}' loaded but could not be instrumented`);
+    } catch (error) {
+      (0, import_logger.getLogger)().warn(`ESM driver '${name}' instrumentation failed`, { error });
+    }
+  };
+  try {
+    const { Hook } = (0, import_node_module.createRequire)(import_meta.url)("import-in-the-middle");
+    const hook = new Hook([...moduleNames, ...entryNames.keys()], (exports2, moduleName) => {
+      esmModules.set(entryNames.get(moduleName) ?? moduleName, exports2);
+      activate();
+    });
+    const stop = () => {
+      stopped = true;
+      hook.unhook();
+      for (const instance of instances) {
+        instance?.disable?.();
+        instance?.teardown?.();
+      }
+      for (const name2 of moduleNames) esmModules.delete(name2);
+    };
+    stop.enable = () => {
+      active = true;
+      activate();
+      for (const instance of instances) instance?.enable?.();
+    };
+    stop.disable = () => {
+      active = false;
+      for (const instance of instances) instance?.disable?.();
+    };
+    stop.isEnabled = () => active && !stopped;
+    stop.updateConfig = (...args) => {
+      pendingConfig = args;
+      for (const instance of instances) instance.updateConfig?.(...args);
+    };
+    return stop;
+  } catch (error) {
+    (0, import_logger.getLogger)().warn(`Unable to install ESM instrumentation hook for '${name}'`, { error });
+    return () => {
+    };
+  }
+}
+function resolveModuleSafe(moduleName, force = true) {
+  if (esmModules.has(moduleName)) return esmModules.get(moduleName);
   try {
     const cwdRequire = (0, import_node_module.createRequire)(process.cwd() + "/package.json");
-    const resolved = cwdRequire.resolve(moduleName);
-    if (cwdRequire.cache && cwdRequire.cache[resolved]) {
-      return cwdRequire.cache[resolved].exports;
+    try {
+      const resolved = cwdRequire.resolve(moduleName);
+      if (cwdRequire.cache && cwdRequire.cache[resolved]) {
+        return cwdRequire.cache[resolved].exports;
+      }
+    } catch {
     }
     if (force) {
-      return cwdRequire(moduleName);
+      try {
+        return cwdRequire(moduleName);
+      } catch {
+      }
     }
   } catch {
+  }
+  try {
+    const localRequire = (0, import_node_module.createRequire)(import_meta.url);
     try {
-      const localRequire = (0, import_node_module.createRequire)(import_meta.url);
       const resolved = localRequire.resolve(moduleName);
       if (localRequire.cache && localRequire.cache[resolved]) {
         return localRequire.cache[resolved].exports;
       }
-      if (force) {
-        return localRequire(moduleName);
-      }
     } catch {
-      return null;
     }
+    if (force) {
+      try {
+        return localRequire(moduleName);
+      } catch {
+      }
+    }
+  } catch {
   }
   return null;
 }
@@ -99,7 +219,27 @@ function sanitizeQueryStatement(query, maxLength = 2048) {
   return bounded.replace(/'(?:[^'\\]|\\.)*'/g, "'?'").replace(/\b(?:\d{16}|\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4})\b/g, "[REDACTED]");
 }
 function withSafeSpan(tracer, name, options, execute) {
-  const span = tracer.startSpan(name, options);
+  let span;
+  try {
+    span = tracer.startSpan(name, options);
+  } catch {
+    const noopSpan = {
+      spanContext: () => ({ traceId: "", spanId: "", traceFlags: 0 }),
+      setAttribute: () => noopSpan,
+      setAttributes: () => noopSpan,
+      addEvent: () => noopSpan,
+      addLink: () => noopSpan,
+      addLinks: () => noopSpan,
+      setStatus: () => noopSpan,
+      updateName: () => noopSpan,
+      end: () => {
+      },
+      isRecording: () => false,
+      recordException: () => {
+      }
+    };
+    return execute(noopSpan);
+  }
   try {
     const result = execute(span);
     if (result && typeof result.then === "function") {
@@ -142,6 +282,7 @@ function withSafeSpan(tracer, name, options, execute) {
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   applyIdempotentPatch,
+  deferModuleInstrumentation,
   resolveModuleSafe,
   sanitizeQueryStatement,
   withSafeSpan

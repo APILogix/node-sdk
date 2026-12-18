@@ -17,13 +17,12 @@
  *   - OTel exponential histograms use O(1) bucket increments, mergeable, precise
  *   - Sub-microsecond recording overhead vs milliseconds for sort-based percentiles
  */
-import { MeterProvider, AggregationType, } from '@opentelemetry/sdk-metrics';
+import { createRequire } from 'node:module';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION, ATTR_DEPLOYMENT_ENVIRONMENT_NAME, } from '@opentelemetry/semantic-conventions';
 import { metrics, context } from '@opentelemetry/api';
 import { suppressTracing } from '@opentelemetry/core';
 import { getLogger } from '../utils/logger.js';
-import { LynkTraceMetricReader } from './pulse-metric-reader.js';
 import { SDK_NAME, SDK_VERSION } from '../constants/version.js';
 import os from 'node:os';
 const METER_PROVIDER_SYMBOL = Symbol.for('lynktrace.otel.meter-provider');
@@ -41,6 +40,7 @@ class OtelMetricsManager {
     upDownCounters = new Map();
     gauges = new Map();
     ownsProvider = false;
+    stopping = null;
     constructor(options = {}) {
         this.flushIntervalMs = options.flushIntervalMs ?? 10000;
     }
@@ -61,6 +61,10 @@ class OtelMetricsManager {
                 logger.info('OpenTelemetry meter provider already registered by APM telemetry; reusing global provider');
                 return;
             }
+            // Neither a disabled metrics feature nor a borrowed provider needs the SDK reader.
+            const load = createRequire(import.meta.url);
+            const { MeterProvider, AggregationType, InstrumentType } = load('@opentelemetry/sdk-metrics');
+            const { LynkTraceMetricReader } = load('./pulse-metric-reader.js');
             const maxBuckets = options.maxHistogramBuckets ?? 160;
             const percentiles = options.percentiles ?? [50, 75, 90, 95, 99];
             const cardinalityLimit = options.cardinalityLimit ?? 2000;
@@ -85,22 +89,13 @@ class OtelMetricsManager {
                 resource,
                 readers: [this.reader],
                 views: [
-                    {
-                        instrumentName: '*.duration',
-                        aggregation: { type: AggregationType.EXPONENTIAL_HISTOGRAM, options: { maxSize: maxBuckets } },
-                    },
-                    {
-                        instrumentName: '*.latency',
-                        aggregation: { type: AggregationType.EXPONENTIAL_HISTOGRAM, options: { maxSize: maxBuckets } },
-                    },
-                    {
-                        instrumentName: '*.time',
-                        aggregation: { type: AggregationType.EXPONENTIAL_HISTOGRAM, options: { maxSize: maxBuckets } },
-                    },
-                    {
-                        instrumentName: '*.size',
-                        aggregation: { type: AggregationType.EXPONENTIAL_HISTOGRAM, options: { maxSize: maxBuckets } },
-                    },
+                    { instrumentType: InstrumentType.HISTOGRAM, aggregationCardinalityLimit: cardinalityLimit,
+                        aggregation: { type: AggregationType.EXPONENTIAL_HISTOGRAM, options: { maxSize: maxBuckets } } },
+                    ...[InstrumentType.COUNTER, InstrumentType.UP_DOWN_COUNTER, InstrumentType.GAUGE,
+                        InstrumentType.OBSERVABLE_COUNTER, InstrumentType.OBSERVABLE_UP_DOWN_COUNTER,
+                        InstrumentType.OBSERVABLE_GAUGE].map(instrumentType => ({
+                        instrumentType, aggregationCardinalityLimit: cardinalityLimit,
+                    })),
                 ],
             };
             this.provider = new MeterProvider(meterProviderOptions);
@@ -217,7 +212,7 @@ class OtelMetricsManager {
      * Force-flush all pending metrics through the event pipeline.
      */
     async flush(internalTelemetry = false) {
-        if (!this.reader)
+        if (!this.reader || this.stopping)
             return;
         try {
             await this.reader.collectAndExport(internalTelemetry);
@@ -229,19 +224,34 @@ class OtelMetricsManager {
     /**
      * Shut down the OTel metrics provider.
      */
-    async shutdown() {
+    shutdown() {
+        if (this.stopping)
+            return this.stopping;
+        if (!this.initialized && !this.provider && !this.flushTimer)
+            return Promise.resolve();
+        // Publish the operation before provider callbacks can re-enter flush/shutdown.
+        this.stopping = Promise.resolve().then(() => this.stopProvider()).finally(() => {
+            this.stopping = null;
+        });
+        return this.stopping;
+    }
+    async stopProvider() {
         const logger = getLogger();
         if (this.flushTimer) {
             clearInterval(this.flushTimer);
             this.flushTimer = null;
         }
-        if (!this.provider) {
-            logger.debug('OTel metrics shutdown skipped — not initialized');
-            return;
-        }
         try {
-            if (this.ownsProvider) {
+            if (this.ownsProvider && this.provider)
                 await this.provider.shutdown();
+        }
+        catch (err) {
+            logger.error('Failed to shut down OpenTelemetry metrics', { error: err });
+        }
+        finally {
+            if (this.ownsProvider && this.provider) {
+                if (metrics.getMeterProvider() === this.provider)
+                    metrics.disable();
                 const g = globalThis;
                 delete g[METER_PROVIDER_SYMBOL];
                 delete g[METER_PROVIDER_SYMBOL_LEGACY];
@@ -255,10 +265,7 @@ class OtelMetricsManager {
             this.upDownCounters.clear();
             this.gauges.clear();
             this.ownsProvider = false;
-            logger.info('OpenTelemetry metrics shut down');
-        }
-        catch (err) {
-            logger.error('Failed to shut down OpenTelemetry metrics', { error: err });
+            logger.debug('OpenTelemetry metrics shut down');
         }
     }
     getStats() {

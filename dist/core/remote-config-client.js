@@ -7,6 +7,8 @@ import { validateApiKey } from './api-key.js';
 import { hmacSha256, sha256 } from '../utils/hash.js';
 import { getLogger } from '../utils/logger.js';
 import { isRetryableError } from './retry-classifier.js';
+import { getProxyDispatcher } from '../utils/proxy.js';
+import { sendWithFallback, validFallback } from '../transport/failover.js';
 const CONTROL_PLANE_TIMEOUT_MS = 5_000;
 const INIT_TIMEOUT_MS = 10_000;
 const DEFAULT_INIT_RETRIES = 2;
@@ -23,6 +25,7 @@ const CONTROL_PLANE_PATH_PREFIX = '';
 export class RemoteConfigClient {
     apiKey;
     baseUrl;
+    secondary;
     timeoutMs;
     initTimeoutMs;
     initRetries;
@@ -31,6 +34,9 @@ export class RemoteConfigClient {
         validateApiKey(options.apiKey);
         this.apiKey = options.apiKey;
         this.baseUrl = normalizeBaseUrl(options.baseUrl ?? resolveApiBaseUrl());
+        const alternate = process.env.LYNKTRACE_FALLBACK_ENDPOINT?.trim().replace(/\/+$/, '');
+        if (alternate && validFallback(this.baseUrl, alternate))
+            this.secondary = alternate;
         this.timeoutMs = options.timeoutMs ?? CONTROL_PLANE_TIMEOUT_MS;
         this.initTimeoutMs = options.initTimeoutMs ?? options.timeoutMs ?? INIT_TIMEOUT_MS;
         this.initRetries = Math.floor(Math.min(MAX_INIT_RETRIES, Math.max(0, options.initRetries ?? DEFAULT_INIT_RETRIES)));
@@ -174,22 +180,29 @@ export class RemoteConfigClient {
             });
             // Application metadata, capabilities, versions, and local overrides are
             // not configuration inputs; the backend resolves all policy from the API key.
-            const response = await Promise.race([deadline, context.with(suppressTracing(context.active()), () => this.fetchImpl(url, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Connection': 'keep-alive',
-                        'x-lynktrace-internal': '1',
-                        'x-pulse-internal': '1',
-                        'X-API-Key': this.apiKey,
-                        'x-pulse-timestamp': timestamp,
-                        'x-pulse-signature': signature,
-                        ...(extraHeaders ?? {}),
-                    },
-                    body: requestBody,
-                    signal: controller.signal,
-                    redirect: 'manual',
-                }))]);
+            const dispatcher = getProxyDispatcher(url);
+            const response = await Promise.race([deadline, context.with(suppressTracing(context.active()), () => {
+                    const request = {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Connection': 'keep-alive',
+                            'x-lynktrace-internal': '1',
+                            'x-pulse-internal': '1',
+                            'X-API-Key': this.apiKey,
+                            'x-pulse-timestamp': timestamp,
+                            'x-pulse-signature': signature,
+                            ...(extraHeaders ?? {}),
+                        },
+                        body: requestBody,
+                        signal: controller.signal,
+                        redirect: 'manual',
+                        ...(dispatcher ? { dispatcher } : {}),
+                    };
+                    return this.secondary
+                        ? sendWithFallback(this.fetchImpl, url, this.secondary + CONTROL_PLANE_PATH_PREFIX + path, request, controller.signal, timeoutMs)
+                        : this.fetchImpl(url, request);
+                })]);
             if (response.status === 304) {
                 return { same: true };
             }
@@ -272,16 +285,14 @@ function normalizeBaseUrl(value) {
         if (url.protocol !== 'https:' && url.protocol !== 'http:') {
             throw new Error('unsupported protocol');
         }
-        if (url.username || url.password || url.search || url.hash || (url.pathname && url.pathname !== '/')) {
-            throw new Error('base URL must be an origin');
+        if (url.username || url.password || url.search || url.hash) {
+            throw new Error('base URL cannot contain credentials, search, or hash');
         }
-        if (url.hostname === 'localhost') {
-            url.hostname = '127.0.0.1';
-        }
-        return url.origin;
+        const cleanPath = url.pathname.replace(/\/+$/, '');
+        return `${url.origin}${cleanPath}`;
     }
     catch (error) {
-        throw new SDKError('baseUrl must be an HTTP(S) origin', 'INVALID_URL', { baseUrl: value }, error);
+        throw new SDKError('baseUrl must be a valid HTTP(S) URL', 'INVALID_URL', { baseUrl: value }, error);
     }
 }
 function isRecord(value) {
@@ -305,7 +316,11 @@ function retryAfterMs(value) {
     return undefined;
 }
 function delay(ms) {
-    return new Promise(resolve => setTimeout(resolve, ms));
+    return new Promise(resolve => {
+        const timer = setTimeout(resolve, ms);
+        if (typeof timer.unref === 'function')
+            timer.unref();
+    });
 }
 function normalizeInitResponse(payload) {
     if (!isRecord(payload))

@@ -7,7 +7,7 @@ import { captureException } from '../../src/capture/captureException.js';
 import { classifyError } from '../../src/core/error-classifier.js';
 import { generateFingerprint, resetFingerprintCache } from '../../src/processors/fingerprint.js';
 import { captureBodySnapshot, resolveClientIp, matchesIgnoredPath, } from '../../src/instrumentation/request-capture-utils.js';
-import { CircuitBreaker } from '../../src/transport/circuit-breaker.js';
+import { HealthMonitor } from '../../src/transport/health-monitor.js';
 import { compress, contentEncoding } from '../../src/utils/compression.js';
 import { CardinalityGovernor } from '../../src/utils/cardinality-governor.js';
 import { LoadShedder } from '../../src/transport/load-shedder.js';
@@ -371,38 +371,33 @@ describe('Comprehensive Edge Cases — All 10 SDK Subsystems', () => {
     // 6. Rate Limiting & Circuit Breaker
     // ──────────────────────────────────────────────────────────────────────────
     describe('6. Circuit Breaker Resilience', () => {
-        it('CircuitBreaker constructor sanitizes NaN, negative, or zero options safely', () => {
-            const breaker = new CircuitBreaker({
-                failureThreshold: NaN,
-                resetTimeoutMs: -1000,
-                halfOpenMaxProbes: 0,
-            });
-            assert.equal(breaker.getState(), 'CLOSED');
-            assert.equal(breaker.canExecute(), true);
+        it('production route circuits start closed and isolate route failures', () => {
+            const health = new HealthMonitor(['events', 'errors']);
+            for (let i = 0; i < 10; i++)
+                health.recordFailure('events');
+            assert.equal(health.getSnapshot('events').circuitState, 'OPEN');
+            assert.equal(health.getSnapshot('errors').circuitState, 'CLOSED');
+            assert.equal(health.canSend('errors'), true);
         });
-        it('CircuitBreaker transitions CLOSED -> OPEN -> HALF_OPEN with exact single probe allowance', () => {
-            const breaker = new CircuitBreaker({
-                failureThreshold: 2,
-                resetTimeoutMs: 50,
-                halfOpenMaxProbes: 1,
-            });
-            assert.equal(breaker.getState(), 'CLOSED');
-            assert.equal(breaker.canExecute(), true);
-            breaker.recordFailure();
-            assert.equal(breaker.getState(), 'CLOSED');
-            breaker.recordFailure();
-            assert.equal(breaker.getState(), 'OPEN');
-            assert.equal(breaker.canExecute(), false);
-            return new Promise(resolve => {
-                setTimeout(() => {
-                    assert.equal(breaker.canExecute(), true, 'First probe after resetTimeoutMs should be allowed');
-                    assert.equal(breaker.canExecute(), false, 'Second probe in HALF_OPEN should be blocked');
-                    breaker.recordSuccess();
-                    assert.equal(breaker.getState(), 'CLOSED');
-                    assert.equal(breaker.canExecute(), true);
-                    resolve();
-                }, 60);
-            });
+        it('production route circuit transitions OPEN -> HALF_OPEN -> CLOSED with a single probe', () => {
+            const realNow = Date.now;
+            let now = realNow();
+            Date.now = () => now;
+            try {
+                const health = new HealthMonitor(['events']);
+                for (let i = 0; i < 10; i++)
+                    health.recordFailure('events');
+                assert.equal(health.canSend('events'), false);
+                now += 1001;
+                assert.equal(health.canSend('events'), true);
+                assert.equal(health.canSend('events'), false);
+                health.recordSuccess('events', 5);
+                assert.equal(health.getSnapshot('events').circuitState, 'CLOSED');
+                assert.equal(health.canSend('events'), true);
+            }
+            finally {
+                Date.now = realNow;
+            }
         });
     });
     // ──────────────────────────────────────────────────────────────────────────

@@ -40,6 +40,9 @@ class RouteHealth {
         this.probeInFlight = true;
         return true;
     }
+    cancelProbe() {
+        this.probeInFlight = false;
+    }
     recordSuccess(latencyMs) {
         this.lastSuccess = Date.now();
         this.probeInFlight = false;
@@ -106,6 +109,8 @@ class RouteHealth {
         return this.getSnapshot();
     }
     trackLatency(latencyMs) {
+        if (!Number.isFinite(latencyMs))
+            return;
         const value = Math.max(0, latencyMs);
         const bucket = Math.min(HISTOGRAM_BUCKETS - 1, Math.floor(Math.log2(value + 1) * HISTOGRAM_SCALE));
         this.latencies.push({ value, bucket });
@@ -151,6 +156,9 @@ export class HealthMonitor {
     }
     canSend(route) {
         return this.routes.get(route)?.canSend() ?? false;
+    }
+    cancelProbe(route) {
+        this.routes.get(route)?.cancelProbe();
     }
     recordSuccess(route, latencyMs) {
         this.routes.get(route)?.recordSuccess(latencyMs);

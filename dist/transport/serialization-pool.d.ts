@@ -1,5 +1,6 @@
 import { type CompressionAlgorithm } from '../utils/compression.js';
 import type { PrivacyConfig } from '../types/config.js';
+import type { WireParts } from './wire-snapshot.js';
 export interface SerializeBatchOptions {
     readonly events: readonly unknown[];
     readonly route?: string | undefined;
@@ -7,6 +8,7 @@ export interface SerializeBatchOptions {
     readonly privacyConfig?: PrivacyConfig | undefined;
     readonly compression: CompressionAlgorithm;
     readonly maxPayloadBytes?: number | undefined;
+    readonly resource?: Readonly<Record<string, unknown>> | undefined;
 }
 export interface SerializeBatchResult {
     readonly buffer: Buffer;
@@ -40,7 +42,9 @@ export declare class SerializationPool {
         originalSize: number;
         compressedSize: number;
     }>;
+    tryPrepared(prepared: WireParts, compression: CompressionAlgorithm, maxPayloadBytes: number, allowStartup?: boolean): Promise<SerializeBatchResult | undefined>;
     serializeBatch(options: SerializeBatchOptions): Promise<SerializeBatchResult>;
+    private submit;
     private fallbackSerializeBatch;
     shutdown(): Promise<void>;
     static reset(): Promise<void>;

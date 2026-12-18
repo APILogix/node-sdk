@@ -43,6 +43,7 @@ export declare class MemoryPressureMonitor extends EventEmitter {
     private timer;
     private lastLevel;
     constructor(options?: MemoryPressureOptions);
+    configure(options: Partial<MemoryPressureOptions>): void;
     /** Start monitoring memory pressure. */
     start(): void;
     /** Stop monitoring. */

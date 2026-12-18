@@ -62,14 +62,16 @@
  * malformed lines so a partial write at the tail of the file (the only
  * unprotected window) doesn't poison replay.
  */
-import { existsSync, unlinkSync, statSync, readdirSync, createReadStream, createWriteStream, appendFileSync } from 'fs';
+import { existsSync, unlinkSync, readdirSync, createReadStream, createWriteStream, appendFileSync } from 'fs';
 import { appendFile, copyFile, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'fs/promises';
 import { createInterface } from 'readline';
 import { join, dirname } from 'path';
 import { tmpdir } from 'os';
+import { VolumeWriter } from './volume.js';
 import { createHash } from 'crypto';
 import { getLogger } from '../utils/logger.js';
 import { epochMs } from '../utils/time.js';
+import { safeJsonStringify } from '../utils/safe-json.js';
 const DEFAULT_MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10MB
 const DEFAULT_MAX_EVENTS = 10000;
 const DEFAULT_EVENT_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -94,6 +96,7 @@ class PersistentStorage {
     bufferHead = 0;
     flushTimer = null;
     eventCount = 0;
+    cachedFileSizeBytes = 0;
     initialized = false;
     writeErrors = 0;
     totalPersisted = 0;
@@ -108,6 +111,10 @@ class PersistentStorage {
     writeChain = Promise.resolve();
     persistedIds = new Set();
     customDirectoryConfigured = false;
+    volume;
+    sweep;
+    collecting = false;
+    generation = 0;
     /** Tracks the whole flush operation, including chunked serialization before disk enqueue. */
     flushChain = Promise.resolve();
     readOnlyWarned = false;
@@ -143,10 +150,23 @@ class PersistentStorage {
         this.bufferHead = 0;
     }
     configure(options = {}) {
-        if (options.enabled !== undefined) {
-            this.enabled = options.enabled;
+        this.generation++;
+        if (this.sweep)
+            clearInterval(this.sweep);
+        this.sweep = undefined;
+        if (this.volume) {
+            void this.volume.release().catch(() => { });
+            this.initialized = false;
         }
-        if (options.directory) {
+        const mount = process.env.LYNKTRACE_STORAGE_DIR?.trim();
+        this.volume = !options.directory && mount && options.apiKeyHash
+            ? new VolumeWriter(join(mount, createHash('sha256').update(options.apiKeyHash).digest('hex')))
+            : undefined;
+        if (this.volume) {
+            this.directoryPath = this.volume.directory;
+            this.customDirectoryConfigured = true;
+        }
+        else if (options.directory) {
             this.directoryPath = options.directory;
             this.customDirectoryConfigured = true;
         }
@@ -154,14 +174,43 @@ class PersistentStorage {
             this.directoryPath = this.resolveDefaultDirectory();
             this.customDirectoryConfigured = false;
         }
-        this.maxFileSizeBytes = options.maxFileSizeBytes ?? DEFAULT_MAX_FILE_SIZE_BYTES;
-        this.maxEvents = options.maxEvents ?? DEFAULT_MAX_EVENTS;
-        this.eventTtlMs = options.eventTtlMs ?? DEFAULT_EVENT_TTL_MS;
-        this.ioTimeoutMs = options.ioTimeoutMs ?? DEFAULT_IO_TIMEOUT_MS;
+        this.updateLimits(options);
         this.readOnlyWarned = false;
         const suffix = options.apiKeyHash ? `-${options.apiKeyHash.slice(0, 8)}` : '';
         this.filePrefix = `lynktrace-events${suffix}`;
         this.dataFile = join(this.directoryPath, `${this.filePrefix}-${process.pid}.ndjson`);
+    }
+    updateLimits(options) {
+        this.enabled = options.enabled ?? true;
+        const ephemeral = !this.customDirectoryConfigured && this.isServerlessEnvironment();
+        this.maxFileSizeBytes = options.maxFileSizeBytes ?? (ephemeral ? 2 * 1024 * 1024 : DEFAULT_MAX_FILE_SIZE_BYTES);
+        this.maxEvents = options.maxEvents ?? (ephemeral ? 1000 : DEFAULT_MAX_EVENTS);
+        this.eventTtlMs = options.eventTtlMs ?? DEFAULT_EVENT_TTL_MS;
+        this.ioTimeoutMs = options.ioTimeoutMs ?? (ephemeral ? 500 : DEFAULT_IO_TIMEOUT_MS);
+    }
+    watchVolume(deliver) {
+        const volume = this.volume;
+        if (!volume || this.sweep || !this.initialized)
+            return;
+        this.sweep = setInterval(() => {
+            if (!this.isInitialized || this.collecting || volume !== this.volume)
+                return;
+            this.collecting = true;
+            const deadline = Date.now() + this.ioTimeoutMs;
+            void volume.collect(deadline).then(async (files) => {
+                if (!files.size || !this.isInitialized || volume !== this.volume)
+                    return;
+                let recovered = [];
+                await this.enqueueWrite(async () => {
+                    if (volume === this.volume && this.isInitialized)
+                        recovered = await this.replay(Date.now() + this.ioTimeoutMs, undefined, files);
+                });
+                if (volume === this.volume && this.isInitialized && recovered.length)
+                    await deliver(recovered);
+            }).catch(error => getLogger().warn('Volume recovery deferred', { error }))
+                .finally(() => { this.collecting = false; });
+        }, 60_000);
+        this.sweep.unref();
     }
     createTempFilePath() {
         const randomSuffix = Math.random().toString(36).slice(2);
@@ -170,6 +219,7 @@ class PersistentStorage {
     async init() {
         if (this.initialized)
             return [];
+        const generation = this.generation;
         if (!this.enabled) {
             this.initialized = false;
             return [];
@@ -179,6 +229,8 @@ class PersistentStorage {
             await withIoTimeout(this.ensureDirectory(), this.ioTimeoutMs, 'persistent-storage init');
         }
         catch (primaryError) {
+            if (generation !== this.generation)
+                return [];
             const primaryErr = primaryError;
             const tmpFallbackDir = join(tmpdir(), 'telemetry-sdk', 'events');
             if (!this.customDirectoryConfigured && this.directoryPath !== tmpFallbackDir) {
@@ -219,7 +271,22 @@ class PersistentStorage {
                 return [];
             }
         }
+        if (generation !== this.generation)
+            return [];
+        if (this.volume) {
+            const volume = this.volume;
+            volume.start();
+            await withIoTimeout(volume.collect(Date.now() + this.ioTimeoutMs), this.ioTimeoutMs, 'volume recovery').catch(() => { });
+            if (generation !== this.generation || volume !== this.volume)
+                return [];
+        }
         this.initialized = true;
+        try {
+            this.cachedFileSizeBytes = (await stat(this.dataFile)).size;
+        }
+        catch {
+            this.cachedFileSizeBytes = 0;
+        }
         const replayController = new AbortController();
         const replayTimeoutMs = this.ioTimeoutMs * 2;
         const replayed = await withIoTimeout(this.replay(Date.now() + replayTimeoutMs, replayController.signal), replayTimeoutMs, 'persistent-storage replay', () => replayController.abort()).catch(() => []);
@@ -246,7 +313,7 @@ class PersistentStorage {
         }
         this.buffer.push(event);
         if (this.bufferLength >= FLUSH_STRINGIFY_CHUNK_SIZE) {
-            void this.flush();
+            void this.flush().catch(() => { });
         }
         else {
             this.scheduleFlush();
@@ -289,7 +356,7 @@ class PersistentStorage {
             this.buffer.push(event);
         }
         if (this.bufferLength >= FLUSH_STRINGIFY_CHUNK_SIZE) {
-            void this.flush();
+            void this.flush().catch(() => { });
         }
         else {
             this.scheduleFlush();
@@ -297,7 +364,7 @@ class PersistentStorage {
     }
     /**
      * Synchronous flush for crash paths (SIGKILL, uncaughtException).
-     * Appends all buffered and extra events directly to disk using appendFileSync.
+     * Appends buffered and extra events chunk-by-chunk in NDJSON format to avoid memory spikes.
      */
     flushSync(extraEvents) {
         if (!this.initialized || !this.enabled)
@@ -311,19 +378,40 @@ class PersistentStorage {
         if (toFlush.length === 0)
             return;
         try {
-            const entries = [];
             const now = epochMs();
-            for (const event of toFlush) {
-                entries.push(JSON.stringify({ event, persistedAt: now }));
+            let chunk = [];
+            let chunkIds = [];
+            const writeChunk = () => {
+                if (chunk.length === 0)
+                    return;
+                const content = chunk.join('\n') + '\n';
+                appendFileSync(this.dataFile, content, { encoding: 'utf8', mode: 0o600 });
+                this.cachedFileSizeBytes += Buffer.byteLength(content, 'utf8');
+                this.totalPersisted += chunk.length;
+                this.eventCount += chunk.length;
+                for (const id of chunkIds)
+                    this.persistedIds.add(id);
+                chunk = [];
+                chunkIds = [];
+            };
+            for (let i = 0; i < toFlush.length; i++) {
+                const event = toFlush[i];
+                if (!event)
+                    continue;
+                try {
+                    const line = safeJsonStringify({ event, persistedAt: now });
+                    if (line) {
+                        const id = event.eventId;
+                        chunk.push(line);
+                        if (id)
+                            chunkIds.push(id);
+                    }
+                }
+                catch { }
+                if (chunk.length >= 100)
+                    writeChunk();
             }
-            const content = entries.join('\n') + '\n';
-            appendFileSync(this.dataFile, content, { encoding: 'utf8', mode: 0o600 });
-            this.totalPersisted += toFlush.length;
-            this.eventCount += toFlush.length;
-            for (const event of toFlush) {
-                if (event.eventId)
-                    this.persistedIds.add(event.eventId);
-            }
+            writeChunk();
         }
         catch { }
     }
@@ -354,31 +442,50 @@ class PersistentStorage {
         // large buffer serialized in one synchronous loop would block the
         // host application's event loop for the entire duration.
         let processed = 0;
+        const serializedEvents = [];
         for (const event of toFlush) {
-            const entry = {
-                event,
-                persistedAt: epochMs(),
-            };
-            entries.push(JSON.stringify(entry));
+            try {
+                const entry = {
+                    event,
+                    persistedAt: epochMs(),
+                };
+                entries.push(safeJsonStringify(entry));
+                serializedEvents.push(event);
+            }
+            catch {
+                // Skip unserializable event so one bad payload cannot crash or drop the batch.
+            }
             processed++;
             if (processed % FLUSH_STRINGIFY_CHUNK_SIZE === 0) {
                 await new Promise(resolve => setImmediate(resolve));
             }
         }
+        if (entries.length === 0)
+            return;
         try {
             const content = entries.join('\n') + '\n';
             await this.enqueueWrite(async () => {
-                if (this.eventCount + toFlush.length > this.maxEvents) {
+                if (this.eventCount + serializedEvents.length > this.maxEvents) {
                     await this.rotate();
                 }
                 else {
                     await this.checkAndRotate();
                 }
-                await appendFile(this.dataFile, content, { encoding: 'utf8', mode: 0o600 });
-                this.eventCount += toFlush.length;
+                const volume = this.volume;
+                const file = this.dataFile;
+                try {
+                    await appendFile(file, content, { encoding: 'utf8', mode: 0o600 });
+                }
+                catch (error) {
+                    if (!volume || volume !== this.volume || error.code !== 'ENOENT')
+                        throw error;
+                    await volume.resume();
+                    await appendFile(file, content, { encoding: 'utf8', mode: 0o600 });
+                }
+                this.eventCount += serializedEvents.length;
             });
-            this.totalPersisted += toFlush.length;
-            for (const event of toFlush) {
+            this.totalPersisted += serializedEvents.length;
+            for (const event of serializedEvents) {
                 if (event.eventId) {
                     this.persistedIds.add(event.eventId);
                 }
@@ -471,19 +578,30 @@ class PersistentStorage {
                     const tempFile = this.createTempFilePath();
                     let retainedCount = 0;
                     let removedInFile = 0;
+                    let readStream;
+                    let writeStream;
                     try {
-                        const readStream = createReadStream(filePath, { encoding: 'utf8', highWaterMark: 64 * 1024 });
-                        const writeStream = createWriteStream(tempFile, { encoding: 'utf8', mode: 0o600 });
+                        readStream = createReadStream(filePath, { encoding: 'utf8', highWaterMark: 64 * 1024 });
+                        writeStream = createWriteStream(tempFile, { encoding: 'utf8', mode: 0o600 });
+                        let streamError = null;
+                        const onStreamError = (err) => {
+                            if (!streamError)
+                                streamError = err;
+                        };
+                        readStream.on('error', onStreamError);
+                        writeStream.on('error', onStreamError);
                         const rl = createInterface({ input: readStream, crlfDelay: Infinity });
                         let lineCounter = 0;
                         for await (const line of rl) {
+                            if (streamError)
+                                throw streamError;
                             const trimmed = line.trim();
                             if (trimmed.length === 0)
                                 continue;
                             let eventId;
                             try {
                                 const entry = JSON.parse(trimmed);
-                                eventId = entry.event?.eventId;
+                                eventId = entry?.event?.eventId;
                             }
                             catch {
                                 // Drop malformed rows while compacting acknowledged segments.
@@ -493,12 +611,25 @@ class PersistentStorage {
                                 removedInFile++;
                             }
                             else {
-                                writeStream.write(trimmed + '\n');
+                                if (!writeStream.write(trimmed + '\n')) {
+                                    await new Promise((resolve, reject) => {
+                                        const cleanup = () => {
+                                            writeStream?.removeListener('drain', onDrain);
+                                            writeStream?.removeListener('error', onErr);
+                                        };
+                                        const onDrain = () => { cleanup(); resolve(); };
+                                        const onErr = (err) => { cleanup(); reject(err); };
+                                        writeStream.once('drain', onDrain);
+                                        writeStream.once('error', onErr);
+                                    });
+                                }
                                 retainedCount++;
                             }
                             if (++lineCounter % 250 === 0)
                                 await new Promise(resolve => setImmediate(resolve));
                         }
+                        if (streamError)
+                            throw streamError;
                         await new Promise((resolve, reject) => {
                             writeStream.once('error', reject);
                             writeStream.end(resolve);
@@ -520,6 +651,8 @@ class PersistentStorage {
                             activeFileRetained = retainedCount;
                     }
                     catch (streamErr) {
+                        readStream?.destroy();
+                        writeStream?.destroy();
                         await unlink(tempFile).catch(() => { });
                         throw streamErr;
                     }
@@ -555,7 +688,7 @@ class PersistentStorage {
             const pidText = match[1];
             if (pidText !== undefined) {
                 const pid = Number.parseInt(pidText, 10);
-                if (pid !== process.pid && isPidAlive(pid))
+                if (!this.volume && pid !== process.pid && isPidAlive(pid))
                     continue;
             }
             files.push(join(this.directoryPath, name));
@@ -584,6 +717,7 @@ class PersistentStorage {
         }
     }
     async recoverOrphanedClaims(entries) {
+        let restored = false;
         const legacyPrefix = `pulse-events${this.filePrefix.startsWith('lynktrace-events') ? this.filePrefix.slice('lynktrace-events'.length) : ''}`;
         const claimPattern = /^\.(.+\.ndjson(?:\.\d+\.bak)?)\.claim-(\d+)-\d+-[a-z0-9]+\.tmp$/i;
         for (const name of entries) {
@@ -600,11 +734,13 @@ class PersistentStorage {
             const originalPath = join(this.directoryPath, originalName);
             try {
                 await this.restoreClaim(claimPath, originalPath);
+                restored = true;
             }
             catch {
                 // Leave an unrecoverable claim in place so a later startup can retry.
             }
         }
+        return restored;
     }
     /**
      * Replay persisted events from disk.
@@ -617,23 +753,28 @@ class PersistentStorage {
      * 4. Exclusively claims candidate files via atomic rename before reading to
      *    prevent multiple workers from racing or duplicating replay batches.
      */
-    async replay(deadlineMs, signal) {
+    async replay(deadlineMs, signal, onlyFiles) {
         const logger = getLogger();
         const now = epochMs();
         const validEvents = [];
+        let replayBytes = 0;
+        let atCapacity = false;
         let totalLines = 0;
         if (!existsSync(this.directoryPath)) {
             return [];
         }
         try {
             let dirEntries = await readdir(this.directoryPath).catch(() => []);
-            await this.recoverOrphanedClaims(dirEntries);
-            dirEntries = await readdir(this.directoryPath).catch(() => []);
+            if (!onlyFiles && await this.recoverOrphanedClaims(dirEntries)) {
+                dirEntries = await readdir(this.directoryPath).catch(() => []);
+            }
             const prefix = this.filePrefix;
             const legacyPrefix = `pulse-events${this.filePrefix.startsWith('lynktrace-events') ? this.filePrefix.slice('lynktrace-events'.length) : ''}`;
             const candidateList = [];
             const filePattern = new RegExp(`^(?:${prefix}|${legacyPrefix})(?:-(\\d+))?\\.ndjson(?:\\.(\\d+)\\.bak)?$`);
             for (const entry of dirEntries) {
+                if (onlyFiles && !onlyFiles.has(entry))
+                    continue;
                 if (entry.startsWith('.'))
                     continue;
                 const match = entry.match(filePattern);
@@ -643,7 +784,7 @@ class PersistentStorage {
                 const bakTimestampStr = match[2];
                 if (pidStr !== undefined) {
                     const filePid = parseInt(pidStr, 10);
-                    if (filePid !== process.pid && isPidAlive(filePid)) {
+                    if (!this.volume && filePid !== process.pid && isPidAlive(filePid)) {
                         // Belongs to an active sibling process; do not claim
                         continue;
                     }
@@ -656,6 +797,8 @@ class PersistentStorage {
             candidateList.sort((a, b) => a.orderTimestamp - b.orderTimestamp);
             const candidateFiles = candidateList.map(c => c.name);
             for (const fileName of candidateFiles) {
+                if (atCapacity)
+                    break;
                 if (signal?.aborted || (deadlineMs !== undefined && Date.now() >= deadlineMs)) {
                     logger.debug('Persistent storage: replay deadline reached, remaining files deferred to next startup');
                     break;
@@ -692,9 +835,25 @@ class PersistentStorage {
                         totalLines++;
                         try {
                             const entry = JSON.parse(trimmed);
+                            if (!entry ||
+                                typeof entry !== 'object' ||
+                                typeof entry.persistedAt !== 'number' ||
+                                !entry.event ||
+                                typeof entry.event !== 'object') {
+                                continue;
+                            }
                             if (now - entry.persistedAt > this.eventTtlMs) {
                                 this.totalExpired++;
                                 continue;
+                            }
+                            if (this.volume) {
+                                const bytes = Buffer.byteLength(trimmed);
+                                if (validEvents.length >= this.maxEvents ||
+                                    (validEvents.length > 0 && replayBytes + bytes > 16 * 1024 * 1024)) {
+                                    atCapacity = true;
+                                    break;
+                                }
+                                replayBytes += bytes;
                             }
                             validEvents.push(entry.event);
                         }
@@ -711,7 +870,7 @@ class PersistentStorage {
                 }
                 finally {
                     if (completedFile) {
-                        if (validEvents.length > firstEventIndex) {
+                        if (atCapacity || validEvents.length > firstEventIndex) {
                             // Keep the durable source until the backend acknowledges these
                             // event IDs. This makes replay at-least-once across queue
                             // saturation, shutdown, and process termination.
@@ -762,15 +921,6 @@ class PersistentStorage {
      *     termination.
      */
     getStats() {
-        let fileSizeBytes = 0;
-        try {
-            if (existsSync(this.dataFile)) {
-                fileSizeBytes = statSync(this.dataFile).size;
-            }
-        }
-        catch {
-            // ignore
-        }
         return {
             initialized: this.initialized,
             eventCount: this.eventCount,
@@ -782,13 +932,14 @@ class PersistentStorage {
             replayCount: this.replayCount,
             lastReplayAt: this.lastReplayAt,
             writeErrors: this.writeErrors,
-            fileSizeBytes,
+            fileSizeBytes: this.cachedFileSizeBytes,
         };
     }
     /**
      * Clear all persisted data.
      */
     clear() {
+        this.cachedFileSizeBytes = 0;
         if (this.flushTimer) {
             clearTimeout(this.flushTimer);
             this.flushTimer = null;
@@ -833,6 +984,11 @@ class PersistentStorage {
      *      writes onto an old (possibly rejected) chain.
      */
     async shutdown() {
+        this.generation++;
+        const volume = this.volume;
+        if (this.sweep)
+            clearInterval(this.sweep);
+        this.sweep = undefined;
         // Reject new persist() calls immediately so concurrent producers can't
         // push into a buffer that's about to be drained.
         this.initialized = false;
@@ -861,6 +1017,11 @@ class PersistentStorage {
         // does not chain new writes onto an old (possibly rejected) chain.
         this.writeChain = Promise.resolve();
         this.flushChain = Promise.resolve();
+        if (volume) {
+            if (this.volume === volume)
+                this.volume = undefined;
+            await volume.release();
+        }
     }
     // ─── Internal ─────────────────────────────────────────────────────────
     scheduleFlush() {
@@ -877,8 +1038,36 @@ class PersistentStorage {
         }
     }
     async ensureDirectory() {
-        if (!existsSync(this.directoryPath)) {
-            await mkdir(this.directoryPath, { recursive: true, mode: 0o700 });
+        // Recursive mkdir can loop indefinitely on virtual filesystems that return
+        // ENOENT for a child of an existing parent. A JS deadline cannot cancel it.
+        // Walk up once and create missing descendants once, without retrying a
+        // refused child. Concurrent creators may legitimately win the race.
+        const missing = [];
+        let path = this.directoryPath;
+        for (;;) {
+            try {
+                await mkdir(path, { mode: 0o700 });
+                break;
+            }
+            catch (error) {
+                const code = error.code;
+                if (code === 'EEXIST')
+                    break;
+                const parent = dirname(path);
+                if (code !== 'ENOENT' || parent === path)
+                    throw error;
+                missing.push(path);
+                path = parent;
+            }
+        }
+        while (missing.length) {
+            try {
+                await mkdir(missing.pop(), { mode: 0o700 });
+            }
+            catch (error) {
+                if (error.code !== 'EEXIST')
+                    throw error;
+            }
         }
         // Writability probe: verifies the directory is actually writable (not EROFS / EACCES)
         const probeFile = join(this.directoryPath, `.lynktrace-probe-${process.pid}-${Date.now()}.tmp`);
@@ -942,7 +1131,7 @@ class PersistentStorage {
     }
     async rewriteEntries(entriesToWrite) {
         const content = entriesToWrite.length > 0
-            ? entriesToWrite.map(entry => JSON.stringify(entry)).join('\n') + '\n'
+            ? entriesToWrite.map(entry => safeJsonStringify(entry)).join('\n') + '\n'
             : '';
         await this.enqueueWrite(async () => {
             if (content.length === 0) {
@@ -965,7 +1154,17 @@ class PersistentStorage {
     enqueueWrite(operation) {
         // Wrap the operation with a per-op timeout so a hung filesystem (NFS,
         // full disk, frozen volume) cannot stall the shutdown drain indefinitely.
-        const timed = () => withIoTimeout(operation(), this.ioTimeoutMs, 'persistent-storage write');
+        const timed = () => withIoTimeout((async () => {
+            await operation();
+            // Health snapshots read this cached value; filesystem inspection belongs
+            // to the existing asynchronous write path rather than getHealth().
+            try {
+                this.cachedFileSizeBytes = (await stat(this.dataFile)).size;
+            }
+            catch {
+                this.cachedFileSizeBytes = 0;
+            }
+        })(), this.ioTimeoutMs, 'persistent-storage write');
         this.writeChain = this.writeChain.then(timed, timed);
         return this.writeChain;
     }

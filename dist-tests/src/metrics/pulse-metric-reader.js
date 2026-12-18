@@ -9,6 +9,7 @@
 import { MetricReader, AggregationTemporality, DataPointType, } from '@opentelemetry/sdk-metrics';
 import { processEvent } from '../core/event-pipeline.js';
 import { getLogger } from '../utils/logger.js';
+import { sanitizeResourceAttributes } from '../utils/resource-context.js';
 import { epochMs } from '../utils/time.js';
 import { generateId } from '../utils/uuid.js';
 // ─── Pulse Metric Reader ────────────────────────────────────────────────────
@@ -42,11 +43,15 @@ export class LynkTraceMetricReader extends MetricReader {
             const result = await this.collect();
             if (!result)
                 return;
+            const rawResource = result.resourceMetrics.resource?.attributes;
+            const metricResource = rawResource
+                ? sanitizeResourceAttributes(rawResource)
+                : undefined;
             const logger = getLogger();
             let exportedCount = 0;
             for (const scopeMetrics of result.resourceMetrics.scopeMetrics) {
                 for (const metric of scopeMetrics.metrics) {
-                    const dataPoints = this.processMetricData(metric);
+                    const dataPoints = this.processMetricData(metric, metricResource);
                     for (const dp of dataPoints) {
                         const event = this.dataPointToEvent(dp);
                         if (event) {
@@ -66,9 +71,10 @@ export class LynkTraceMetricReader extends MetricReader {
             getLogger().error('OTel metric collection failed', { error: err });
         }
     }
-    processMetricData(metricData) {
+    processMetricData(metricData, resource) {
         const points = [];
         const unit = metricData.descriptor.unit;
+        const temporality = metricData.aggregationTemporality === AggregationTemporality.DELTA ? 'delta' : 'cumulative';
         if (metricData.dataPointType === DataPointType.EXPONENTIAL_HISTOGRAM) {
             for (const dataPoint of metricData.dataPoints) {
                 const value = dataPoint.value;
@@ -88,13 +94,18 @@ export class LynkTraceMetricReader extends MetricReader {
                 };
                 if (negativeCounts) {
                     buckets.negativeCounts = negativeCounts;
+                    buckets.negativeOffset = negative?.offset ?? 0;
                 }
+                if (typeof expValue['zeroThreshold'] === 'number')
+                    buckets.zeroThreshold = expValue['zeroThreshold'];
                 points.push({
                     name: metricData.descriptor.name,
                     metricType: 'histogram',
                     unit,
                     labels,
                     timestamp: epochMs(),
+                    temporality,
+                    resource,
                     count: value.count ?? 0,
                     sum: value.sum ?? 0,
                     min: value.min ?? 0,
@@ -110,31 +121,46 @@ export class LynkTraceMetricReader extends MetricReader {
                 if (!value)
                     continue;
                 const labels = extractLabels(dataPoint.attributes);
+                const histValue = value;
+                const buckets = histValue.buckets ? {
+                    scale: 0,
+                    offset: 0,
+                    positiveCounts: histValue.buckets.counts,
+                    zeroCount: 0,
+                    boundaries: histValue.buckets.boundaries,
+                } : undefined;
                 points.push({
                     name: metricData.descriptor.name,
                     metricType: 'histogram',
                     unit,
                     labels,
                     timestamp: epochMs(),
+                    temporality,
+                    resource,
                     count: value.count ?? 0,
                     sum: value.sum ?? 0,
                     min: value.min ?? 0,
                     max: value.max ?? 0,
                     avg: value.count ? (value.sum ?? 0) / value.count : 0,
+                    buckets,
                 });
             }
         }
         // Process SUM data points (counters)
         if (metricData.dataPointType === DataPointType.SUM) {
+            const isMonotonic = metricData.isMonotonic ?? true;
             for (const dataPoint of metricData.dataPoints) {
                 const value = typeof dataPoint.value === 'number' ? dataPoint.value : 0;
                 const labels = extractLabels(dataPoint.attributes);
                 points.push({
                     name: metricData.descriptor.name,
-                    metricType: 'counter',
+                    metricType: isMonotonic ? 'counter' : 'gauge',
                     unit,
                     labels,
                     timestamp: epochMs(),
+                    temporality,
+                    isMonotonic,
+                    resource,
                     count: 1,
                     sum: value,
                     min: value,
@@ -154,6 +180,8 @@ export class LynkTraceMetricReader extends MetricReader {
                     unit,
                     labels,
                     timestamp: epochMs(),
+                    temporality,
+                    resource,
                     count: 1,
                     sum: value,
                     min: value,
@@ -174,6 +202,9 @@ export class LynkTraceMetricReader extends MetricReader {
             unit: point.unit || (point.metricType === 'histogram' ? 'ms' : '1'),
             timestamp: point.timestamp,
             tags: point.labels,
+            temporality: point.temporality,
+            isMonotonic: point.isMonotonic,
+            resource: point.resource,
             count: point.count,
             sum: point.sum,
             min: point.min,

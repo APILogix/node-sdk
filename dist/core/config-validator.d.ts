@@ -18,15 +18,6 @@ export declare function isNormalizedRemoteConfig(value: unknown): value is Norma
 export declare function deepFreeze<T>(value: T, visited?: WeakSet<object>): Readonly<T>;
 /**
  * Normalizes a candidate wire payload into a guaranteed, deep-frozen NormalizedRemoteConfig.
- * If payload is invalid or malformed, uses fallback configuration.
+ * Invalid payloads are rejected; this path never invents a default snapshot.
  */
-export declare function normalizeRemoteConfig(payload: unknown, fallback?: NormalizedRemoteConfig): Readonly<NormalizedRemoteConfig>;
-/**
- * Safe fallback resolver that checks candidate payload and returns structured status.
- */
-export declare function validateOrFallback(payload: unknown, fallback?: NormalizedRemoteConfig): {
-    readonly config: Readonly<NormalizedRemoteConfig>;
-    readonly valid: boolean;
-    readonly errors: readonly string[];
-    readonly usedFallback: boolean;
-};
+export declare function normalizeRemoteConfig(payload: unknown): Readonly<NormalizedRemoteConfig>;

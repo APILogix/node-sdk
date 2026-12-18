@@ -15,8 +15,6 @@
  * - Safe fail-open behavior: never throws or crashes runtime.
  */
 import * as nodeModule from 'node:module';
-// @ts-expect-error - import-in-the-middle does not ship TypeScript declaration for register-hooks.mjs
-import { register as registerSyncHooks, supportsSyncHooks } from 'import-in-the-middle/register-hooks.mjs';
 import { getLogger } from '../utils/logger.js';
 const ESM_HOOKS_APPLIED = Symbol.for('lynktrace.esm-loader-hooks.applied');
 const ESM_HOOKS_APPLIED_LEGACY = Symbol.for('pulse-sdk.esm-loader-hooks.applied');
@@ -36,12 +34,19 @@ export function registerEsmLoaderHooks() {
     const logger = getLogger();
     try {
         // Strategy 1: Synchronous in-thread hooks (Node 22.22.3+, 24.11.1+, 25.1.0+, 26.0.0+)
-        if (typeof supportsSyncHooks === 'function' && supportsSyncHooks()) {
-            registerSyncHooks();
-            g[ESM_HOOKS_APPLIED] = true;
-            g[ESM_HOOKS_APPLIED_LEGACY] = true;
-            logger.debug('Registered synchronous in-thread ESM loader hooks via import-in-the-middle');
-            return true;
+        try {
+            const req = nodeModule.createRequire(import.meta.url);
+            const iitm = req('import-in-the-middle/register-hooks.mjs');
+            if (typeof iitm?.supportsSyncHooks === 'function' && iitm.supportsSyncHooks()) {
+                iitm.register();
+                g[ESM_HOOKS_APPLIED] = true;
+                g[ESM_HOOKS_APPLIED_LEGACY] = true;
+                logger.debug('Registered synchronous in-thread ESM loader hooks via import-in-the-middle');
+                return true;
+            }
+        }
+        catch {
+            // Synchronous hooks not available or unsupported
         }
         // Strategy 2: Standard asynchronous module.register (Node 18.19+, 20.6+)
         const registerFn = nodeModule.register;
@@ -58,7 +63,7 @@ export function registerEsmLoaderHooks() {
     catch (err) {
         // Fail-open: If registration fails (e.g. unsupported flags or restricted worker thread),
         // log a diagnostic message and allow application execution to proceed without crashing.
-        logger.debug('Failed to register ESM loader hooks', { error: String(err) });
+        logger.warn('Failed to register ESM loader hooks', { error: String(err) });
         return false;
     }
 }

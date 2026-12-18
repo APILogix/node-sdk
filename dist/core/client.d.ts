@@ -1,3 +1,4 @@
+import { type ResourceContext } from '../utils/resource-context.js';
 import type { RemoteConfigResponse, SDKInitOptions } from '../types/config.js';
 import type { SDKPlugin, EventProcessor } from '../types/plugin.js';
 import type { EventMetadata } from '../types/event.js';
@@ -17,7 +18,11 @@ declare class SDKClient {
     private optionsValue;
     private readonly pluginRegistry;
     private readonly eventProcessorRegistry;
-    private disabledBeforeSendHooks;
+    private disabledBeforeSendHooksUntil;
+    private beforeSendTimeoutCount;
+    private detectedResource;
+    private localResource;
+    private resourceValue;
     private metadataValue;
     private breadcrumbBuffer;
     private constructor();
@@ -30,6 +35,8 @@ declare class SDKClient {
     get projectId(): string | null;
     get options(): Readonly<SDKInitOptions> | null;
     get metadata(): Readonly<EventMetadata>;
+    get resource(): ResourceContext | null;
+    setDetectedResource(resource: ResourceContext): void;
     get plugins(): readonly SDKPlugin[];
     get eventProcessors(): readonly EventProcessor[];
     get breadcrumbs(): RingBuffer<Breadcrumb>;
@@ -59,7 +66,9 @@ declare class SDKClient {
     registerEventProcessor(processor: EventProcessor): void;
     unregisterEventProcessor(processor: EventProcessor): void;
     isBeforeSendHookDisabled(hook: Function): boolean;
-    disableBeforeSendHook(hook: Function): void;
+    disableBeforeSendHook(hook: Function, cooldownMs?: number): void;
+    enableBeforeSendHook(hook: Function): void;
+    getBeforeSendTimeoutCount(): number;
     initBreadcrumbs(capacity: number): void;
 }
 export declare const client: SDKClient;

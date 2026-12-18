@@ -81,7 +81,8 @@ function createDefinition(route, config) {
     route,
     method: "POST",
     contentType: "application/json",
-    url: config.routes[route].url
+    url: config.routes[route].url,
+    ...config.routes[route].fallbackUrl ? { fallbackUrl: config.routes[route].fallbackUrl } : {}
   };
 }
 // Annotate the CommonJS export names for ESM import in node:

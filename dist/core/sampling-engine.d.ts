@@ -39,6 +39,8 @@ export declare class SamplingEngine {
     shouldSampleTrace(traceId: string, route?: string): SamplingDecision;
     shouldSampleRequest(requestId: string, route?: string): SamplingDecision;
     shouldSampleSpan(spanId: string, route?: string): SamplingDecision;
+    /** Only skip standalone export when no route can override the zero rate. */
+    standaloneSpansDisabled(): boolean;
     shouldSampleError(eventId: string, route?: string): SamplingDecision;
     shouldSampleMessage(messageId: string, route?: string): SamplingDecision;
     shouldSampleProfile(traceId: string, route?: string): SamplingDecision;

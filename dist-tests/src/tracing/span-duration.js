@@ -136,6 +136,9 @@ export class SpanDurationTracker {
      * traces are evicted to prevent unbounded memory growth.
      */
     static MAX_TRACES = 10_000;
+    static MAX_INTERVALS = 100_000;
+    static MAX_PER_TRACE = 10_000;
+    intervalCount = 0;
     /**
      * Max age (ms) of a trace entry before it's eligible for eviction.
      * Prevents stale entries from accumulating if a root span is never
@@ -150,14 +153,22 @@ export class SpanDurationTracker {
      */
     recordChildInterval(traceId, parentSpanId, startTime, endTime) {
         let traceEntry = this.traces.get(traceId);
+        if (this.intervalCount >= SpanDurationTracker.MAX_INTERVALS) {
+            this.evictStaleTraces();
+            if (this.intervalCount >= SpanDurationTracker.MAX_INTERVALS)
+                return;
+            traceEntry = this.traces.get(traceId);
+        }
         if (!traceEntry) {
             // Evict oldest traces if we're at capacity
             if (this.traces.size >= SpanDurationTracker.MAX_TRACES) {
                 this.evictStaleTraces();
             }
-            traceEntry = { children: new Map(), createdAt: Date.now() };
+            traceEntry = { count: 0, children: new Map(), createdAt: Date.now() };
             this.traces.set(traceId, traceEntry);
         }
+        if (traceEntry.count >= SpanDurationTracker.MAX_PER_TRACE)
+            return;
         let intervals = traceEntry.children.get(parentSpanId);
         if (!intervals) {
             intervals = [];
@@ -167,6 +178,8 @@ export class SpanDurationTracker {
         const exists = intervals.some(i => Math.abs(i.startTime - startTime) < 0.001 && Math.abs(i.endTime - endTime) < 0.001);
         if (!exists) {
             intervals.push({ startTime, endTime });
+            traceEntry.count++;
+            this.intervalCount++;
         }
     }
     /**
@@ -184,6 +197,7 @@ export class SpanDurationTracker {
      * to free memory.
      */
     cleanupTrace(traceId) {
+        this.intervalCount -= this.traces.get(traceId)?.count ?? 0;
         this.traces.delete(traceId);
     }
     /**
@@ -192,26 +206,18 @@ export class SpanDurationTracker {
      */
     evictStaleTraces() {
         const now = Date.now();
-        const toDelete = [];
-        for (const [traceId, entry] of this.traces) {
-            if (now - entry.createdAt > SpanDurationTracker.MAX_AGE_MS) {
-                toDelete.push(traceId);
-            }
-        }
-        // If stale eviction wasn't enough, remove oldest entries
-        if (toDelete.length === 0 && this.traces.size >= SpanDurationTracker.MAX_TRACES) {
-            const iterator = this.traces.keys();
-            const oldest = iterator.next();
-            if (!oldest.done) {
-                toDelete.push(oldest.value);
-            }
-        }
-        for (const traceId of toDelete) {
-            this.traces.delete(traceId);
+        // Entries are inserted in creation order. Only visit the expired prefix.
+        for (const [id, entry] of this.traces) {
+            if (now - entry.createdAt <= SpanDurationTracker.MAX_AGE_MS &&
+                this.traces.size < SpanDurationTracker.MAX_TRACES &&
+                this.intervalCount < SpanDurationTracker.MAX_INTERVALS)
+                break;
+            this.cleanupTrace(id);
         }
     }
     /** Reset all state — for testing or reinit. @internal */
     reset() {
+        this.intervalCount = 0;
         this.traces.clear();
     }
 }

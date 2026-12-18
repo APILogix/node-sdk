@@ -138,8 +138,8 @@ export function setupGlobalErrorHandlers() {
       } catch {}
 
       logger.error("Uncaught exception detected — flushing telemetry before process termination", {
-        error: err.message,
-        stack: err.stack,
+        error: err instanceof Error ? err.message : String(err),
+        stack: err instanceof Error ? err.stack : undefined,
       })
 
       const clientOptions = client.options
@@ -459,11 +459,14 @@ export function resetGlobalErrorHandlers() {
  */
 export function writeCrashDumpSync(err: unknown): string | null {
   try {
-    const errorObj = err instanceof Error ? {
+    const rawErrorObj = err instanceof Error ? {
       name: err.name,
       message: err.message,
       stack: err.stack,
     } : (err && typeof err === 'object' ? { ...err } : { message: String(err) })
+
+    const scrubber = SecurityScrubber.getInstance()
+    const errorObj = scrubber ? scrubber.scrubValue(rawErrorObj) : rawErrorObj
 
     const crashData = {
       timestamp: new Date().toISOString(),
@@ -482,16 +485,17 @@ export function writeCrashDumpSync(err: unknown): string | null {
       } catch {}
     }
 
-    // 2. Synchronously write crash dump file
+    // 2. Synchronously write crash dump file (suffixed with PID to prevent collisions)
     const targetDir = persistentStorage.isInitialized && persistentStorage.directory
       ? persistentStorage.directory
       : os.tmpdir()
-    const crashFilePath = path.join(targetDir, 'lynktrace-crash.json')
+    const crashFileName = `lynktrace-crash-${process.pid}.json`
+    const crashFilePath = path.join(targetDir, crashFileName)
     try {
       fs.writeFileSync(crashFilePath, JSON.stringify(crashData, null, 2), { encoding: 'utf8', mode: 0o600 })
     } catch {
       // Fall back to os.tmpdir() if targetDir fails
-      const fallbackPath = path.join(os.tmpdir(), 'lynktrace-crash.json')
+      const fallbackPath = path.join(os.tmpdir(), crashFileName)
       fs.writeFileSync(fallbackPath, JSON.stringify(crashData, null, 2), { encoding: 'utf8', mode: 0o600 })
       return fallbackPath
     }

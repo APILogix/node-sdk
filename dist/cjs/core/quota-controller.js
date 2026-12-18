@@ -29,6 +29,7 @@ class QuotaController extends import_node_events.EventEmitter {
   state = "QUOTA_OK";
   retryAfterMs = null;
   backoffUntilMs = null;
+  routeBuckets = /* @__PURE__ */ new Map();
   droppedEventsCount = 0;
   droppedByPriority = {
     p0_critical: 0,
@@ -54,13 +55,25 @@ class QuotaController extends import_node_events.EventEmitter {
       QuotaController.instance.reset();
     }
   }
-  getState() {
-    this.checkAutoRecovery();
+  getState(route) {
+    this.checkAutoRecovery(route);
+    if (route) {
+      if (route === "errors") return "QUOTA_OK";
+      return this.routeBuckets.get(route)?.state ?? "QUOTA_OK";
+    }
+    if (this.state === "QUOTA_EXHAUSTED" || Array.from(this.routeBuckets.values()).some((b) => b.state === "QUOTA_EXHAUSTED")) {
+      return "QUOTA_EXHAUSTED";
+    }
     return this.state;
   }
-  isExhausted() {
-    this.checkAutoRecovery();
-    return this.state === "QUOTA_EXHAUSTED";
+  isExhausted(route) {
+    this.checkAutoRecovery(route);
+    if (route) {
+      if (route === "errors") return false;
+      const bucket = this.routeBuckets.get(route);
+      return bucket?.state === "QUOTA_EXHAUSTED";
+    }
+    return this.state === "QUOTA_EXHAUSTED" || Array.from(this.routeBuckets.values()).some((b) => b.state === "QUOTA_EXHAUSTED");
   }
   /**
    * Determine whether an event of the given priority should be admitted
@@ -70,12 +83,13 @@ class QuotaController extends import_node_events.EventEmitter {
    * - QUOTA_EXHAUSTED (Rate-Limited): admits P0 (fatal/crash) to guarantee delivery;
    *   sheds non-critical telemetry to protect host application memory while backend throttles.
    */
-  shouldAdmit(priority) {
-    this.checkAutoRecovery();
-    if (this.state !== "QUOTA_EXHAUSTED") {
+  shouldAdmit(priority, route) {
+    this.checkAutoRecovery(route);
+    if (priority === "p0_critical") {
       return true;
     }
-    if (priority === "p0_critical") {
+    const exhausted = route ? this.isExhausted(route) : this.state === "QUOTA_EXHAUSTED";
+    if (!exhausted) {
       return true;
     }
     this.droppedEventsCount++;
@@ -87,7 +101,7 @@ class QuotaController extends import_node_events.EventEmitter {
    * Billing/usage headers (x-lynktrace-quota-*, x-pulse-quota-*) are intentionally ignored as billing
    * is owned entirely by the LynkTrace backend.
    */
-  inspectResponse(status, headers) {
+  inspectResponse(status, headers, route) {
     if (this.destroyed) return;
     const headerGetter = (name) => {
       if (!headers) return null;
@@ -105,32 +119,53 @@ class QuotaController extends import_node_events.EventEmitter {
       return null;
     };
     const retryAfterHeader = headerGetter("retry-after");
+    let parsedRetryAfter = null;
     if (retryAfterHeader) {
-      const parsed = parseRetryAfter(retryAfterHeader);
-      if (parsed !== null) {
-        this.retryAfterMs = parsed;
-        this.backoffUntilMs = Date.now() + parsed;
-      }
+      parsedRetryAfter = parseRetryAfter(retryAfterHeader);
     }
     if (status === 429) {
-      this.setQuotaExhausted("http_429_rate_limited");
+      this.setQuotaExhausted("http_429_rate_limited", route, parsedRetryAfter);
       return;
     }
     if (status >= 200 && status < 300) {
-      this.setQuotaOk("successful_telemetry_ack");
+      this.setQuotaOk("successful_telemetry_ack", route);
     }
   }
   /**
    * Transition to rate-limited backoff state (labeled QUOTA_EXHAUSTED for backwards compatibility).
    */
-  setQuotaExhausted(reason = "rate_limited") {
+  setQuotaExhausted(reason = "rate_limited", route, retryAfter) {
     if (this.destroyed) return;
+    const delayMs = retryAfter ?? this.defaultResetWindowMs;
+    const backoffUntil = Date.now() + delayMs;
+    if (route) {
+      if (route === "errors") return;
+      let bucket = this.routeBuckets.get(route);
+      if (!bucket) {
+        bucket = {
+          state: "QUOTA_OK",
+          retryAfterMs: null,
+          backoffUntilMs: null,
+          recoveryTimer: null
+        };
+        this.routeBuckets.set(route, bucket);
+      }
+      bucket.state = "QUOTA_EXHAUSTED";
+      bucket.retryAfterMs = retryAfter ?? null;
+      bucket.backoffUntilMs = backoffUntil;
+      this.scheduleRouteAutoRecovery(route, bucket);
+      (0, import_logger.getLogger)().warn(`[QuotaController] Route '${route}' throttled (HTTP 429) \u2014 non-critical telemetry paused`, {
+        route,
+        reason,
+        backoffUntil: new Date(backoffUntil).toISOString()
+      });
+      this.emit("quota_exhausted", { route, ...this.getSnapshot() });
+      return;
+    }
     const previousState = this.state;
     this.state = "QUOTA_EXHAUSTED";
-    if (!this.backoffUntilMs || this.backoffUntilMs <= Date.now()) {
-      const backoffDuration = this.retryAfterMs ?? this.defaultResetWindowMs;
-      this.backoffUntilMs = Date.now() + backoffDuration;
-    }
+    this.retryAfterMs = retryAfter ?? null;
+    this.backoffUntilMs = backoffUntil;
     this.scheduleAutoRecovery();
     if (previousState !== "QUOTA_EXHAUSTED") {
       (0, import_logger.getLogger)().warn("[QuotaController] Ingestion throttled (HTTP 429) \u2014 non-critical telemetry paused for rate-limit protection", {
@@ -149,8 +184,27 @@ class QuotaController extends import_node_events.EventEmitter {
   /**
    * Transition to QUOTA_OK state when rate-limiting clears.
    */
-  setQuotaOk(reason = "rate_limit_restored") {
+  setQuotaOk(reason = "rate_limit_restored", route) {
     if (this.destroyed) return;
+    if (route === "errors") return;
+    if (route) {
+      const bucket = this.routeBuckets.get(route);
+      if (bucket) {
+        if (bucket.recoveryTimer) {
+          clearTimeout(bucket.recoveryTimer);
+          bucket.recoveryTimer = null;
+        }
+        const wasExhausted = bucket.state === "QUOTA_EXHAUSTED";
+        bucket.state = "QUOTA_OK";
+        bucket.retryAfterMs = null;
+        bucket.backoffUntilMs = null;
+        if (wasExhausted) {
+          (0, import_logger.getLogger)().info(`[QuotaController] Rate-limit backoff cleared for route '${route}'`, { route, reason });
+          this.emit("quota_reset", { route, ...this.getSnapshot() });
+        }
+      }
+      return;
+    }
     const previousState = this.state;
     this.state = "QUOTA_OK";
     this.retryAfterMs = null;
@@ -179,6 +233,10 @@ class QuotaController extends import_node_events.EventEmitter {
   }
   reset() {
     this.clearRecoveryTimer();
+    for (const bucket of this.routeBuckets.values()) {
+      if (bucket.recoveryTimer) clearTimeout(bucket.recoveryTimer);
+    }
+    this.routeBuckets.clear();
     this.removeAllListeners();
     this.state = "QUOTA_OK";
     this.retryAfterMs = null;
@@ -195,12 +253,37 @@ class QuotaController extends import_node_events.EventEmitter {
   destroy() {
     this.reset();
   }
-  checkAutoRecovery() {
+  checkAutoRecovery(route) {
+    if (route) {
+      const bucket = this.routeBuckets.get(route);
+      if (bucket?.state === "QUOTA_EXHAUSTED" && bucket.backoffUntilMs && Date.now() >= bucket.backoffUntilMs) {
+        this.setQuotaOk("rate_limit_window_elapsed", route);
+      }
+      return;
+    }
     if (this.state === "QUOTA_EXHAUSTED") {
       if (this.backoffUntilMs && Date.now() >= this.backoffUntilMs) {
         this.setQuotaOk("rate_limit_window_elapsed");
       }
     }
+    for (const [r, b] of this.routeBuckets.entries()) {
+      if (b.state === "QUOTA_EXHAUSTED" && b.backoffUntilMs && Date.now() >= b.backoffUntilMs) {
+        this.setQuotaOk("rate_limit_window_elapsed", r);
+      }
+    }
+  }
+  scheduleRouteAutoRecovery(route, bucket) {
+    if (bucket.recoveryTimer) {
+      clearTimeout(bucket.recoveryTimer);
+      bucket.recoveryTimer = null;
+    }
+    if (!bucket.backoffUntilMs) return;
+    const delayMs = Math.max(50, bucket.backoffUntilMs - Date.now());
+    bucket.recoveryTimer = setTimeout(() => {
+      bucket.recoveryTimer = null;
+      this.checkAutoRecovery(route);
+    }, delayMs);
+    bucket.recoveryTimer.unref?.();
   }
   scheduleAutoRecovery() {
     this.clearRecoveryTimer();

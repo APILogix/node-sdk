@@ -1,84 +1,101 @@
-/**
- * Node.js Native DNS Instrumentation — auto-instrumentation for node:dns.
- *
- * Captures:
- * - DNS hostname resolution latency (dns.lookup, dns.resolve)
- * - Resolved IP addresses and family (IPv4 / IPv6)
- * - Exposes DNS lookup bottlenecks in containerized / Kubernetes clusters
- */
-
+/** Native callback and promise DNS spans, excluding SDK transport/suppressed lookups. */
 import dns from 'node:dns'
-import { trace, SpanKind, SpanStatusCode } from '@opentelemetry/api'
+import { trace, SpanKind, SpanStatusCode, context, type Span } from '@opentelemetry/api'
+import { isTracingSuppressed } from '@opentelemetry/core'
+import { ConfigManager } from '../core/config-manager.js'
+import { BACKEND_BASE_URL } from '../constants/defaults.js'
 import { applyIdempotentPatch } from './safe-wrapper.js'
 
 const DNS_GUARD = Symbol.for('pulse-sdk.patch.dns')
+
+function internalHostname(hostname: string): boolean {
+  const host = String(hostname).toLowerCase().replace(/\.$/, '')
+  const matches = (value: string | undefined) => {
+    try { return Boolean(value && new URL(value).hostname.toLowerCase() === host) } catch { return false }
+  }
+  if ([BACKEND_BASE_URL, process.env.SDK_BASE_URL, process.env.LYNKTRACE_ENDPOINT, process.env.LYNKTRACE_BASE_URL].some(matches)) return true
+  const routes = ConfigManager.getCurrent()?.getConfigOrNull()?.transport.routes
+  return routes ? Object.values(routes).some(route => matches(route.url)) : false
+}
+
+function finish(span: Span, error: any, value?: any, family?: any): void {
+  try {
+    if (error) {
+      span.recordException(error instanceof Error ? error : new Error(String(error)))
+      span.setStatus({ code: SpanStatusCode.ERROR, message: error?.message ?? String(error) })
+    } else {
+      const values = Array.isArray(value) ? value : [value]
+      const addresses = values.slice(0, 100).map(item => typeof item === 'object' && item !== null
+        ? item.address ?? item.exchange ?? '' : item).filter(item => item != null && item !== '')
+      if (addresses.length) span.setAttribute('dns.address', addresses.map(item => String(item).slice(0, 256)).join(','))
+      if (family != null) span.setAttribute('dns.family', Number(family))
+      else if (Array.isArray(value)) {
+        const families = [...new Set(value.map(item => item?.family).filter(item => typeof item === 'number'))]
+        if (families.length) span.setAttribute('dns.family', families)
+      }
+      span.setStatus({ code: SpanStatusCode.OK })
+    }
+    span.end()
+  } catch {}
+}
 
 export function createDNSInstrumentation(
   enabled: boolean,
 ): { enable: () => void; disable: () => void; teardown: () => void } | null {
   if (!enabled) return null
-
-  const origLookup = dns.lookup
   let active = true
-
-  applyIdempotentPatch(DNS_GUARD, () => {
-    (dns as any).lookup = function pulseDnsLookup(this: any, hostname: string, options: any, callback: any) {
-      if (!active) {
-        return (origLookup as any).apply(this, [hostname, options, callback])
-      }
-
-      const actualCb = typeof options === 'function' ? options : callback
-      const actualOpts = typeof options === 'function' ? {} : options
-
-      const tracer = trace.getTracer('@lynktrace/node-dns')
-      const startHr = process.hrtime.bigint()
-
-      const span = tracer.startSpan(`dns.lookup ${hostname}`, {
-        kind: SpanKind.CLIENT,
-        attributes: {
-          'dns.hostname': hostname,
-        },
-      })
-
-      const wrappedCallback = (err: any, address: any, family: any) => {
-        try {
-          const endHr = process.hrtime.bigint()
-          const durationMs = Number(endHr - startHr) / 1e6
-
-          span.setAttribute('dns.duration_ms', Math.round(durationMs * 100) / 100)
-          if (err) {
-            span.recordException(err instanceof Error ? err : new Error(String(err)))
-            span.setStatus({ code: SpanStatusCode.ERROR, message: err.message })
-          } else {
-            if (address) span.setAttribute('dns.address', String(address))
-            if (family) span.setAttribute('dns.family', Number(family))
-            span.setStatus({ code: SpanStatusCode.OK })
-          }
-          span.end()
-        } catch {}
-
-        if (typeof actualCb === 'function') {
-          actualCb(err, address, family)
+  let unpatch = () => {}
+  const applied = applyIdempotentPatch(DNS_GUARD, () => {
+    const unpatches: Array<() => void> = []
+    const bypass = (hostname: string) => !active || isTracingSuppressed(context.active()) || internalHostname(hostname)
+    const start = (method: string, hostname: string) => trace.getTracer('@lynktrace/node-dns').startSpan(`dns.${method} ${hostname}`, {
+      kind: SpanKind.CLIENT, attributes: { 'dns.hostname': hostname, 'dns.operation': method },
+    })
+    for (const method of ['lookup', 'resolve', 'resolve4', 'resolve6'] as const) {
+      const original = dns[method] as (...args: any[]) => any
+      const wrapped = function(this: any, hostname: string, ...args: any[]) {
+        const callback = args[args.length - 1]
+        if (bypass(hostname) || typeof callback !== 'function') return original.apply(this, [hostname, ...args])
+        const span = start(method, hostname)
+        const started = process.hrtime.bigint()
+        args[args.length - 1] = function(this: any, ...results: any[]) {
+          const [error, value, family] = results
+          try { span.setAttribute('dns.duration_ms', Number(process.hrtime.bigint() - started) / 1e6) } catch {}
+          finish(span, error, value, family)
+          return callback.apply(this, results)
         }
+        try { return original.apply(this, [hostname, ...args]) } catch (error) { finish(span, error); throw error }
       }
-
-      if (typeof options === 'function') {
-        return (origLookup as any).call(this, hostname, wrappedCallback)
+      ;(dns as any)[method] = wrapped
+      unpatches.push(() => { if (dns[method] === wrapped) (dns as any)[method] = original })
+      const promises = dns.promises as any
+      const promiseOriginal = promises[method]
+      if (typeof promiseOriginal === 'function') {
+        const promiseWrapped = function(this: any, hostname: string, ...args: any[]) {
+          if (bypass(hostname)) return promiseOriginal.apply(this, [hostname, ...args])
+          const span = start(method, hostname)
+          const started = process.hrtime.bigint()
+          try {
+            return Promise.resolve(promiseOriginal.apply(this, [hostname, ...args])).then(value => {
+              try { span.setAttribute('dns.duration_ms', Number(process.hrtime.bigint() - started) / 1e6) } catch {}
+              finish(span, null, value?.address ?? value, value?.family)
+              return value
+            }, error => { finish(span, error); throw error })
+          } catch (error) { finish(span, error); throw error }
+        }
+        promises[method] = promiseWrapped
+        unpatches.push(() => { if (promises[method] === promiseWrapped) promises[method] = promiseOriginal })
       }
-      return (origLookup as any).call(this, hostname, actualOpts, wrappedCallback)
     }
-
-    return () => {
-      dns.lookup = origLookup
+    let removed = false
+    unpatch = () => {
+      if (removed) return
+      removed = true
+      for (const restore of unpatches) restore()
+      delete (globalThis as Record<symbol, unknown>)[DNS_GUARD]
     }
+    return unpatch
   })
-
-  return {
-    enable: () => { active = true },
-    disable: () => { active = false },
-    teardown: () => {
-      active = false
-      dns.lookup = origLookup
-    },
-  }
+  if (!applied) return null
+  return { enable: () => { active = true }, disable: () => { active = false }, teardown: () => { active = false; unpatch() } }
 }

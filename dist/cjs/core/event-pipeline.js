@@ -22,6 +22,8 @@ __export(event_pipeline_exports, {
   enqueueEvent: () => enqueueEvent,
   processEvent: () => processEvent,
   processEventAsync: () => processEventAsync,
+  processFinishedSpan: () => processFinishedSpan,
+  processTraceDocument: () => processTraceDocument,
   resetEventPipeline: () => resetEventPipeline
 });
 module.exports = __toCommonJS(event_pipeline_exports);
@@ -36,6 +38,8 @@ var import_time = require("../utils/time.js");
 var import_deduplicator = require("../processors/deduplicator.js");
 var import_source_map_resolver = require("../processors/source-map-resolver.js");
 var import_security_scrubber = require("../processors/security-scrubber.js");
+var import_wire_snapshot = require("../transport/wire-snapshot.js");
+var import_pipeline_dispatch = require("../processors/pipeline-dispatch.js");
 var import_source_context = require("../processors/source-context.js");
 var import_scope = require("./scope.js");
 var import_load_shedder = require("../transport/load-shedder.js");
@@ -52,6 +56,7 @@ var import_internal_defaults = require("../constants/internal-defaults.js");
 var import_session_manager = require("../session/session-manager.js");
 var import_tenant_isolation = require("./tenant-isolation.js");
 var import_console_debug = require("../utils/console-debug.js");
+var import_resource_context = require("../utils/resource-context.js");
 const PLUGIN_TIMEOUT_MS = 50;
 const EVENT_PROCESSOR_TIMEOUT_MS = 50;
 const DEFAULT_BEFORE_SEND_TIMEOUT_MS = 1e3;
@@ -69,6 +74,26 @@ let pendingPipelineDrops = 0;
 let preInitDrops = 0;
 let pipelineDraining = false;
 function enqueueEvent(rawEvent) {
+  return admitEvent(rawEvent, false);
+}
+function processTraceDocument(document) {
+  return admitEvent(document, document.type === "trace" && import_client.client.initialized).accepted;
+}
+function processFinishedSpan(span) {
+  if (import_client.client.initialized && span.type === "span" && Array.isArray(span.events) && !span.events.length && Array.isArray(span.links) && !span.links.length && span.resource && typeof span.resource === "object" && Object.isFrozen(span.resource)) {
+    return admitEvent(span, true, span.resource).accepted;
+  }
+  return enqueueEvent(span).accepted;
+}
+function admitEvent(rawEvent, normalizedAtCapture, labels) {
+  if (!rawEvent || typeof rawEvent !== "object") {
+    return {
+      accepted: false,
+      eventId: (0, import_uuid.generateId)(),
+      reason: "invalid_event",
+      processed: Promise.resolve(false)
+    };
+  }
   const logger = (0, import_logger.getLogger)();
   const rawRecord = rawEvent;
   const rawEventType = rawRecord["type"];
@@ -98,7 +123,7 @@ function enqueueEvent(rawEvent) {
   if (killswitchEngine?.isSDKDisabled()) {
     return (0, import_event_receipt.rejectedReceipt)(eventId, "sdk_disabled_by_killswitch");
   }
-  if (import_client.client.initialized && pendingPipelines.size >= MAX_PENDING_PIPELINES) {
+  if (import_client.client.initialized && pendingPipelines.size >= MAX_PENDING_PIPELINES + (0, import_pipeline_dispatch.pipelineStats)().pending) {
     pendingPipelineDrops++;
     if (pendingPipelineDrops === 1 || pendingPipelineDrops % 1e3 === 0) {
       logger.warn("Event rejected \u2014 pipeline overloaded", {
@@ -113,22 +138,28 @@ function enqueueEvent(rawEvent) {
   const traceId = boundedCorrelationId(rawRecord["traceId"]) ?? boundedCorrelationId(ctx?.traceId) ?? boundedCorrelationId((0, import_context.getTraceId)());
   const spanId = boundedCorrelationId(rawRecord["spanId"]) ?? boundedCorrelationId(ctx?.spanId) ?? boundedCorrelationId((0, import_context.getSpanId)());
   const requestId = boundedCorrelationId(rawRecord["requestId"]) ?? boundedCorrelationId(ctx?.requestId);
-  const candidateEvent = {
-    ...(0, import_normalizer.snapshotEvent)(rawEvent),
+  const shallowCandidate = normalizedAtCapture && rawRecord.eventId === eventId && rawRecord.traceId === traceId && rawRecord.spanId === spanId && rawRecord.requestId === requestId ? rawRecord : {
+    ...rawRecord,
     eventId,
     ...traceId ? { traceId } : {},
     ...spanId ? { spanId } : {},
     ...requestId ? { requestId } : {}
   };
-  const priority = import_load_shedder.loadShedder.classifyEvent(candidateEvent);
+  const priority = import_load_shedder.loadShedder.classifyEvent(shallowCandidate);
   if (!import_quota_controller.quotaController.shouldAdmit(priority)) {
     logger.debug("Event rejected \u2014 quota exhausted", { eventType, priority });
     return (0, import_event_receipt.rejectedReceipt)(eventId, "quota_exhausted");
   }
-  if (import_load_shedder.loadShedder.shouldShed(candidateEvent)) {
+  if (import_load_shedder.loadShedder.shouldShed(shallowCandidate)) {
     logger.debug("Event shed by load shedder", { eventType, priority });
     return (0, import_event_receipt.rejectedReceipt)(eventId, "load_shed");
   }
+  const deferOwned = normalizedAtCapture && canDispatch() && (labels ? boundedSpan(rawRecord, true) : boundedTrace(rawRecord.rootSpan));
+  const candidateEvent = deferOwned ? captureOwned(rawRecord) : labels ? (0, import_normalizer.normalizeOwnedSpan)(rawRecord, import_client.client.metadata) : normalizedAtCapture ? (0, import_normalizer.normalizeEvent)(rawEvent, import_client.client.metadata) : (0, import_normalizer.snapshotEvent)(rawEvent);
+  candidateEvent.eventId = eventId;
+  if (traceId) candidateEvent.traceId = traceId;
+  if (spanId) candidateEvent.spanId = spanId;
+  if (requestId) candidateEvent.requestId = requestId;
   if (!import_client.client.initialized) {
     const event = ensureBaseFields(candidateEvent, eventId);
     if (!import_queue.eventQueue.add(event)) {
@@ -153,8 +184,9 @@ function enqueueEvent(rawEvent) {
     resolveProcessed = resolve;
   });
   pendingPipelines.add(pending);
-  setImmediate(() => {
-    processEventAsync(candidateEvent, eventId).then(
+  const schedule = internalTelemetry && eventType === "span" ? queueMicrotask : setImmediate;
+  schedule(() => {
+    processAdmitted(candidateEvent, eventId, normalizedAtCapture && !deferOwned, labels, deferOwned).then(
       (result) => {
         pendingPipelines.delete(pending);
         resolveProcessed(result);
@@ -193,6 +225,7 @@ async function drainPendingEventProcessing(rejectNew = false) {
   }
 }
 function resetEventPipeline() {
+  (0, import_pipeline_dispatch.closePipelineWorker)();
   pipelineDraining = false;
   pendingPipelines.clear();
   pendingPipelineDrops = 0;
@@ -200,13 +233,22 @@ function resetEventPipeline() {
   import_deduplicator.traceDeduplicator.reset();
 }
 async function processEventAsync(rawEvent, assignedEventId) {
+  return processAdmitted(rawEvent, assignedEventId, false);
+}
+function captureOwned(raw) {
+  const { __pulseInternal, __lynktraceInternal, metadata, resource, ...fields } = raw;
+  fields.timestamp = (0, import_time.epochMs)();
+  return fields;
+}
+async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, labels, capturedOwned = false) {
   const logger = (0, import_logger.getLogger)();
   try {
     const killswitch = import_killswitch_engine.KillswitchEngine.getInstance();
     if (killswitch?.isSDKDisabled() || import_client.client.getState() === "disabled") {
       return false;
     }
-    let event = ensureBaseFields(rawEvent, assignedEventId);
+    let event = normalizedAtCapture || capturedOwned ? rawEvent : ensureBaseFields(rawEvent, assignedEventId);
+    if (labels && !import_client.client.initialized) event = { ...event, resource: labels };
     if (!import_client.client.initialized) {
       logger.debug("Event buffered pre-init", {
         eventType: event.type,
@@ -248,7 +290,8 @@ async function processEventAsync(rawEvent, assignedEventId) {
     if (limitsEngineAsync) {
       event = limitsEngineAsync.enforceAttributeLimits(event);
     }
-    event = (0, import_normalizer.normalizeEvent)(event, import_client.client.metadata);
+    const deferred = canDispatch() && (event.type === "request" || event.type === "trace" || !!labels);
+    if (!normalizedAtCapture && !deferred) event = (0, import_normalizer.normalizeEvent)(event, import_client.client.metadata);
     event = enrichFromContext(event);
     let errorDedupKey = null;
     if (event.type === "error" && "fingerprint" in event && typeof event.fingerprint === "string") {
@@ -261,13 +304,18 @@ async function processEventAsync(rawEvent, assignedEventId) {
       const release = event.metadata?.release ?? import_client.client.metadata.release;
       const compositeKey = `${event.fingerprint}:${projectId}:${release}:${tenantId2}:${route}:${statusCode}`;
       errorDedupKey = compositeKey;
-      if (!isFatal && import_deduplicator.errorDeduplicator.isDuplicate(compositeKey)) {
+      const dedupResult = import_deduplicator.errorDeduplicator.checkDuplicate(compositeKey);
+      if (!isFatal && dedupResult.isDuplicate) {
         logger.debug("Event dropped \u2014 duplicate error within suppression window", {
           fingerprint: event.fingerprint,
           eventType: event.type,
           eventId: event.eventId
         });
         return false;
+      }
+      if (dedupResult.occurrenceCount > 1) {
+        ;
+        event.occurrenceCount = dedupResult.occurrenceCount;
       }
     }
     if (event.type === "trace" && "traceId" in event && typeof event.traceId === "string") {
@@ -280,7 +328,7 @@ async function processEventAsync(rawEvent, assignedEventId) {
         return false;
       }
     }
-    event = (0, import_scope.applyScopeToEvent)(event);
+    event = (0, import_scope.applyScopeToEvent)(event, true);
     if (event.type === "error" && "stack" in event && Array.isArray(event.stack)) {
       let frames = event.stack;
       if (import_source_map_resolver.sourceMapResolver.getStats().initialized) {
@@ -306,7 +354,31 @@ async function processEventAsync(rawEvent, assignedEventId) {
         }
       }
     }
-    const activeScrubber = import_security_scrubber.SecurityScrubber.getInstance();
+    let activeScrubber = import_security_scrubber.SecurityScrubber.getInstance();
+    if (deferred && activeScrubber && canDispatch() && !("extra" in event || "contexts" in event) && (labels || !("resource" in event))) {
+      const revision = activeScrubber.policyRevision;
+      const metadata = import_client.client.metadata;
+      const base = import_client.client.resource;
+      const work = (0, import_pipeline_dispatch.dispatchPipeline)(
+        { event, labels: labels ? providerLabels(labels, activeScrubber) : void 0 },
+        metadata,
+        activeScrubber,
+        capturedOwned && !!labels && smallSpanScope(event)
+      );
+      if (work) {
+        const json = await work;
+        if (import_killswitch_engine.KillswitchEngine.getInstance()?.isSDKDisabled() || import_client.client.getState() === "disabled" || !import_client.client.initialized) return false;
+        const current = import_security_scrubber.SecurityScrubber.getInstance();
+        if (json && current === activeScrubber && current.policyRevision === revision && import_client.client.metadata === metadata && base === import_client.client.resource && canDispatch()) {
+          return routeProcessed(event, current, json);
+        }
+        activeScrubber = current;
+      }
+    }
+    if (deferred && !normalizedAtCapture) event = (0, import_normalizer.normalizeEvent)(event, import_client.client.metadata);
+    const policyRevision = activeScrubber?.policyRevision;
+    const shared = labels && activeScrubber && !import_client.client.options?.beforeSend && !import_client.client.eventProcessors.length && !import_client.client.plugins.length;
+    if (labels && !shared) event = { ...event, resource: labels };
     event = activeScrubber ? activeScrubber.scrub(event) : (0, import_sanitizer.sanitizeEvent)(event);
     let extensionResultApplied = false;
     for (const plugin of [...import_client.client.plugins]) {
@@ -327,7 +399,7 @@ async function processEventAsync(rawEvent, assignedEventId) {
             });
             return false;
           }
-          event = (0, import_normalizer.normalizeEvent)((0, import_normalizer.snapshotEvent)(result), import_client.client.metadata);
+          event = (0, import_normalizer.normalizeEvent)(result, import_client.client.metadata);
           extensionResultApplied = true;
         } catch (pluginError) {
           if (pluginError instanceof AsyncWorkTimeoutError) {
@@ -367,7 +439,7 @@ async function processEventAsync(rawEvent, assignedEventId) {
           });
           return false;
         }
-        event = (0, import_normalizer.normalizeEvent)((0, import_normalizer.snapshotEvent)(result), import_client.client.metadata);
+        event = (0, import_normalizer.normalizeEvent)(result, import_client.client.metadata);
         extensionResultApplied = true;
       } catch (processorError) {
         if (processorError instanceof AsyncWorkTimeoutError) {
@@ -379,7 +451,11 @@ async function processEventAsync(rawEvent, assignedEventId) {
     }
     const beforeSendTimeoutMs = import_client.client.options?.beforeSendTimeoutMs ?? DEFAULT_BEFORE_SEND_TIMEOUT_MS;
     const beforeSend = import_client.client.options?.beforeSend;
-    if (beforeSend && !import_client.client.isBeforeSendHookDisabled(beforeSend)) {
+    if (beforeSend && import_client.client.isBeforeSendHookDisabled(beforeSend)) {
+      if (errorDedupKey) import_deduplicator.errorDeduplicator.delete(errorDedupKey);
+      return false;
+    }
+    if (beforeSend) {
       let beforeSendPromise;
       try {
         beforeSendPromise = Promise.resolve(beforeSend((0, import_normalizer.snapshotEvent)(event)));
@@ -398,14 +474,20 @@ async function processEventAsync(rawEvent, assignedEventId) {
           }
           return false;
         }
-        event = (0, import_normalizer.normalizeEvent)((0, import_normalizer.snapshotEvent)(result), import_client.client.metadata);
+        event = (0, import_normalizer.normalizeEvent)(result, import_client.client.metadata);
         extensionResultApplied = true;
       } catch (beforeSendError) {
         if (beforeSendError instanceof AsyncWorkTimeoutError) {
-          import_client.client.disableBeforeSendHook(beforeSend);
+          import_client.client.disableBeforeSendHook(beforeSend, 3e4);
+          logger.error("beforeSend timed out \u2014 placed on 30s cooldown before re-enabling (fail-closed for this event)", {
+            error: beforeSendError,
+            cooldownMs: 3e4,
+            timeoutCount: import_client.client.getBeforeSendTimeoutCount()
+          });
           if (beforeSendPromise) void beforeSendPromise.then(() => void 0, () => void 0);
+        } else {
+          logger.error("beforeSend threw an unhandled error \u2014 dropping event (fail-closed)", { error: beforeSendError });
         }
-        logger.warn("beforeSend threw or timed out \u2014 dropping event (fail-closed)", { error: beforeSendError });
         if (errorDedupKey) {
           import_deduplicator.errorDeduplicator.delete(errorDedupKey);
         }
@@ -432,7 +514,7 @@ async function processEventAsync(rawEvent, assignedEventId) {
             }
             return false;
           }
-          event = (0, import_normalizer.normalizeEvent)((0, import_normalizer.snapshotEvent)(result), import_client.client.metadata);
+          event = (0, import_normalizer.normalizeEvent)(result, import_client.client.metadata);
           extensionResultApplied = true;
         } catch (pluginError) {
           if (pluginError instanceof AsyncWorkTimeoutError) {
@@ -461,43 +543,128 @@ async function processEventAsync(rawEvent, assignedEventId) {
       }
     }
     if (extensionResultApplied) {
-      const boundedEvent = (0, import_normalizer.normalizeEvent)((0, import_normalizer.snapshotEvent)(event), import_client.client.metadata);
+      const boundedEvent = (0, import_normalizer.normalizeEvent)(event, import_client.client.metadata);
       event = activeScrubber ? activeScrubber.scrub(boundedEvent) : (0, import_sanitizer.sanitizeEvent)(boundedEvent);
     }
-    event = { ...event, metadata: import_client.client.metadata };
-    const priority = import_load_shedder.loadShedder.classifyEvent(event);
-    if (!import_quota_controller.quotaController.shouldAdmit(priority)) {
-      logger.debug("Event dropped \u2014 quota exhausted", {
-        eventType: event.type,
-        eventId: event.eventId
-      });
-      return false;
+    if (event.metadata !== import_client.client.metadata) event = { ...event, metadata: import_client.client.metadata };
+    if (shared && labels && activeScrubber) {
+      event = { ...event, resource: providerLabels(labels, activeScrubber) };
+    } else if ("resource" in event) {
+      event = { ...event, resource: mergedLabels(event.resource, activeScrubber) };
     }
-    const transportRouter = import_transport_router.TransportRouter.getInstance();
-    if (!transportRouter || !transportRouter.send(event)) {
-      logger.warn("Event rejected by transport router", {
-        eventType: event.type,
-        eventId: event.eventId
-      });
-      return false;
-    }
-    logger.debug("Event routed", {
-      eventType: event.type,
-      eventId: event.eventId
-    });
-    (0, import_console_debug.sdkConsoleDebug)("event routed", {
-      eventType: event.type,
-      eventId: event.eventId,
-      metadata: event.metadata,
-      traceId: "traceId" in event ? event.traceId : void 0,
-      spanId: "spanId" in event ? event.spanId : void 0,
-      requestId: "requestId" in event ? event.requestId : void 0
-    });
-    return true;
+    const reusable = activeScrubber && !extensionResultApplied && activeScrubber.policyRevision === policyRevision ? activeScrubber : null;
+    return routeProcessed(event, reusable);
   } catch (error) {
     logger.error("Event pipeline failed", { error });
     return false;
   }
+}
+function routeProcessed(event, activeScrubber, serialized) {
+  const logger = (0, import_logger.getLogger)();
+  const priority = import_load_shedder.loadShedder.classifyEvent(event);
+  if (!import_quota_controller.quotaController.shouldAdmit(priority)) {
+    logger.debug("Event dropped \u2014 quota exhausted", {
+      eventType: event.type,
+      eventId: event.eventId
+    });
+    return false;
+  }
+  if (serialized) {
+    if (!activeScrubber) return false;
+    event = (0, import_wire_snapshot.receiveWorkerEvent)(event, activeScrubber, serialized);
+  } else if (activeScrubber) {
+    (0, import_wire_snapshot.rememberScrubbed)(event, activeScrubber);
+  }
+  const transportRouter = import_transport_router.TransportRouter.getInstance();
+  if (!transportRouter || !transportRouter.send(event)) {
+    logger.warn("Event rejected by transport router", {
+      eventType: event.type,
+      eventId: event.eventId
+    });
+    return false;
+  }
+  logger.debug("Event routed", {
+    eventType: event.type,
+    eventId: event.eventId
+  });
+  (0, import_console_debug.sdkConsoleDebug)("event routed", {
+    eventType: event.type,
+    eventId: event.eventId,
+    metadata: event.metadata,
+    traceId: "traceId" in event ? event.traceId : void 0,
+    spanId: "spanId" in event ? event.spanId : void 0,
+    requestId: "requestId" in event ? event.requestId : void 0
+  });
+  return true;
+}
+const providerCache = /* @__PURE__ */ new WeakMap();
+function providerLabels(labels, policy) {
+  const cached = providerCache.get(labels);
+  if (cached && cached.policy === policy && cached.revision === policy.policyRevision && cached.base === import_client.client.resource) return cached.result;
+  const result = mergedLabels(policy.scrubValue(labels), policy);
+  providerCache.set(labels, { policy, revision: policy.policyRevision, base: import_client.client.resource, result });
+  return result;
+}
+const labelCache = /* @__PURE__ */ new WeakMap();
+function mergedLabels(resource, policy) {
+  const base = import_client.client.resource;
+  if (!policy || !resource || typeof resource !== "object") {
+    return (0, import_resource_context.sanitizeResourceAttributes)({ ...resource, ...base }, policy);
+  }
+  const input = resource;
+  const keys = Object.keys(input);
+  const cached = labelCache.get(policy);
+  if (cached && cached.base === base && cached.revision === policy.policyRevision && cached.keys.length === keys.length && keys.every((k, i) => cached.keys[i] === k && cached.input[k] === input[k])) {
+    return cached.result;
+  }
+  const result = Object.freeze((0, import_resource_context.sanitizeResourceAttributes)({ ...input, ...base }, policy));
+  if (keys.length <= 64 && keys.every((k) => typeof input[k] === "boolean" || typeof input[k] === "number" || typeof input[k] === "string" && input[k].length <= 1024)) {
+    labelCache.set(policy, { revision: policy.policyRevision, base, keys, input: { ...input }, result });
+  }
+  return result;
+}
+function canDispatch() {
+  return !import_client.client.options?.beforeSend && !import_client.client.plugins.length && !import_client.client.eventProcessors.length;
+}
+function smallSpanScope(event) {
+  if ("user" in event) return false;
+  if (!("tags" in event) || !event.tags) return true;
+  const tags = event.tags;
+  let remaining = 512;
+  for (const key in tags) {
+    const value = tags[key];
+    if (typeof value !== "string") return false;
+    remaining -= key.length + value.length;
+    if (remaining < 0) return false;
+  }
+  return true;
+}
+function boundedTrace(root) {
+  const stack = [root];
+  let count = 0;
+  while (stack.length) {
+    const node = stack.pop();
+    if (!node || ++count > 8 || !Array.isArray(node.children) || node.children.length > 8 || !Array.isArray(node.events) || node.events.length || !Array.isArray(node.links) || node.links.length || !boundedSpan(node)) return false;
+    stack.push(...node.children);
+  }
+  return true;
+}
+const validatedAttributes = /* @__PURE__ */ new WeakSet();
+function boundedSpan(span, owned = false) {
+  const attrs = span.attributes;
+  if (typeof span.name !== "string" || span.name.length > 256 || span.statusMessage !== void 0 && (typeof span.statusMessage !== "string" || span.statusMessage.length > 8192)) return false;
+  if (!attrs || Object.getPrototypeOf(attrs) !== null) return false;
+  if (validatedAttributes.has(attrs)) return true;
+  let size = 0;
+  let count = 0;
+  for (const key in attrs) {
+    const value = attrs[key];
+    if (++count > 100 || typeof value !== "number" && typeof value !== "string" && typeof value !== "boolean") return false;
+    size += key.length + (typeof value === "string" ? value.length : 8);
+    if (size > 8192) return false;
+  }
+  if (owned) validatedAttributes.add(Object.freeze(attrs));
+  return true;
 }
 function ensureBaseFields(raw, assignedEventId) {
   const { __lynktraceInternal: _lynkInternal, __pulseInternal: _internal, ...payload } = raw;
@@ -594,9 +761,9 @@ function isFeatureEnabled(event, config) {
 }
 function enrichFromContext(event) {
   const ctx = (0, import_context.getRequestContext)();
-  const traceId = (0, import_context.getTraceId)();
-  const spanId = (0, import_context.getSpanId)();
-  const enrichment = {};
+  const traceId = "traceId" in event && event.traceId ? void 0 : (0, import_context.getTraceId)();
+  const spanId = "spanId" in event && event.spanId ? void 0 : (0, import_context.getSpanId)();
+  const enrichment = event;
   if (traceId && !("traceId" in event && event.traceId)) {
     enrichment["traceId"] = traceId;
   }
@@ -615,7 +782,7 @@ function enrichFromContext(event) {
   try {
     const sessionMgr = (0, import_session_manager.peekSessionManager)();
     if (sessionMgr) {
-      const sessionId = sessionMgr.getSessionId() ?? sessionMgr.getSession().id;
+      const sessionId = sessionMgr.getSession().id;
       enrichment["sessionId"] = sessionId;
       if (event.type === "error") {
         sessionMgr.recordError();
@@ -625,8 +792,7 @@ function enrichFromContext(event) {
     }
   } catch {
   }
-  if (Object.keys(enrichment).length === 0) return event;
-  return { ...event, ...enrichment };
+  return event;
 }
 function extractTenantId(event) {
   const record = event;
@@ -657,5 +823,7 @@ async function withTimeout(promise, timeoutMs, message) {
   enqueueEvent,
   processEvent,
   processEventAsync,
+  processFinishedSpan,
+  processTraceDocument,
   resetEventPipeline
 });

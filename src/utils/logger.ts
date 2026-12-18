@@ -25,6 +25,7 @@
  */
 
 import { SDKError } from '../core/errors.js'
+import { writeSync } from 'node:fs'
 import { Severity, type SeverityLevel, doesSeverityMeetThreshold } from '../types/severity.js'
 import { trace as otelTrace } from '@opentelemetry/api'
 
@@ -100,15 +101,45 @@ export class NonBlockingStreamWriter {
   private buffer: string[] = []
   private isDraining = false
   private droppedCount = 0
+  private readonly observedStreams = new WeakSet<object>()
+  private pendingDrain: { stream: NodeJS.WriteStream; listener: () => void } | undefined
 
   constructor(getStream: () => NodeJS.WriteStream, maxBufferSize = 256) {
     this.getStream = getStream
     this.maxBufferSize = maxBufferSize
   }
 
+  private ensureErrorListener(stream: NodeJS.WriteStream): void {
+    if (!stream || typeof stream.on !== 'function') return
+    if (this.observedStreams.has(stream)) return
+    this.observedStreams.add(stream)
+    try {
+      const onUnavailable = () => {
+        if (this.pendingDrain && this.pendingDrain.stream !== stream) return
+        if (!this.pendingDrain && this.getStream() !== stream) return
+        if (this.pendingDrain?.stream === stream) {
+          stream.removeListener('drain', this.pendingDrain.listener)
+          this.pendingDrain = undefined
+        }
+        this.droppedCount += this.buffer.length
+        this.buffer.length = 0
+        this.isDraining = false
+      }
+      stream.on('error', onUnavailable)
+      stream.on('close', onUnavailable)
+    } catch {}
+  }
+
   write(line: string, isCritical = false): void {
     const formatted = line.endsWith('\n') ? line : line + '\n'
     const stream = this.getStream()
+    this.ensureErrorListener(stream)
+    if (this.pendingDrain && this.pendingDrain.stream !== stream) {
+      this.pendingDrain.stream.removeListener('drain', this.pendingDrain.listener)
+      this.pendingDrain = undefined
+      this.isDraining = false
+      this.drainChunk()
+    }
 
     // If stream is healthy and buffer is empty, write directly (fast path - 0 queue overhead)
     if (!this.isDraining && this.buffer.length === 0) {
@@ -143,11 +174,13 @@ export class NonBlockingStreamWriter {
     this.isDraining = true
 
     const onDrain = () => {
+      this.pendingDrain = undefined
       this.drainChunk()
     }
 
     try {
       if (typeof stream.once === 'function') {
+        this.pendingDrain = { stream, listener: onDrain }
         stream.once('drain', onDrain)
       } else {
         // Fallback if not an event emitter
@@ -167,7 +200,9 @@ export class NonBlockingStreamWriter {
         if (canContinue === false) {
           // Still backpressured, re-arm drain listener
           if (typeof stream.once === 'function') {
-            stream.once('drain', () => this.drainChunk())
+            const listener = () => { this.pendingDrain = undefined; this.drainChunk() }
+            this.pendingDrain = { stream, listener }
+            stream.once('drain', listener)
           } else {
             setImmediate(() => this.drainChunk())
           }
@@ -185,9 +220,23 @@ export class NonBlockingStreamWriter {
 
   flushSync(): void {
     const stream = this.getStream()
+    if (this.pendingDrain) this.pendingDrain.stream.removeListener('drain', this.pendingDrain.listener)
+    this.pendingDrain = undefined
     while (this.buffer.length > 0) {
       const item = this.buffer.shift()!
-      try { stream.write(item) } catch {}
+      try {
+        const fd = (stream as NodeJS.WriteStream & { fd?: number }).fd
+        if (typeof fd === 'number') {
+          const bytes = Buffer.from(item)
+          let offset = 0
+          while (offset < bytes.length) {
+            const written = writeSync(fd, bytes, offset, bytes.length - offset)
+            if (written <= 0) break
+            offset += written
+          }
+        }
+        else stream.write(item)
+      } catch {}
     }
     this.isDraining = false
   }
@@ -201,6 +250,8 @@ export class NonBlockingStreamWriter {
   }
 
   reset(): void {
+    if (this.pendingDrain) this.pendingDrain.stream.removeListener('drain', this.pendingDrain.listener)
+    this.pendingDrain = undefined
     this.buffer = []
     this.isDraining = false
     this.droppedCount = 0

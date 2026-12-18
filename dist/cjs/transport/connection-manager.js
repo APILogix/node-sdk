@@ -1,4 +1,5 @@
 "use strict";
+const { pathToFileURL } = require('node:url');
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -22,6 +23,8 @@ __export(connection_manager_exports, {
   Semaphore: () => Semaphore
 });
 module.exports = __toCommonJS(connection_manager_exports);
+var import_node_module = require("node:module");
+const import_meta = { url: pathToFileURL(__filename).href };
 class Semaphore {
   constructor(capacity) {
     this.capacity = capacity;
@@ -29,8 +32,11 @@ class Semaphore {
   }
   capacity;
   available;
+  disposed = false;
   waiters = /* @__PURE__ */ new Set();
+  cancelWaiters = /* @__PURE__ */ new Set();
   async acquire(timeoutMs) {
+    if (this.disposed) return false;
     if (this.available > 0) {
       this.available--;
       return true;
@@ -38,21 +44,27 @@ class Semaphore {
     if (timeoutMs <= 0) return false;
     return new Promise((resolve) => {
       let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.waiters.delete(wake);
+        this.cancelWaiters.delete(cancel);
+      };
       const wake = () => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
-        this.waiters.delete(wake);
-        resolve(true);
+        cleanup();
+        resolve(!this.disposed);
       };
-      const timer = setTimeout(() => {
+      const cancel = () => {
         if (settled) return;
         settled = true;
-        this.waiters.delete(wake);
+        cleanup();
         resolve(false);
-      }, timeoutMs);
+      };
+      const timer = setTimeout(cancel, timeoutMs);
       timer.unref?.();
       this.waiters.add(wake);
+      this.cancelWaiters.add(cancel);
     });
   }
   release() {
@@ -63,6 +75,12 @@ class Semaphore {
       return;
     }
     this.available = Math.min(this.capacity, this.available + 1);
+  }
+  dispose() {
+    this.disposed = true;
+    for (const cancel of [...this.cancelWaiters]) cancel();
+    this.waiters.clear();
+    this.cancelWaiters.clear();
   }
   inUse() {
     return this.capacity - this.available;
@@ -91,7 +109,11 @@ class ConnectionManager {
     requests: 0
   };
   totalInUse = 0;
+  dispatchers = /* @__PURE__ */ new Map();
+  closingDispatchers = /* @__PURE__ */ new Map();
+  destroyed = false;
   async acquire(route) {
+    if (this.destroyed) return null;
     const routeSemaphore = this.routeSemaphores.get(route);
     if (!routeSemaphore) return null;
     const deadline = Date.now() + this.options.connectionTimeoutMs;
@@ -101,6 +123,11 @@ class ConnectionManager {
     const globalAcquired = await this.globalSemaphore.acquire(remainingMs);
     if (!globalAcquired) {
       routeSemaphore.release();
+      return null;
+    }
+    if (this.destroyed) {
+      routeSemaphore.release();
+      this.globalSemaphore.release();
       return null;
     }
     this.routeInUse[route]++;
@@ -118,6 +145,73 @@ class ConnectionManager {
         this.globalSemaphore.release();
       }
     };
+  }
+  /** Lazily construct the real HTTP pool only when an outbound batch needs it. */
+  getDispatcher(route) {
+    if (this.destroyed) return void 0;
+    const now = Date.now();
+    const previous = this.dispatchers.get(route);
+    if (previous && now - previous.createdAt < this.options.connectionTTLMs) return previous.dispatcher;
+    let undiciMod;
+    try {
+      undiciMod = (0, import_node_module.createRequire)(import_meta.url)("undici");
+    } catch {
+      return void 0;
+    }
+    const { Agent, Pool } = undiciMod;
+    const pools = /* @__PURE__ */ new Set();
+    const dispatcher = new Agent({
+      factory(origin, poolOptions) {
+        const pool = new Pool(origin, poolOptions);
+        pools.add(pool);
+        return pool;
+      },
+      connections: Math.max(1, this.options.maxConnectionsPerRoute[route]),
+      connectTimeout: this.options.connectionTimeoutMs,
+      headersTimeout: this.options.socketTimeoutMs,
+      bodyTimeout: this.options.socketTimeoutMs,
+      keepAliveTimeout: this.options.idleConnectionTimeoutMs,
+      keepAliveMaxTimeout: this.options.idleConnectionTimeoutMs,
+      keepAliveTimeoutThreshold: 0
+    });
+    this.dispatchers.set(route, { dispatcher, createdAt: now, pools });
+    if (previous) this.closeDispatcher(previous);
+    return dispatcher;
+  }
+  /** Stop the pools after the transport has drained its in-flight sends. */
+  async shutdown(timeoutMs = 4e3) {
+    this.destroyed = true;
+    this.globalSemaphore.dispose();
+    for (const sem of this.routeSemaphores.values()) sem.dispose();
+    for (const managed of this.dispatchers.values()) this.closeDispatcher(managed);
+    this.dispatchers.clear();
+    if (this.closingDispatchers.size === 0) return;
+    let timer;
+    try {
+      const complete = await Promise.race([
+        Promise.all([...this.closingDispatchers.keys()]).then(() => true),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs));
+        })
+      ]);
+      if (!complete) {
+        const error = new Error("Transport connection shutdown deadline reached");
+        for (const managed of this.closingDispatchers.values()) {
+          for (const pool of managed.pools) void pool.destroy(error).catch(() => void 0);
+          void managed.dispatcher.destroy(error).catch(() => void 0);
+        }
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  closeDispatcher(managed) {
+    const operation = managed.dispatcher.close().catch(() => void 0);
+    this.closingDispatchers.set(operation, managed);
+    void operation.finally(() => {
+      managed.pools.clear();
+      this.closingDispatchers.delete(operation);
+    });
   }
   getStats() {
     return {

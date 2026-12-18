@@ -40,7 +40,7 @@ export declare class TenantGovernor {
     shutdown(): void;
     private getOrCreateWindow;
     private touch;
-    private evictOldest;
+    private evictExpired;
     private cleanup;
 }
 export declare const tenantGovernor: TenantGovernor;

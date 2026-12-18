@@ -3,6 +3,15 @@
  * Truncates oversized strings and limits object depth to prevent memory issues.
  */
 import type { SDKEvent, EventMetadata } from '../types/event.js';
+/** Internal diagnostics for measuring traversal work across extension boundaries. */
+export declare function getNormalizationStats(): {
+    normalizations: number;
+    snapshots: number;
+};
+/** Normalize an SDK-owned OTel span without duplicating its scalar dictionary.
+ * The provider labels travel separately and are merged under the current policy.
+ * Public events and spans with events or links never use this path. */
+export declare function normalizeOwnedSpan(span: Record<string, unknown>, metadata: EventMetadata): SDKEvent;
 /**
  * Normalize an event — fills in missing required fields, truncates oversized data.
  */

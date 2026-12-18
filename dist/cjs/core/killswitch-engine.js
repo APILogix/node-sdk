@@ -51,11 +51,16 @@ class KillswitchEngine {
     if (this.currentState[killswitch]) {
       const logger = (0, import_logger.getLogger)();
       logger.warn(`[KillswitchEngine] ${killswitch} is active, shutting down subsystem immediately`);
-      void Promise.resolve(handlers.shutdown()).catch((err) => {
+      const report = (err) => {
         logger.error(
           `[KillswitchEngine] Error shutting down ${killswitch}: ${err instanceof Error ? err.message : String(err)}`
         );
-      });
+      };
+      try {
+        void Promise.resolve(handlers.shutdown()).catch(report);
+      } catch (err) {
+        report(err);
+      }
     }
   }
   /** Check if the SDK is globally disabled. */

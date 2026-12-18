@@ -36,6 +36,7 @@ import { incrementCounter, setGauge, recordHistogram, addUpDownCounter } from '.
 import { startDbSpan, withDbSpan, withDbSpanSync } from './tracing/db-span.js';
 import { lynktraceMiddleware, expressErrorHandler } from './instrumentation/express.js';
 import { lynktraceFastifyPlugin } from './instrumentation/fastify.js';
+import { LynkTraceDrizzleLogger } from './instrumentation/drizzle.js';
 import { wrapHandler } from './serverless/index.js';
 export { flush, shutdown, emergencyFlush } from './core/lifecycle.js';
 export { wrapHandler } from './serverless/index.js';
@@ -43,6 +44,9 @@ export type { ServerlessHandler, ServerlessHandlerOptions } from './serverless/i
 export { getConfig } from './core/config.js';
 export { SDKError } from './core/errors.js';
 export { SDK_NAME, SDK_VERSION } from './constants/version.js';
+export type { ResourceContext, ResourceValue } from './utils/resource-context.js';
+/** Safe immutable deployment snapshot; empty before successful resource initialization. */
+export declare function getResourceContext(): import('./utils/resource-context.js').ResourceContext;
 export { captureException } from './capture/captureException.js';
 export { captureRequest } from './capture/captureRequest.js';
 export { captureMessage } from './capture/captureMessage.js';
@@ -102,14 +106,13 @@ export { patchEventEmitter, unpatchEventEmitter } from './instrumentation/event-
 export { installHttpLifecycleGuard, uninstallHttpLifecycleGuard, isOtelInstrumentationError } from './instrumentation/http-lifecycle-guard.js';
 export { computeExclusiveDuration, SpanDurationTracker, spanDurationTracker } from './tracing/span-duration.js';
 export type { SpanInterval, DurationBreakdown } from './tracing/span-duration.js';
-export declare const LynkTraceDrizzleLogger: any;
-export declare const createDrizzleInstrumentation: (...args: any[]) => any;
+export { LynkTraceDrizzleLogger, createDrizzleInstrumentation } from './instrumentation/drizzle.js';
 export type { DrizzleInstrumentationOptions } from './instrumentation/drizzle.js';
 export { setLogger, setDebugMode, setLogLevel, setLogFormat, getLogFormat, getLogger, isDebugMode, getLogLevel, setLogPrefix, getLogPrefix, getLoggerWriterStats, } from './utils/logger.js';
 export type { Logger, LogFormat } from './utils/logger.js';
 export { createWinstonTransport, LynkTraceWinstonTransport } from './instrumentation/winston.js';
 export type { LynkTraceWinstonOptions } from './instrumentation/winston.js';
-export { createPinoStream, LynkTracePinoStream, pinoTraceMixin } from './instrumentation/pino.js';
+export { createPinoStream, createPinoHooks, LynkTracePinoStream, pinoTraceMixin } from './instrumentation/pino.js';
 export type { LynkTracePinoOptions } from './instrumentation/pino.js';
 export { LoggingSubsystem, LogRateLimiter } from './subsystems/logging-subsystem.js';
 export type { SDKInitOptions, RemoteConfigResponse, EntitlementsConfig, OfflineQueueConfig, OfflineQueueInitOptions, } from './types/config.js';
@@ -188,6 +191,7 @@ export declare function getHealth(): {
         counterCount: number;
         gaugeCount: number;
         totalFlushed: number;
+        totalRecorded: number;
     };
 };
 /**
@@ -232,9 +236,11 @@ export declare const LynkTrace: {
     getTraceId: typeof getTraceId;
     getSpanId: typeof getSpanId;
     getHealth: typeof getHealth;
+    getResourceContext: typeof getResourceContext;
     lynktraceMiddleware: typeof lynktraceMiddleware;
     expressErrorHandler: typeof expressErrorHandler;
     lynktraceExpressErrorHandler: typeof expressErrorHandler;
     lynktraceFastifyPlugin: typeof lynktraceFastifyPlugin;
+    LynkTraceDrizzleLogger: typeof LynkTraceDrizzleLogger;
 };
 export default LynkTrace;

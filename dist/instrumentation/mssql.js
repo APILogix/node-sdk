@@ -21,54 +21,85 @@ export function createMSSQLInstrumentation(enabled, options, _captureConfig) {
     }
     const origExecSql = Connection.prototype.execSql;
     let active = true;
-    applyIdempotentPatch(MSSQL_GUARD, () => {
-        Connection.prototype.execSql = function pulseTediousExecSql(request, ...args) {
+    let unpatch = () => { };
+    const applied = applyIdempotentPatch(MSSQL_GUARD, () => {
+        const wrapped = function pulseTediousExecSql(request, ...args) {
             if (!active || !request)
                 return origExecSql.apply(this, [request, ...args]);
-            const tracer = trace.getTracer('@lynktrace/node-mssql');
-            const rawSql = request.sqlTextOrProcedure ?? '';
-            const statement = sanitizeQueryStatement(rawSql, 2048);
-            const span = tracer.startSpan('mssql.query', {
-                kind: SpanKind.CLIENT,
-                attributes: {
-                    'db.system': 'mssql',
-                    'db.statement': options?.captureQueries !== false ? statement : undefined,
-                    'db.name': this.config?.options?.database ?? 'master',
-                },
-            });
-            // Intercept request completion
-            const origUserCallback = request.userCallback;
-            request.userCallback = function pulseTediousCallback(err, rowCount, rows) {
-                try {
-                    if (err) {
-                        span.recordException(err instanceof Error ? err : new Error(String(err)));
-                        span.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
-                    }
-                    else {
-                        if (rowCount != null) {
-                            span.setAttribute('db.mssql.rows_affected', rowCount);
+            let span;
+            try {
+                const tracer = trace.getTracer('@lynktrace/node-mssql');
+                const rawSql = request.sqlTextOrProcedure ?? '';
+                const statement = sanitizeQueryStatement(rawSql, 2048);
+                span = tracer.startSpan('mssql.query', {
+                    kind: SpanKind.CLIENT,
+                    attributes: {
+                        'db.system': 'mssql',
+                        ...(options?.captureQueries !== false ? { 'db.statement': statement } : {}),
+                        'db.name': this?.config?.options?.database ?? 'master',
+                    },
+                });
+                // Intercept request completion
+                const origUserCallback = request.userCallback;
+                if (!Object.isFrozen(request)) {
+                    request.userCallback = function pulseTediousCallback(err, rowCount, rows, ...cbRest) {
+                        try {
+                            if (err) {
+                                span.recordException(err instanceof Error ? err : new Error(String(err)));
+                                span.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) });
+                            }
+                            else {
+                                if (rowCount != null) {
+                                    span.setAttribute('db.mssql.rows_affected', rowCount);
+                                }
+                                span.setStatus({ code: SpanStatusCode.OK });
+                            }
+                            span.end();
                         }
-                        span.setStatus({ code: SpanStatusCode.OK });
-                    }
-                    span.end();
+                        catch { }
+                        if (typeof origUserCallback === 'function') {
+                            return origUserCallback.apply(this, [err, rowCount, rows, ...cbRest]);
+                        }
+                    };
+                }
+            }
+            catch { }
+            try {
+                return origExecSql.apply(this, [request, ...args]);
+            }
+            catch (syncErr) {
+                try {
+                    span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+                    span?.setStatus({ code: SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) });
+                    span?.end();
                 }
                 catch { }
-                if (typeof origUserCallback === 'function') {
-                    return origUserCallback.call(this, err, rowCount, rows);
-                }
-            };
-            return origExecSql.apply(this, [request, ...args]);
+                throw syncErr;
+            }
         };
-        return () => {
-            Connection.prototype.execSql = origExecSql;
+        Connection.prototype.execSql = wrapped;
+        let removed = false;
+        unpatch = () => {
+            if (removed)
+                return;
+            removed = true;
+            try {
+                if (Connection.prototype.execSql === wrapped)
+                    Connection.prototype.execSql = origExecSql;
+            }
+            catch { }
+            delete globalThis[MSSQL_GUARD];
         };
+        return unpatch;
     });
+    if (!applied)
+        return null;
     return {
         enable: () => { active = true; },
         disable: () => { active = false; },
         teardown: () => {
             active = false;
-            Connection.prototype.execSql = origExecSql;
+            unpatch();
         },
     };
 }

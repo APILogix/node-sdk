@@ -54,6 +54,11 @@ class MemoryPressureMonitor extends import_events.EventEmitter {
     this.minHeapTotalMb = options.minHeapTotalMb ?? 100;
     this.maxMemoryMb = options.maxMemoryMb;
   }
+  configure(options) {
+    if (options.maxMemoryMb !== void 0) {
+      this.maxMemoryMb = options.maxMemoryMb;
+    }
+  }
   /** Start monitoring memory pressure. */
   start() {
     if (this.timer) return;
@@ -76,18 +81,15 @@ class MemoryPressureMonitor extends import_events.EventEmitter {
     const heapTotalMb = mem.heapTotal / (1024 * 1024);
     const rssMb = mem.rss / (1024 * 1024);
     const heapUtilization = mem.heapTotal > 0 ? mem.heapUsed / mem.heapTotal : 0;
-    let effectiveLimitMb = this.maxMemoryMb && this.maxMemoryMb > 0 ? this.maxMemoryMb : 0;
     let v8LimitMb = 0;
     try {
       const v8Limit = v8.getHeapStatistics().heap_size_limit;
       if (v8Limit > 0) v8LimitMb = v8Limit / (1024 * 1024);
     } catch {
     }
-    if (effectiveLimitMb <= 0) {
-      effectiveLimitMb = v8LimitMb > 0 ? v8LimitMb : 1024;
-    }
-    const activeCeilingMb = Math.max(effectiveLimitMb, v8LimitMb);
-    const effectiveUtilization = activeCeilingMb > 0 ? heapUsedMb / activeCeilingMb : 0;
+    const effectiveLimitMb = this.maxMemoryMb && this.maxMemoryMb > 0 ? this.maxMemoryMb : v8LimitMb > 0 ? v8LimitMb : 1024;
+    const memoryUsedMb = Math.max(heapUsedMb, rssMb);
+    const effectiveUtilization = effectiveLimitMb > 0 ? memoryUsedMb / effectiveLimitMb : 0;
     let level = this.lastLevel;
     if (this.lastLevel === "critical") {
       if (effectiveUtilization < this.criticalExitThreshold) {
@@ -106,8 +108,8 @@ class MemoryPressureMonitor extends import_events.EventEmitter {
         level = "elevated";
       }
     }
-    if (heapTotalMb >= this.minHeapTotalMb && heapTotalMb >= effectiveLimitMb * 0.75) {
-      if (heapUtilization >= 0.95 && level === "normal") {
+    if (Math.max(heapTotalMb, rssMb) >= this.minHeapTotalMb && memoryUsedMb >= effectiveLimitMb * 0.75) {
+      if (effectiveUtilization >= 0.95 && level === "normal") {
         level = "elevated";
       }
     }
@@ -123,7 +125,10 @@ class MemoryPressureMonitor extends import_events.EventEmitter {
       effectiveUtilization
     };
     if (level !== previousLevel && this.listenerCount("pressure") > 0) {
-      this.emit("pressure", state);
+      try {
+        this.emit("pressure", state);
+      } catch {
+      }
     }
     return state;
   }

@@ -82,6 +82,14 @@ export interface ScopeData {
 // ─── Scope Manager ──────────────────────────────────────────────────────────
 
 export class ScopeManager {
+  isEmpty(): boolean {
+    if (this.user) return false
+    for (const _key in this.tags) return false
+    for (const _key in this.extra) return false
+    for (const _key in this.contexts) return false
+    return true
+  }
+
   private user: User | null = null
   private tags: Record<string, string> = Object.create(null)
   private extra: Record<string, unknown> = Object.create(null)
@@ -94,7 +102,11 @@ export class ScopeManager {
    * Pass null to clear the user.
    */
   setUser(user: User | null): void {
-    this.user = user ? scrubUser(user) : null
+    try {
+      this.user = user && typeof user === 'object' ? scrubUser(user) : null
+    } catch {
+      this.user = null
+    }
   }
 
   /**
@@ -110,26 +122,31 @@ export class ScopeManager {
    * Set a single tag key/value pair. Tags are string-only and used for filtering.
    */
   setTag(key: string, value: string): void {
-    if (!isSafeKey(key)) return
-    if (!Object.prototype.hasOwnProperty.call(this.tags, key) && Object.keys(this.tags).length >= MAX_SCOPE_KEYS) return
-    this.tags[key] = value.slice(0, MAX_SCOPE_TAG_LENGTH)
+    try {
+      if (typeof key !== 'string' || !isSafeKey(key)) return
+      if (!Object.prototype.hasOwnProperty.call(this.tags, key) && Object.keys(this.tags).length >= MAX_SCOPE_KEYS) return
+      this.tags[key] = (typeof value === 'string' ? value : String(value ?? '')).slice(0, MAX_SCOPE_TAG_LENGTH)
+    } catch {}
   }
 
   /**
    * Set multiple tags at once.
    */
   setTags(tags: Record<string, string>): void {
-    const bounded = normalizeContextRecord(tags, MAX_SCOPE_KEYS, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES)
-    let currentSize = Object.keys(this.tags).length
-    for (const key in bounded) {
-      if (!Object.prototype.hasOwnProperty.call(bounded, key)) continue
-      const value = bounded[key]
-      const exists = Object.prototype.hasOwnProperty.call(this.tags, key)
-      if (isSafeKey(key) && typeof value === 'string' && (exists || currentSize < MAX_SCOPE_KEYS)) {
-        this.tags[key] = value
-        if (!exists) currentSize++
+    try {
+      if (!tags || typeof tags !== 'object') return
+      const bounded = normalizeContextRecord(tags, MAX_SCOPE_KEYS, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES)
+      let currentSize = Object.keys(this.tags).length
+      for (const key in bounded) {
+        if (!Object.prototype.hasOwnProperty.call(bounded, key)) continue
+        const value = bounded[key]
+        const exists = Object.prototype.hasOwnProperty.call(this.tags, key)
+        if (isSafeKey(key) && typeof value === 'string' && (exists || currentSize < MAX_SCOPE_KEYS)) {
+          this.tags[key] = value.slice(0, MAX_SCOPE_TAG_LENGTH)
+          if (!exists) currentSize++
+        }
       }
-    }
+    } catch {}
   }
 
   /**
@@ -152,25 +169,30 @@ export class ScopeManager {
    * Set a single extra context key/value. Extra can hold arbitrary data.
    */
   setExtra(key: string, value: unknown): void {
-    if (!isSafeKey(key)) return
-    if (!Object.prototype.hasOwnProperty.call(this.extra, key) && Object.keys(this.extra).length >= MAX_SCOPE_EXTRAS) return
-    this.extra[key] = normalizeContextValue(value, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES)
+    try {
+      if (typeof key !== 'string' || !isSafeKey(key)) return
+      if (!Object.prototype.hasOwnProperty.call(this.extra, key) && Object.keys(this.extra).length >= MAX_SCOPE_EXTRAS) return
+      this.extra[key] = normalizeContextValue(value, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES)
+    } catch {}
   }
 
   /**
    * Set multiple extra context entries at once.
    */
   setExtras(extras: Record<string, unknown>): void {
-    const bounded = normalizeContextRecord(extras, MAX_SCOPE_EXTRAS, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES)
-    let currentSize = Object.keys(this.extra).length
-    for (const key in bounded) {
-      if (!Object.prototype.hasOwnProperty.call(bounded, key)) continue
-      const exists = Object.prototype.hasOwnProperty.call(this.extra, key)
-      if (isSafeKey(key) && (exists || currentSize < MAX_SCOPE_EXTRAS)) {
-        this.extra[key] = bounded[key]
-        if (!exists) currentSize++
+    try {
+      if (!extras || typeof extras !== 'object') return
+      const bounded = normalizeContextRecord(extras, MAX_SCOPE_EXTRAS, MAX_SCOPE_VALUE_STRING_CHARS, MAX_SCOPE_VALUE_NODES)
+      let currentSize = Object.keys(this.extra).length
+      for (const key in bounded) {
+        if (!Object.prototype.hasOwnProperty.call(bounded, key)) continue
+        const exists = Object.prototype.hasOwnProperty.call(this.extra, key)
+        if (isSafeKey(key) && (exists || currentSize < MAX_SCOPE_EXTRAS)) {
+          this.extra[key] = bounded[key]
+          if (!exists) currentSize++
+        }
       }
-    }
+    } catch {}
   }
 
   /**
@@ -194,19 +216,21 @@ export class ScopeManager {
    * (e.g., 'device', 'os', 'app', 'culture').
    */
   setContext(name: string, context: Record<string, unknown> | null): void {
-    if (!isSafeKey(name)) return
-    if (context === null) {
-      delete this.contexts[name]
-    } else {
-      if (!Object.prototype.hasOwnProperty.call(this.contexts, name)
-        && Object.keys(this.contexts).length >= MAX_SCOPE_CONTEXTS) return
-      this.contexts[name] = normalizeContextRecord(
-        context,
-        MAX_SCOPE_KEYS,
-        MAX_SCOPE_VALUE_STRING_CHARS,
-        MAX_SCOPE_VALUE_NODES,
-      )
-    }
+    try {
+      if (typeof name !== 'string' || !isSafeKey(name)) return
+      if (context == null) {
+        delete this.contexts[name]
+      } else if (typeof context === 'object') {
+        if (!Object.prototype.hasOwnProperty.call(this.contexts, name)
+          && Object.keys(this.contexts).length >= MAX_SCOPE_CONTEXTS) return
+        this.contexts[name] = normalizeContextRecord(
+          context,
+          MAX_SCOPE_KEYS,
+          MAX_SCOPE_VALUE_STRING_CHARS,
+          MAX_SCOPE_VALUE_NODES,
+        )
+      }
+    } catch {}
   }
 
   /**
@@ -422,11 +446,14 @@ export function withScope<T>(fn: (scope: ScopeManager) => T): T {
  *   2. Active scope (withScope clone or global fallback)
  *   3. Event's own values (never overwritten)
  */
-export function applyScopeToEvent(event: Record<string, unknown>): Record<string, unknown> {
+export function applyScopeToEvent(event: Record<string, unknown>, owned = false): Record<string, unknown> {
   const ctx = getRequestContext()
   const scope = getActiveScope()
 
-  const enriched: Record<string, unknown> = { ...event }
+  const enriched: Record<string, unknown> = owned ? event : { ...event }
+  if (owned && !ctx?.userId && scope.isEmpty() &&
+      (!ctx?.tags || Object.keys(ctx.tags).length === 0) &&
+      (!ctx?.extra || Object.keys(ctx.extra).length === 0)) return enriched
 
   // User: context userId takes precedence, then active scope user
   if (ctx?.userId && !enriched['user']) {

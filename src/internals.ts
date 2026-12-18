@@ -45,8 +45,8 @@ export { CronSubsystem } from './subsystems/cron-subsystem.js'
 export { EventLoopLagMonitor } from './utils/event-loop-lag.js'
 export type { EventLoopLagStats, EventLoopLagOptions } from './utils/event-loop-lag.js'
 
-export { detectResources, detectOtelResource } from './utils/resource-detector.js'
-export type { ResourceAttributes } from './utils/resource-detector.js'
+export { detectResources, detectResourcesAsync, detectOtelResource } from './utils/resource-detector.js'
+export type { ResourceAttributes, MetadataDetectionOptions } from './utils/resource-detector.js'
 
 export { QuotaController, quotaController } from './core/quota-controller.js'
 export type { QuotaStatusSnapshot, QuotaControllerOptions } from './core/quota-controller.js'
@@ -103,7 +103,8 @@ export {
 } from './utils/logger.js'
 export { LogRateLimiter } from './subsystems/logging-subsystem.js'
 export { createWinstonTransport, LynkTraceWinstonTransport } from './instrumentation/winston.js'
-export { createPinoStream, LynkTracePinoStream, pinoTraceMixin } from './instrumentation/pino.js'
+export { createPinoStream, createPinoHooks, LynkTracePinoStream, pinoTraceMixin } from './instrumentation/pino.js'
+export { getAsyncHookStats } from './utils/observe-async-result.js'
 
 // ─── Remote-config sub-types (advanced) ─────────────────────────────────────
 

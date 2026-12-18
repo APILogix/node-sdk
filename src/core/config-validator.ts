@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { validFallback } from '../transport/failover.js'
 import type {
   NormalizedRemoteConfig,
   RemoteConfigResponse,
@@ -13,7 +14,6 @@ import type {
 } from '../types/config.js'
 import { REMOTE_CONFIG_SCHEMA_VERSION } from '../types/config.js'
 import { SAFETY_CEILINGS } from '../constants/limits.js'
-import { DEFAULT_REMOTE_CONFIG } from '../constants/defaults.js'
 
 const FEATURE_KEYS = [
   'tracing', 'requestCapture', 'errors', 'metrics', 'logging', 'profiling',
@@ -130,26 +130,13 @@ export function deepFreeze<T>(value: T, visited = new WeakSet<object>()): Readon
 
 /**
  * Normalizes a candidate wire payload into a guaranteed, deep-frozen NormalizedRemoteConfig.
- * If payload is invalid or malformed, uses fallback configuration.
+ * Invalid payloads are rejected; this path never invents a default snapshot.
  */
 export function normalizeRemoteConfig(
   payload: unknown,
-  fallback: NormalizedRemoteConfig = DEFAULT_REMOTE_CONFIG,
 ): Readonly<NormalizedRemoteConfig> {
-  const result = validateRemoteConfig(payload)
-  if (!result.valid || !isRecord(payload)) {
-    return deepFreeze(structuredClone(fallback))
-  }
-
+  assertRemoteConfig(payload)
   const clone = structuredClone(payload) as unknown as NormalizedRemoteConfig
-  const hashSource = structuredClone(clone) as unknown as Record<string, unknown>
-  if (isRecord(hashSource['meta'])) {
-    const metaObj = { ...(hashSource['meta'] as Record<string, unknown>) }
-    delete metaObj['configHash']
-    hashSource['meta'] = metaObj
-  }
-  const hash = createHash('sha256').update(stableStringify(hashSource)).digest('hex')
-  const canonicalHash = `sha256:${hash}`
 
   const rawRev =
     clone.meta.configRevision ??
@@ -171,41 +158,14 @@ export function normalizeRemoteConfig(
     },
     meta: {
       ...clone.meta,
-      configHash: clone.meta.configHash ?? canonicalHash,
       ...(configRevision !== undefined ? { configRevision } : {}),
     },
   }
 
-  return deepFreeze(normalized)
-}
-
-/**
- * Safe fallback resolver that checks candidate payload and returns structured status.
- */
-export function validateOrFallback(
-  payload: unknown,
-  fallback: NormalizedRemoteConfig = DEFAULT_REMOTE_CONFIG,
-): {
-  readonly config: Readonly<NormalizedRemoteConfig>
-  readonly valid: boolean
-  readonly errors: readonly string[]
-  readonly usedFallback: boolean
-} {
-  const result = validateRemoteConfig(payload)
-  if (!result.valid) {
-    return {
-      config: deepFreeze(structuredClone(fallback)),
-      valid: false,
-      errors: result.errors,
-      usedFallback: true,
-    }
-  }
-  return {
-    config: normalizeRemoteConfig(payload, fallback),
-    valid: true,
-    errors: [],
-    usedFallback: false,
-  }
+  const hashSource = { ...normalized, meta: { ...normalized.meta } }
+  delete hashSource.meta.configHash
+  const hash = createHash('sha256').update(stableStringify(hashSource)).digest('hex')
+  return deepFreeze({ ...normalized, meta: { ...normalized.meta, configHash: `sha256:${hash}` } })
 }
 
 // ─── Section Validators ─────────────────────────────────────────────────────
@@ -459,6 +419,10 @@ function validateTransport(value: unknown, errors: string[]): void {
     }
     if (typeof route['url'] !== 'string' || !isAllowedTransportUrl(route['url'])) {
       errors.push(`transport.routes.${name}.url is missing or not an allowed HTTP(S) URL`)
+    }
+    if (route['fallbackUrl'] !== undefined && (typeof route['url'] !== 'string' ||
+      typeof route['fallbackUrl'] !== 'string' || !validFallback(route['url'], route['fallbackUrl']))) {
+      errors.push(`transport.routes.${name}.fallbackUrl must use a distinct secure origin and the same route`)
     }
     validateInteger(route, 'batchSize', errors, SAFETY_CEILINGS.minBatchSize, SAFETY_CEILINGS.batchSize, `transport.routes.${name}`)
     validateInteger(route, 'flushIntervalMs', errors, SAFETY_CEILINGS.minFlushIntervalMs, SAFETY_CEILINGS.flushIntervalMs, `transport.routes.${name}`)

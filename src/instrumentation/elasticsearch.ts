@@ -40,158 +40,139 @@ export function createElasticsearchInstrumentation(
   const origBulk = Client.prototype.bulk
 
   let active = true
+  let unpatch = () => {}
 
-  applyIdempotentPatch(ES_GUARD, () => {
-    // 1. Search Hook
-    Client.prototype.search = function pulseEsSearch(this: any, params: any, ...args: any[]) {
-      if (!active) return origSearch.apply(this, [params, ...args])
+  const applied = applyIdempotentPatch(ES_GUARD, () => {
+    const wrapMethod = (
+      op: 'search' | 'index' | 'bulk',
+      origFn: (...args: any[]) => any,
+      extraAttrs?: (params: any, span: ReturnType<ReturnType<typeof trace.getTracer>['startSpan']>) => void,
+    ) => {
+      return function pulseEsOp(this: any, params: any, ...args: any[]) {
+        if (!active) return origFn.apply(this, [params, ...args])
 
-      const tracer = trace.getTracer('@lynktrace/node-elasticsearch')
-      const indexName = params?.index ? String(params.index) : '_all'
+        let span: ReturnType<ReturnType<typeof trace.getTracer>['startSpan']> | undefined
+        try {
+          const tracer = trace.getTracer('@lynktrace/node-elasticsearch')
+          const indexName = params?.index ? String(params.index) : (op === 'search' ? '_all' : undefined)
+          span = tracer.startSpan(`elasticsearch.${op}`, {
+            kind: SpanKind.CLIENT,
+            attributes: {
+              'db.system': 'elasticsearch',
+              'db.operation': op,
+              ...(indexName ? { 'elasticsearch.index': indexName } : {}),
+            },
+          })
+          extraAttrs?.(params, span)
+        } catch {}
 
-      const span = tracer.startSpan('elasticsearch.search', {
-        kind: SpanKind.CLIENT,
-        attributes: {
-          'db.system': 'elasticsearch',
-          'db.operation': 'search',
-          'elasticsearch.index': indexName,
-        },
-      })
+        const maybeCb = args[args.length - 1]
+        if (typeof maybeCb === 'function') {
+          const cbArgs = [...args]
+          cbArgs[cbArgs.length - 1] = function (this: any, ...resArgs: any[]) {
+            const [err] = resArgs
+            try {
+              if (err) {
+                span?.recordException(err instanceof Error ? err : new Error(String(err)))
+                span?.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) })
+              } else {
+                span?.setStatus({ code: SpanStatusCode.OK })
+              }
+              span?.end()
+            } catch {}
+            return maybeCb.apply(this, resArgs)
+          }
+          try {
+            return origFn.apply(this, [params, ...cbArgs])
+          } catch (syncErr: any) {
+            try {
+              span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)))
+              span?.setStatus({ code: SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) })
+              span?.end()
+            } catch {}
+            throw syncErr
+          }
+        }
 
+        let promise: any
+        try {
+          promise = origFn.apply(this, [params, ...args])
+        } catch (syncErr: any) {
+          try {
+            span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)))
+            span?.setStatus({ code: SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) })
+            span?.end()
+          } catch {}
+          throw syncErr
+        }
+
+        if (!span) return promise
+        if (promise && typeof promise.then === 'function') {
+          return promise.then(
+            (response: any) => {
+              try {
+                if (op === 'search') {
+                  const body = response?.body ?? response
+                  if (body?.took != null) span!.setAttribute('elasticsearch.took_ms', body.took)
+                  const hits = body?.hits?.total?.value ?? (typeof body?.hits?.total === 'number' ? body.hits.total : undefined)
+                  if (hits != null) span!.setAttribute('elasticsearch.hits_total', hits)
+                }
+                span!.setStatus({ code: SpanStatusCode.OK })
+                span!.end()
+              } catch {}
+              return response
+            },
+            (error: any) => {
+              try {
+                span!.recordException(error instanceof Error ? error : new Error(String(error)))
+                span!.setStatus({ code: SpanStatusCode.ERROR, message: error?.message ?? String(error) })
+                span!.end()
+              } catch {}
+              throw error
+            },
+          )
+        }
+
+        try { span.end() } catch {}
+        return promise
+      }
+    }
+
+    const wrappedSearch = wrapMethod('search', origSearch, (params, span) => {
       if (options?.captureQueries !== false && captureConfig?.body && params?.body) {
         try {
           span.setAttribute('elasticsearch.query_dsl', JSON.stringify(params.body).slice(0, 1024))
         } catch {}
       }
+    })
+    Client.prototype.search = wrappedSearch
 
-      const promise = origSearch.apply(this, [params, ...args])
-      if (promise && typeof promise.then === 'function') {
-        return promise.then(
-          (response: any) => {
-            try {
-              const body = response?.body ?? response
-              if (body?.took != null) {
-                span.setAttribute('elasticsearch.took_ms', body.took)
-              }
-              const hits = body?.hits?.total?.value ?? (typeof body?.hits?.total === 'number' ? body.hits.total : undefined)
-              if (hits != null) {
-                span.setAttribute('elasticsearch.hits_total', hits)
-              }
-              span.setStatus({ code: SpanStatusCode.OK })
-              span.end()
-            } catch {}
-            return response
-          },
-          (error: any) => {
-            try {
-              span.recordException(error instanceof Error ? error : new Error(String(error)))
-              span.setStatus({ code: SpanStatusCode.ERROR, message: error?.message ?? String(error) })
-              span.end()
-            } catch {}
-            throw error
-          },
-        )
-      }
+    const wrappedIndex = typeof origIndex === 'function' ? wrapMethod('index', origIndex) : undefined
+    if (wrappedIndex) Client.prototype.index = wrappedIndex
 
-      span.end()
-      return promise
+    const wrappedBulk = typeof origBulk === 'function' ? wrapMethod('bulk', origBulk) : undefined
+    if (wrappedBulk) Client.prototype.bulk = wrappedBulk
+
+    let removed = false
+    unpatch = () => {
+      if (removed) return
+      removed = true
+      if (Client.prototype.search === wrappedSearch) Client.prototype.search = origSearch
+      if (wrappedIndex && Client.prototype.index === wrappedIndex) Client.prototype.index = origIndex
+      if (wrappedBulk && Client.prototype.bulk === wrappedBulk) Client.prototype.bulk = origBulk
+      delete (globalThis as Record<symbol, unknown>)[ES_GUARD]
     }
-
-    // 2. Index Hook
-    if (typeof origIndex === 'function') {
-      Client.prototype.index = function pulseEsIndex(this: any, params: any, ...args: any[]) {
-        if (!active) return origIndex.apply(this, [params, ...args])
-
-        const tracer = trace.getTracer('@lynktrace/node-elasticsearch')
-        const span = tracer.startSpan('elasticsearch.index', {
-          kind: SpanKind.CLIENT,
-          attributes: {
-            'db.system': 'elasticsearch',
-            'db.operation': 'index',
-            'elasticsearch.index': params?.index ? String(params.index) : undefined,
-          },
-        })
-
-        const promise = origIndex.apply(this, [params, ...args])
-        if (promise && typeof promise.then === 'function') {
-          return promise.then(
-            (res: any) => {
-              try {
-                span.setStatus({ code: SpanStatusCode.OK })
-                span.end()
-              } catch {}
-              return res
-            },
-            (err: any) => {
-              try {
-                span.recordException(err instanceof Error ? err : new Error(String(err)))
-                span.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) })
-                span.end()
-              } catch {}
-              throw err
-            },
-          )
-        }
-        span.end()
-        return promise
-      }
-    }
-
-    // 3. Bulk Hook
-    if (typeof origBulk === 'function') {
-      Client.prototype.bulk = function pulseEsBulk(this: any, params: any, ...args: any[]) {
-        if (!active) return origBulk.apply(this, [params, ...args])
-
-        const tracer = trace.getTracer('@lynktrace/node-elasticsearch')
-        const span = tracer.startSpan('elasticsearch.bulk', {
-          kind: SpanKind.CLIENT,
-          attributes: {
-            'db.system': 'elasticsearch',
-            'db.operation': 'bulk',
-            'elasticsearch.index': params?.index ? String(params.index) : undefined,
-          },
-        })
-
-        const promise = origBulk.apply(this, [params, ...args])
-        if (promise && typeof promise.then === 'function') {
-          return promise.then(
-            (res: any) => {
-              try {
-                span.setStatus({ code: SpanStatusCode.OK })
-                span.end()
-              } catch {}
-              return res
-            },
-            (err: any) => {
-              try {
-                span.recordException(err instanceof Error ? err : new Error(String(err)))
-                span.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) })
-                span.end()
-              } catch {}
-              throw err
-            },
-          )
-        }
-        span.end()
-        return promise
-      }
-    }
-
-    return () => {
-      Client.prototype.search = origSearch
-      if (typeof origIndex === 'function') Client.prototype.index = origIndex
-      if (typeof origBulk === 'function') Client.prototype.bulk = origBulk
-    }
+    return unpatch
   })
+
+  if (!applied) return null
 
   return {
     enable: () => { active = true },
     disable: () => { active = false },
     teardown: () => {
       active = false
-      Client.prototype.search = origSearch
-      if (typeof origIndex === 'function') Client.prototype.index = origIndex
-      if (typeof origBulk === 'function') Client.prototype.bulk = origBulk
+      unpatch()
     },
   }
 }

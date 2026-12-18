@@ -24,6 +24,7 @@
  *   - PII redaction is always applied regardless of debug mode.
  */
 import { SDKError } from '../core/errors.js';
+import { writeSync } from 'node:fs';
 import { Severity, doesSeverityMeetThreshold } from '../types/severity.js';
 import { trace as otelTrace } from '@opentelemetry/api';
 // ─── Configuration ──────────────────────────────────────────────────────────
@@ -80,13 +81,47 @@ export class NonBlockingStreamWriter {
     buffer = [];
     isDraining = false;
     droppedCount = 0;
+    observedStreams = new WeakSet();
+    pendingDrain;
     constructor(getStream, maxBufferSize = 256) {
         this.getStream = getStream;
         this.maxBufferSize = maxBufferSize;
     }
+    ensureErrorListener(stream) {
+        if (!stream || typeof stream.on !== 'function')
+            return;
+        if (this.observedStreams.has(stream))
+            return;
+        this.observedStreams.add(stream);
+        try {
+            const onUnavailable = () => {
+                if (this.pendingDrain && this.pendingDrain.stream !== stream)
+                    return;
+                if (!this.pendingDrain && this.getStream() !== stream)
+                    return;
+                if (this.pendingDrain?.stream === stream) {
+                    stream.removeListener('drain', this.pendingDrain.listener);
+                    this.pendingDrain = undefined;
+                }
+                this.droppedCount += this.buffer.length;
+                this.buffer.length = 0;
+                this.isDraining = false;
+            };
+            stream.on('error', onUnavailable);
+            stream.on('close', onUnavailable);
+        }
+        catch { }
+    }
     write(line, isCritical = false) {
         const formatted = line.endsWith('\n') ? line : line + '\n';
         const stream = this.getStream();
+        this.ensureErrorListener(stream);
+        if (this.pendingDrain && this.pendingDrain.stream !== stream) {
+            this.pendingDrain.stream.removeListener('drain', this.pendingDrain.listener);
+            this.pendingDrain = undefined;
+            this.isDraining = false;
+            this.drainChunk();
+        }
         // If stream is healthy and buffer is empty, write directly (fast path - 0 queue overhead)
         if (!this.isDraining && this.buffer.length === 0) {
             try {
@@ -121,10 +156,12 @@ export class NonBlockingStreamWriter {
             return;
         this.isDraining = true;
         const onDrain = () => {
+            this.pendingDrain = undefined;
             this.drainChunk();
         };
         try {
             if (typeof stream.once === 'function') {
+                this.pendingDrain = { stream, listener: onDrain };
                 stream.once('drain', onDrain);
             }
             else {
@@ -145,7 +182,9 @@ export class NonBlockingStreamWriter {
                 if (canContinue === false) {
                     // Still backpressured, re-arm drain listener
                     if (typeof stream.once === 'function') {
-                        stream.once('drain', () => this.drainChunk());
+                        const listener = () => { this.pendingDrain = undefined; this.drainChunk(); };
+                        this.pendingDrain = { stream, listener };
+                        stream.once('drain', listener);
                     }
                     else {
                         setImmediate(() => this.drainChunk());
@@ -165,10 +204,25 @@ export class NonBlockingStreamWriter {
     }
     flushSync() {
         const stream = this.getStream();
+        if (this.pendingDrain)
+            this.pendingDrain.stream.removeListener('drain', this.pendingDrain.listener);
+        this.pendingDrain = undefined;
         while (this.buffer.length > 0) {
             const item = this.buffer.shift();
             try {
-                stream.write(item);
+                const fd = stream.fd;
+                if (typeof fd === 'number') {
+                    const bytes = Buffer.from(item);
+                    let offset = 0;
+                    while (offset < bytes.length) {
+                        const written = writeSync(fd, bytes, offset, bytes.length - offset);
+                        if (written <= 0)
+                            break;
+                        offset += written;
+                    }
+                }
+                else
+                    stream.write(item);
             }
             catch { }
         }
@@ -181,6 +235,9 @@ export class NonBlockingStreamWriter {
         return this.buffer.length;
     }
     reset() {
+        if (this.pendingDrain)
+            this.pendingDrain.stream.removeListener('drain', this.pendingDrain.listener);
+        this.pendingDrain = undefined;
         this.buffer = [];
         this.isDraining = false;
         this.droppedCount = 0;

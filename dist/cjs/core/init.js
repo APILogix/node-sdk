@@ -80,6 +80,7 @@ var import_source_map_resolver = require("../processors/source-map-resolver.js")
 var import_slow_request_detector = require("../processors/slow-request-detector.js");
 var import_deduplicator = require("../processors/deduplicator.js");
 var import_resource_detector = require("../utils/resource-detector.js");
+var import_resource_context = require("../utils/resource-context.js");
 var import_memory_detector = require("../utils/memory-detector.js");
 const MAX_EVENT_PROCESSORS = 64;
 async function init(options) {
@@ -154,7 +155,6 @@ async function init(options) {
     return void 0;
   }
   const overallDeadlineMs = normalizedOptions.initTimeoutMs ?? 3e3;
-  (0, import_auto_instrument.registerBootstrapAutoInstrumentations)();
   if (import_client.client.getState() === "recovering") {
     if (!import_client.client.hasSameIdentity(normalizedOptions)) {
       throw new import_errors.SDKError("Telemetry initialization already in progress with different options", "SDK_INIT_IN_PROGRESS");
@@ -163,7 +163,12 @@ async function init(options) {
   }
   if (normalizedOptions.nonBlocking) {
     import_client.client.setPendingIdentity(normalizedOptions);
-    const operation2 = initialize(normalizedOptions, overallDeadlineMs).finally(() => {
+    const operation2 = new Promise((resolve) => setImmediate(resolve)).then(() => {
+      if (import_client.client.getInitPromise() !== operation2) return void 0;
+      if ((0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped") return void 0;
+      return initialize(normalizedOptions, overallDeadlineMs);
+    }).catch(() => void 0).finally(() => {
+      if (import_client.client.getInitPromise() !== operation2) return;
       import_client.client.clearPendingIdentity();
       import_client.client.setInitPromise(null);
     });
@@ -176,8 +181,10 @@ async function init(options) {
   try {
     return await operation;
   } finally {
-    import_client.client.clearPendingIdentity();
-    import_client.client.setInitPromise(null);
+    if (import_client.client.getInitPromise() === operation) {
+      import_client.client.clearPendingIdentity();
+      import_client.client.setInitPromise(null);
+    }
   }
 }
 async function initialize(options, budgetMs) {
@@ -188,6 +195,14 @@ async function initialize(options, budgetMs) {
   import_client.client.setOptions(options);
   import_client.client.initBreadcrumbs(100);
   import_client.client.setState("initializing");
+  const stopped = () => (0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() !== "initializing" || import_client.client.options !== options;
+  const coldBootstrap = await (0, import_auto_instrument.prepareBootstrap)(stopped);
+  if (stopped()) return void 0;
+  (0, import_auto_instrument.registerBootstrapAutoInstrumentations)();
+  if (coldBootstrap) {
+    await new Promise((resolve) => setImmediate(resolve));
+    if (stopped()) return void 0;
+  }
   logger.info("Telemetry initialization started", {
     endpoint: "/v1/init"
   });
@@ -199,8 +214,10 @@ async function initialize(options, budgetMs) {
       initTimeoutMs: overallTimeoutMs,
       initRetries: options.initRetries
     });
+    let timedOut = false;
     const timeoutPromise = new Promise((_, reject) => {
       timeoutTimer = setTimeout(() => {
+        timedOut = true;
         reject(
           new import_errors.SDKError("Control-plane request timed out", "NETWORK_ERROR", {
             reason: "timeout",
@@ -212,11 +229,13 @@ async function initialize(options, budgetMs) {
     });
     const startupPromise = (async () => {
       const response = await remoteClient.initialize();
-      if ((0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped") {
+      const cancelled = () => timedOut || (0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped";
+      if (cancelled()) {
         return void 0;
       }
-      return await activateSDK(remoteClient, response, options, "cold_start");
+      return await activateSDK(remoteClient, response, options, "cold_start", cancelled);
     })();
+    startupPromise.catch(() => void 0);
     return await Promise.race([startupPromise, timeoutPromise]);
   } catch (error) {
     if ((0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped") {
@@ -229,12 +248,11 @@ async function initialize(options, budgetMs) {
     if (timeoutTimer) clearTimeout(timeoutTimer);
   }
 }
-async function activateSDK(remoteClient, response, options, mode = "cold_start") {
+async function activateSDK(remoteClient, response, options, mode = "cold_start", isCancelled) {
   const logger = (0, import_logger.getLogger)();
   const manager = import_config_manager.ConfigManager.getInstance();
-  if ((0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped") {
-    return void 0;
-  }
+  const cancelled = () => isCancelled?.() || (0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped" || import_config_manager.ConfigManager.getCurrent() !== manager;
+  if (cancelled()) return void 0;
   try {
     (0, import_config_validator.assertRemoteConfig)(response.config);
     const config = manager.initialize(remoteClient, response.config);
@@ -260,6 +278,7 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start")
       void 0,
       config.limits
     );
+    if (cancelled()) return void 0;
     if (config.killswitches.disableTransport || config.killswitches.disableSDK) transportRouter.disable();
     killswitchEngine.registerSubsystem("disableTransport", {
       shutdown: () => transportRouter.disable(),
@@ -288,6 +307,7 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start")
     import_cardinality_governor.cardinalityGovernor.start();
     import_queue.eventQueue.configure(config.limits.maxQueueSize);
     if (options.plugins?.length) await (0, import_plugins.initializePlugins)(options.plugins, config, import_client.client.metadata);
+    if (cancelled()) return void 0;
     const eventProcessors = options.eventProcessors ?? [];
     if (eventProcessors.length > MAX_EVENT_PROCESSORS) {
       logger.warn("Ignoring event processors beyond the configured maximum", {
@@ -308,6 +328,7 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start")
     if (options.handleSignals !== false) {
       (0, import_lifecycle.registerSignalHandlers)();
     }
+    (0, import_session_manager.getSessionManager)();
     import_deduplicator.errorDeduplicator.start();
     import_registry.metricsRegistry.start();
     configureAdaptivePressure(config);
@@ -315,11 +336,16 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start")
     const payloadScrubberPromise = configurePayloadScrubber(config);
     void payloadScrubberPromise.catch(() => {
     });
-    const resources = (0, import_resource_detector.detectResources)(import_client.client.metadata.sdkVersion);
+    const resources = await (0, import_resource_detector.detectResourcesAsync)(import_client.client.metadata.sdkVersion, fetch, {
+      enabled: options.resourceDetection?.cloudMetadata !== false && !import_client.client.resource?.["cloud.region"],
+      timeoutMs: options.resourceDetection?.timeoutMs ?? 300
+    });
+    if (cancelled()) return void 0;
+    import_client.client.setDetectedResource((0, import_resource_context.sanitizeResourceAttributes)(resources));
     const startTracing = async () => {
       const active = manager.getConfig();
       if (active.killswitches.disableTracing) return;
-      (0, import_tracer.initTracer)(active, resources);
+      (0, import_tracer.initTracer)(active, import_client.client.resource ?? resources);
       (0, import_auto_instrument.registerAutoInstrumentations)();
       await (0, import_auto_instrument.waitForPendingInstrumentations)();
     };
@@ -328,10 +354,11 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start")
       (0, import_auto_instrument.resetAutoInstrumentations)();
     };
     await featureController.register("tracing", startTracing, stopTracing);
+    if (cancelled()) return void 0;
     killswitchEngine.registerSubsystem("disableTracing", {
       shutdown: stopTracing,
       startup: () => {
-        if (featureController.isEnabled("tracing")) startTracing();
+        if (featureController.isEnabled("tracing")) return startTracing();
       }
     });
     const startMetrics = () => {
@@ -348,7 +375,7 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start")
           percentiles: [50, 75, 90, 95, 99],
           cardinalityLimit: active.metrics?.cardinalityLimit ?? 2e3
         },
-        resources
+        import_client.client.resource ?? resources
       );
     };
     import_runtime_metrics_subsystem.RuntimeMetricsSubsystem.getInstance().configure(config);
@@ -357,6 +384,7 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start")
       await import_otel_adapter.otelMetrics.shutdown();
     };
     await featureController.register("metrics", startMetrics, stopMetrics);
+    if (cancelled()) return void 0;
     killswitchEngine.registerSubsystem("disableMetrics", {
       shutdown: stopMetrics,
       startup: () => {
@@ -371,6 +399,7 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start")
       },
       () => (0, import_global_errors.resetGlobalErrorHandlers)()
     );
+    if (cancelled()) return void 0;
     killswitchEngine.registerSubsystem("disableErrors", {
       shutdown: () => (0, import_global_errors.resetGlobalErrorHandlers)(),
       startup: () => {
@@ -392,6 +421,7 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start")
       },
       () => import_logging_subsystem.LoggingSubsystem.reset()
     );
+    if (cancelled()) return void 0;
     killswitchEngine.registerSubsystem("disableLogs", {
       shutdown: () => import_logging_subsystem.LoggingSubsystem.getInstance()?.stop(),
       startup: () => {
@@ -418,6 +448,7 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start")
         import_profiling_subsystem.ProfilingSubsystem.reset();
       }
     );
+    if (cancelled()) return void 0;
     killswitchEngine.registerSubsystem("disableProfiling", {
       shutdown: async () => {
         await import_profiling_subsystem.ProfilingSubsystem.getInstance()?.stop();
@@ -435,6 +466,7 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start")
       },
       () => import_cron_subsystem.CronSubsystem.reset()
     );
+    if (cancelled()) return void 0;
     manager.setApplier(new import_config_applier.ConfigApplier({
       identity: async ({ previous, current }) => {
         import_client.client.applyRemoteIdentity(current);
@@ -443,7 +475,7 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start")
         import_cron_subsystem.CronSubsystem.getInstance()?.updateMetadata(import_client.client.metadata);
         if (previous.features.tracing && current.features.tracing && !previous.killswitches.disableTracing && !current.killswitches.disableTracing) {
           await stopTracing();
-          startTracing();
+          await startTracing();
         }
         if (previous.features.metrics && current.features.metrics && !previous.killswitches.disableMetrics && !current.killswitches.disableMetrics) {
           await stopMetrics();
@@ -517,7 +549,7 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start")
       },
       offlineQueue: ({ current }) => {
         if (options.offlineQueue !== false && typeof options.offlineQueue !== "object") {
-          import_persistent_storage.persistentStorage.configure({
+          import_persistent_storage.persistentStorage.updateLimits({
             enabled: current.offlineQueue?.enabled ?? true,
             maxFileSizeBytes: current.offlineQueue?.maxFileSizeBytes,
             maxEvents: current.offlineQueue?.maxEvents,
@@ -545,15 +577,15 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start")
     }));
     await (0, import_auto_instrument.waitForPendingInstrumentations)();
     await payloadScrubberPromise;
-    if ((0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped") {
-      return void 0;
-    }
+    if (cancelled()) return void 0;
     const persistedEvents = await persistedEventsPromise;
+    if (cancelled()) return void 0;
     (0, import_lifecycle.registerExitPersistenceHandler)();
     import_client.client.markInitialized();
+    import_persistent_storage.persistentStorage.watchVolume((events) => replayBufferedEvents(events, transportRouter));
     filterBufferedEvents(config);
     setImmediate(() => {
-      void replayBufferedEvents(persistedEvents).catch((error) => {
+      void replayBufferedEvents(persistedEvents, transportRouter).catch((error) => {
         logger.warn("Background offline event replay failed; events remain eligible for a later replay", { error });
       });
     });
@@ -571,6 +603,7 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start")
     });
     return manager.getConfig();
   } catch (error) {
+    if (cancelled()) return void 0;
     logger.error("Telemetry activation failed; entering dormant state", { error });
     await enterDormantState(error, options);
     return void 0;
@@ -642,22 +675,28 @@ function filterBufferedEvents(config) {
     return true;
   });
 }
-async function replayBufferedEvents(persisted) {
-  const router = import_transport_router.TransportRouter.getInstance();
+async function replayBufferedEvents(persisted, router) {
+  if (import_transport_router.TransportRouter.getInstance() !== router) return;
   const killswitch = import_killswitch_engine.KillswitchEngine.getInstance();
   if (router && !killswitch?.isSDKDisabled() && persisted.length > 0) {
     let chunkCount = 0;
+    let deferredCount = 0;
     for (let index = 0; index < persisted.length; index++) {
-      if ((0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped") return;
+      if (index > 0 && index % 100 === 0) await new Promise((resolve) => setImmediate(resolve));
+      if (import_transport_router.TransportRouter.getInstance() !== router || (0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped") return;
       const ev = persisted[index];
       if (ev && typeof ev === "object" && "type" in ev) {
         if (!router.send(ev)) {
           await router.flushAll();
           if (!router.send(ev)) {
-            (0, import_logger.getLogger)().warn("Offline event replay deferred because the transport queue is full", {
-              eventId: ev.eventId,
-              eventType: ev.type
-            });
+            deferredCount++;
+            if (deferredCount === 1 || deferredCount % 1e3 === 0) {
+              (0, import_logger.getLogger)().warn("Offline event replay deferred because the transport queue is full", {
+                eventId: ev.eventId,
+                eventType: ev.type,
+                deferredCount
+              });
+            }
             continue;
           }
         }
@@ -667,12 +706,9 @@ async function replayBufferedEvents(persisted) {
         await router.flushAll();
         chunkCount = 0;
       }
-      if ((index + 1) % 100 === 0) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
     }
   }
-  if ((0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped") return;
+  if (import_transport_router.TransportRouter.getInstance() !== router || (0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped") return;
   const buffered = import_queue.eventQueue.drainAll();
   for (let index = 0; index < buffered.length; index++) {
     const accepted = (0, import_event_pipeline.processEvent)(buffered[index]);

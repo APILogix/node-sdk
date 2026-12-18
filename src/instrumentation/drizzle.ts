@@ -9,7 +9,7 @@
 
 import { trace, SpanKind, SpanStatusCode } from '@opentelemetry/api'
 import { sanitizeQueryStatement } from './safe-wrapper.js'
-import type { DrizzleInstrumentationConfig, PrivacyCaptureConfig } from '../types/config.js'
+import type { PrivacyCaptureConfig } from '../types/config.js'
 
 export interface DrizzleInstrumentationOptions {
   enabled: boolean
@@ -22,34 +22,65 @@ export interface DrizzleInstrumentationOptions {
  * const db = drizzle(client, { logger: new LynkTraceDrizzleLogger() });
  */
 export class LynkTraceDrizzleLogger {
+  private active = true
+  private readonly captureQueries: boolean
+  private readonly captureParams: boolean
+
+  constructor(options?: { captureQueries?: boolean; captureParams?: boolean }) {
+    this.captureQueries = options?.captureQueries ?? true
+    this.captureParams = options?.captureParams ?? false
+  }
+
+  enable(): void { this.active = true }
+  disable(): void { this.active = false }
+
   logQuery(query: string, params: unknown[]): void {
+    if (!this.active) return
     try {
-      const activeSpan = trace.getActiveSpan()
-      if (activeSpan) {
-        activeSpan.setAttribute('db.orm', 'drizzle')
-        activeSpan.setAttribute('db.statement', sanitizeQueryStatement(query, 2048))
-        if (params && params.length > 0) {
-          activeSpan.setAttribute('db.drizzle.param_count', params.length)
+      const tracer = trace.getTracer('lynktrace-drizzle')
+      const span = tracer.startSpan('drizzle.query', {
+        kind: SpanKind.CLIENT,
+      })
+
+      span.setAttribute('db.system', 'rdbms')
+      span.setAttribute('db.orm', 'drizzle')
+
+      if (this.captureQueries) {
+        span.setAttribute('db.statement', sanitizeQueryStatement(query, 2048))
+      }
+
+      if (params && params.length > 0) {
+        span.setAttribute('db.drizzle.param_count', params.length)
+        if (this.captureParams) {
+          try {
+            span.setAttribute('db.drizzle.params', JSON.stringify(params).slice(0, 1024))
+          } catch {}
         }
       }
+
+      span.setStatus({ code: SpanStatusCode.OK })
+      span.end()
     } catch {}
   }
 }
 
 export function createDrizzleInstrumentation(
   enabled: boolean,
-  _options?: Partial<DrizzleInstrumentationOptions>,
-  _captureConfig?: PrivacyCaptureConfig,
+  options?: Partial<DrizzleInstrumentationOptions>,
+  captureConfig?: PrivacyCaptureConfig,
 ): { enable: () => void; disable: () => void; teardown: () => void; logger: LynkTraceDrizzleLogger } | null {
   if (!enabled) return null
 
-  const logger = new LynkTraceDrizzleLogger()
-  let active = true
+  const logger = new LynkTraceDrizzleLogger({
+    captureQueries: options?.captureQueries ?? captureConfig?.body ?? false,
+    captureParams: (options?.captureParams ?? false) && (captureConfig?.body ?? true),
+  })
+  if (options?.enabled === false) logger.disable()
 
   return {
-    enable: () => { active = true },
-    disable: () => { active = false },
-    teardown: () => { active = false },
+    enable: () => logger.enable(),
+    disable: () => logger.disable(),
+    teardown: () => logger.disable(),
     logger,
   }
 }

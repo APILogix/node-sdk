@@ -17,11 +17,16 @@ describe('Environment Variables & Base URL Configuration', () => {
     });
     it('2. resolveApiBaseUrl inspects PULSE_ENDPOINT and normalizes localhost to 127.0.0.1', () => {
         delete process.env['SDK_BASE_URL'];
+        delete process.env['SDK_ENDPOINT'];
+        delete process.env['API_BASE_URL'];
         delete process.env['PULSE_BASE_URL'];
         delete process.env['PULSE_API_URL'];
+        delete process.env['LYNKTRACE_ENDPOINT'];
+        delete process.env['LYNKTRACE_API_URL'];
+        delete process.env['LYNKTRACE_BASE_URL'];
         delete process.env['BACKEND_URL'];
-        process.env['PULSE_ENDPOINT'] = 'http://localhost:3000';
-        assert.equal(resolveApiBaseUrl(), 'http://127.0.0.1:3000');
+        process.env['PULSE_ENDPOINT'] = 'http://localhost:8123';
+        assert.equal(resolveApiBaseUrl(), 'http://localhost:8123');
         process.env['PULSE_ENDPOINT'] = 'https://ingest.pulse-apm.io/';
         assert.equal(resolveApiBaseUrl(), 'https://ingest.pulse-apm.io');
     });
@@ -29,12 +34,18 @@ describe('Environment Variables & Base URL Configuration', () => {
         delete process.env['PULSE_ENDPOINT'];
         delete process.env['PULSE_API_URL'];
         delete process.env['PULSE_BASE_URL'];
+        delete process.env['SDK_ENDPOINT'];
+        delete process.env['API_BASE_URL'];
+        delete process.env['SDK_BASE_URL'];
+        delete process.env['LYNKTRACE_ENDPOINT'];
+        delete process.env['LYNKTRACE_API_URL'];
+        delete process.env['LYNKTRACE_BASE_URL'];
         // Generic BACKEND_URL must be ignored to prevent host application env collisions
         process.env['BACKEND_URL'] = 'http://localhost:9999';
-        process.env['PULSE_BASE_URL'] = 'http://127.0.0.1:4000';
-        assert.equal(resolveApiBaseUrl(), 'http://127.0.0.1:4000');
-        process.env['PULSE_API_URL'] = 'http://127.0.0.1:4001';
-        assert.equal(resolveApiBaseUrl(), 'http://127.0.0.1:4001');
+        process.env['PULSE_BASE_URL'] = 'http://127.0.0.1:8128';
+        assert.equal(resolveApiBaseUrl(), 'http://127.0.0.1:8128');
+        process.env['PULSE_API_URL'] = 'http://127.0.0.1:8129';
+        assert.equal(resolveApiBaseUrl(), 'http://127.0.0.1:8129');
         delete process.env['PULSE_API_URL'];
         delete process.env['PULSE_BASE_URL'];
         // When only generic BACKEND_URL is set, it must not be used (falls back to BACKEND_BASE_URL)
@@ -45,8 +56,23 @@ describe('Environment Variables & Base URL Configuration', () => {
         delete process.env['PULSE_ENDPOINT'];
         delete process.env['PULSE_API_URL'];
         delete process.env['PULSE_BASE_URL'];
-        process.env['SDK_BASE_URL'] = 'http://localhost:4100/';
-        assert.equal(resolveApiBaseUrl(), 'http://127.0.0.1:4100');
+        process.env['SDK_BASE_URL'] = 'http://localhost:8130/';
+        assert.equal(resolveApiBaseUrl(), 'http://localhost:8130');
+    });
+    it('accepts API_BASE_URL and SDK_ENDPOINT as scoped dynamic origin overrides', () => {
+        delete process.env['LYNKTRACE_ENDPOINT'];
+        delete process.env['LYNKTRACE_API_URL'];
+        delete process.env['LYNKTRACE_BASE_URL'];
+        delete process.env['PULSE_ENDPOINT'];
+        delete process.env['PULSE_API_URL'];
+        delete process.env['PULSE_BASE_URL'];
+        delete process.env['SDK_BASE_URL'];
+        delete process.env['SDK_ENDPOINT'];
+        delete process.env['API_BASE_URL'];
+        process.env['API_BASE_URL'] = 'http://localhost:8124/api/';
+        assert.equal(resolveApiBaseUrl(), 'http://localhost:8124');
+        process.env['SDK_ENDPOINT'] = 'http://localhost:8125';
+        assert.equal(resolveApiBaseUrl(), 'http://localhost:8125');
     });
     it('4. init() automatically falls back to process.env.PULSE_API_KEY when apiKey is omitted', async () => {
         process.env['PULSE_API_KEY'] = 'env-api-key-test-123';
@@ -82,7 +108,7 @@ describe('Environment Variables & Base URL Configuration', () => {
     });
     it('5. init() resolves endpoint from PULSE_ENDPOINT environment variable without code overrides', async () => {
         let capturedUrl = '';
-        process.env['PULSE_ENDPOINT'] = 'http://127.0.0.1:3000';
+        process.env['PULSE_ENDPOINT'] = 'http://127.0.0.1:8131';
         globalThis.fetch = (async (url) => {
             capturedUrl = String(url);
             return new Response(JSON.stringify({
@@ -104,7 +130,7 @@ describe('Environment Variables & Base URL Configuration', () => {
         await init({
             apiKey: 'test-options-key',
         });
-        assert.ok(capturedUrl.startsWith('http://127.0.0.1:3000/v1/init'), 'Requested endpoint resolved from PULSE_ENDPOINT environment');
+        assert.ok(capturedUrl.startsWith('http://127.0.0.1:8131/v1/init'), 'Requested endpoint resolved from PULSE_ENDPOINT environment');
         delete process.env['PULSE_ENDPOINT'];
     });
 });

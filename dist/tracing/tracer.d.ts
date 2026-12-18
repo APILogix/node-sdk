@@ -2,7 +2,7 @@
  * LynkTrace SDK Tracer — enterprise-grade distributed tracing built on OpenTelemetry.
  *
  * Architecture (v3.0):
- *   LynkTraceTracer → OTel NodeTracerProvider → PipelineSpanExporter → SDK EventPipeline
+ *   LynkTraceTracer → OTel NodeTracerProvider → AggregatorSpanProcessor → SDK EventPipeline
  *
  * Design principles:
  *   - OTel owns: span lifecycle, context propagation, sampling, instrumentation

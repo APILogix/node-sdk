@@ -48,7 +48,7 @@ class GpuMonitor {
       const { stdout } = await execFileAsync("nvidia-smi", [
         "--query-gpu=index,utilization.gpu,memory.used,memory.total,temperature.gpu",
         "--format=csv,noheader,nounits"
-      ], { timeout: 2e3 });
+      ], { timeout: 2e3, windowsHide: true });
       this.isAvailable = true;
       const devices = [];
       let totalMemUsed = 0;
@@ -68,14 +68,17 @@ class GpuMonitor {
           const memTotalMb = parseFloat(p3);
           const temp = parseFloat(p4);
           if (!Number.isNaN(index) && !Number.isNaN(util)) {
-            const memoryUsedBytes = Math.round(memUsedMb * 1024 * 1024);
-            const memoryTotalBytes = Math.round(memTotalMb * 1024 * 1024);
+            const safeMemUsedMb = Number.isFinite(memUsedMb) ? memUsedMb : 0;
+            const safeMemTotalMb = Number.isFinite(memTotalMb) ? memTotalMb : 0;
+            const safeTemp = Number.isFinite(temp) ? temp : 0;
+            const memoryUsedBytes = Math.round(safeMemUsedMb * 1024 * 1024);
+            const memoryTotalBytes = Math.round(safeMemTotalMb * 1024 * 1024);
             devices.push({
               index,
               utilizationPercent: util,
               memoryUsedBytes,
               memoryTotalBytes,
-              temperatureCelsius: temp
+              temperatureCelsius: safeTemp
             });
             totalUtil += util;
             totalMemUsed += memoryUsedBytes;
@@ -83,7 +86,10 @@ class GpuMonitor {
           }
         }
       }
-      if (devices.length === 0) return null;
+      if (devices.length === 0) {
+        this.isAvailable = false;
+        return null;
+      }
       this.lastSnapshot = {
         gpuCount: devices.length,
         averageUtilizationPercent: Math.round(totalUtil / devices.length * 100) / 100,

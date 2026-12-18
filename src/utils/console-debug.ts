@@ -1,12 +1,17 @@
 import { SDK_CONSOLE_BYPASS, SDK_CONSOLE_BYPASS_LEGACY } from './sdk-console.js'
 
+let nextCheck = 0
+let enabled = false
 export function sdkConsoleDebug(label: string, details: Readonly<Record<string, unknown>>): void {
-  if (
-    process.env['LYNKTRACE_SDK_CONSOLE_DEBUG'] !== 'true' &&
-    process.env['PULSE_SDK_CONSOLE_DEBUG'] !== 'true' &&
-    process.env['LYNKTRACE_TRANSPORT_CONSOLE'] !== 'true' &&
-    process.env['PULSE_TRANSPORT_CONSOLE'] !== 'true'
-  ) return
+  const now = Date.now()
+  if (now >= nextCheck || nextCheck - now > 250) {
+    enabled = process.env['LYNKTRACE_SDK_CONSOLE_DEBUG'] === 'true' ||
+      process.env['PULSE_SDK_CONSOLE_DEBUG'] === 'true' ||
+      process.env['LYNKTRACE_TRANSPORT_CONSOLE'] === 'true' ||
+      process.env['PULSE_TRANSPORT_CONSOLE'] === 'true'
+    nextCheck = now + 250
+  }
+  if (!enabled) return
 
   const safeDetails = publicDebugDetails(details)
   Object.defineProperty(safeDetails, SDK_CONSOLE_BYPASS, {

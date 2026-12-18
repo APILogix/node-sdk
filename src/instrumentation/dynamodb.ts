@@ -43,37 +43,53 @@ export function createDynamoDBInstrumentation(
   const origSend = DynamoDBClient.prototype.send
 
   let active = true
+  let unpatch = () => {}
 
-  applyIdempotentPatch(DYNAMODB_GUARD, () => {
-    DynamoDBClient.prototype.send = function pulseDynamoDBSend(this: any, command: any, ...args: any[]) {
+  const applied = applyIdempotentPatch(DYNAMODB_GUARD, () => {
+    const wrapped = function pulseDynamoDBSend(this: any, command: any, ...args: any[]) {
       if (!active) {
         return origSend.apply(this, [command, ...args])
       }
 
-      const tracer = trace.getTracer('@lynktrace/node-dynamodb')
-      const commandName = command?.constructor?.name ?? 'Command'
-      const operation = commandName.replace(/Command$/, '')
-      const input = command?.input ?? {}
-      const tableName = input.TableName ?? input.TableNames?.join(',') ?? 'unknown'
+      let span: ReturnType<ReturnType<typeof trace.getTracer>['startSpan']> | undefined
+      try {
+        const tracer = trace.getTracer('@lynktrace/node-dynamodb')
+        const commandName = command?.constructor?.name ?? 'Command'
+        const operation = commandName.replace(/Command$/, '')
+        const input = command?.input ?? {}
+        const tableName = input.TableName ?? input.TableNames?.join(',') ?? 'unknown'
 
-      const span = tracer.startSpan(`DynamoDB.${operation}`, {
-        kind: SpanKind.CLIENT,
-        attributes: {
-          'db.system': 'dynamodb',
-          'db.operation': operation,
-          'aws.table_name': tableName,
-          'aws.region': this?.config?.region ? String(this.config.region) : undefined,
-        },
-      })
+        span = tracer.startSpan(`DynamoDB.${operation}`, {
+          kind: SpanKind.CLIENT,
+          attributes: {
+            'db.system': 'dynamodb',
+            'db.operation': operation,
+            'aws.table_name': tableName,
+            ...(typeof this?.config?.region === 'string' ? { 'aws.region': this.config.region } : {}),
+          },
+        })
 
-      // Parameter capture (gated by config and privacy)
-      if (options?.captureParams && captureConfig?.body && input.Key) {
+        // Parameter capture (gated by config and privacy)
+        if (options?.captureParams && captureConfig?.body && input.Key) {
+          try {
+            span.setAttribute('aws.dynamodb.key', JSON.stringify(input.Key).slice(0, 1024))
+          } catch {}
+        }
+      } catch {}
+
+      let promise: any
+      try {
+        promise = origSend.apply(this, [command, ...args])
+      } catch (syncErr: any) {
         try {
-          span.setAttribute('aws.dynamodb.key', JSON.stringify(input.Key).slice(0, 1024))
+          span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)))
+          span?.setStatus({ code: SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) })
+          span?.end()
         } catch {}
+        throw syncErr
       }
 
-      const promise = origSend.apply(this, [command, ...args])
+      if (!span) return promise
       if (promise && typeof promise.then === 'function') {
         return promise.then(
           (response: any) => {
@@ -81,46 +97,54 @@ export function createDynamoDBInstrumentation(
               if (response?.ConsumedCapacity) {
                 const units = response.ConsumedCapacity.CapacityUnits ?? response.ConsumedCapacity.TotalCapacityUnits
                 if (units != null) {
-                  span.setAttribute('aws.dynamodb.consumed_capacity', units)
+                  span!.setAttribute('aws.dynamodb.consumed_capacity', units)
                 }
               }
               if (response?.Count != null) {
-                span.setAttribute('aws.dynamodb.count', response.Count)
+                span!.setAttribute('aws.dynamodb.count', response.Count)
               }
-              span.setStatus({ code: SpanStatusCode.OK })
-              span.end()
+              span!.setStatus({ code: SpanStatusCode.OK })
+              span!.end()
             } catch {}
             return response
           },
           (error: any) => {
             try {
-              span.recordException(error instanceof Error ? error : new Error(String(error)))
-              span.setStatus({
+              span!.recordException(error instanceof Error ? error : new Error(String(error)))
+              span!.setStatus({
                 code: SpanStatusCode.ERROR,
                 message: error?.message ?? String(error),
               })
-              span.end()
+              span!.end()
             } catch {}
             throw error
           },
         )
       }
 
-      span.end()
+      try { span.end() } catch {}
       return promise
     }
+    DynamoDBClient.prototype.send = wrapped
 
-    return () => {
-      DynamoDBClient.prototype.send = origSend
+    let removed = false
+    unpatch = () => {
+      if (removed) return
+      removed = true
+      if (DynamoDBClient.prototype.send === wrapped) DynamoDBClient.prototype.send = origSend
+      delete (globalThis as Record<symbol, unknown>)[DYNAMODB_GUARD]
     }
+    return unpatch
   })
+
+  if (!applied) return null
 
   return {
     enable: () => { active = true },
     disable: () => { active = false },
     teardown: () => {
       active = false
-      DynamoDBClient.prototype.send = origSend
+      unpatch()
     },
   }
 }

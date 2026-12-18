@@ -110,6 +110,10 @@ export function computeExclusiveDuration(
     const clampedStart = Math.max(parentStartMs, child.startTime)
     const clampedEnd = Math.min(parentEndMs, child.endTime)
     if (clampedStart < clampedEnd) {
+      if (childIntervals.length === 1) {
+        const childDuration = clampedEnd - clampedStart
+        return { inclusiveDuration, exclusiveDuration: Math.max(0, inclusiveDuration - childDuration), childDuration }
+      }
       validIntervals.push({ start: clampedStart, end: clampedEnd })
     }
   }
@@ -173,6 +177,9 @@ export class SpanDurationTracker {
    * traces are evicted to prevent unbounded memory growth.
    */
   private static readonly MAX_TRACES = 10_000
+  private static readonly MAX_INTERVALS = 100_000
+  private static readonly MAX_PER_TRACE = 10_000
+  private intervalCount = 0
 
   /**
    * Max age (ms) of a trace entry before it's eligible for eviction.
@@ -183,6 +190,7 @@ export class SpanDurationTracker {
 
   /** Map<traceId, Map<parentSpanId, SpanInterval[]>> */
   private readonly traces = new Map<string, {
+    count: number
     children: Map<string, SpanInterval[]>
     createdAt: number
   }>()
@@ -198,15 +206,21 @@ export class SpanDurationTracker {
     endTime: number,
   ): void {
     let traceEntry = this.traces.get(traceId)
+    if (this.intervalCount >= SpanDurationTracker.MAX_INTERVALS) {
+      this.evictStaleTraces()
+      if (this.intervalCount >= SpanDurationTracker.MAX_INTERVALS) return
+      traceEntry = this.traces.get(traceId)
+    }
     if (!traceEntry) {
       // Evict oldest traces if we're at capacity
       if (this.traces.size >= SpanDurationTracker.MAX_TRACES) {
         this.evictStaleTraces()
       }
-      traceEntry = { children: new Map(), createdAt: Date.now() }
+      traceEntry = { count: 0, children: new Map(), createdAt: Date.now() }
       this.traces.set(traceId, traceEntry)
     }
 
+    if (traceEntry.count >= SpanDurationTracker.MAX_PER_TRACE) return
     let intervals = traceEntry.children.get(parentSpanId)
     if (!intervals) {
       intervals = []
@@ -218,6 +232,8 @@ export class SpanDurationTracker {
     )
     if (!exists) {
       intervals.push({ startTime, endTime })
+      traceEntry.count++
+      this.intervalCount++
     }
   }
 
@@ -236,6 +252,7 @@ export class SpanDurationTracker {
    * to free memory.
    */
   cleanupTrace(traceId: string): void {
+    this.intervalCount -= this.traces.get(traceId)?.count ?? 0
     this.traces.delete(traceId)
   }
 
@@ -245,30 +262,18 @@ export class SpanDurationTracker {
    */
   private evictStaleTraces(): void {
     const now = Date.now()
-    const toDelete: string[] = []
-
-    for (const [traceId, entry] of this.traces) {
-      if (now - entry.createdAt > SpanDurationTracker.MAX_AGE_MS) {
-        toDelete.push(traceId)
-      }
-    }
-
-    // If stale eviction wasn't enough, remove oldest entries
-    if (toDelete.length === 0 && this.traces.size >= SpanDurationTracker.MAX_TRACES) {
-      const iterator = this.traces.keys()
-      const oldest = iterator.next()
-      if (!oldest.done) {
-        toDelete.push(oldest.value)
-      }
-    }
-
-    for (const traceId of toDelete) {
-      this.traces.delete(traceId)
+    // Entries are inserted in creation order. Only visit the expired prefix.
+    for (const [id, entry] of this.traces) {
+      if (now - entry.createdAt <= SpanDurationTracker.MAX_AGE_MS &&
+          this.traces.size < SpanDurationTracker.MAX_TRACES &&
+          this.intervalCount < SpanDurationTracker.MAX_INTERVALS) break
+      this.cleanupTrace(id)
     }
   }
 
   /** Reset all state — for testing or reinit. @internal */
   reset(): void {
+    this.intervalCount = 0
     this.traces.clear()
   }
 }

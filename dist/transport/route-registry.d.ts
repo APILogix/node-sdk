@@ -7,6 +7,7 @@ export interface RouteDefinition {
     readonly contentType: 'application/json';
     /** Exact validated URL supplied by the active remote snapshot. */
     readonly url: string;
+    readonly fallbackUrl?: string | undefined;
 }
 export declare class TransportConfigurationError extends Error {
     readonly context: Record<string, unknown>;

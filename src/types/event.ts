@@ -34,6 +34,10 @@ export interface EventMetadata {
   /** Deployment release; retained separately from applicationVersion for compatibility. */
   readonly release: string
   readonly serverName?: string
+  readonly region?: string | undefined
+  readonly cloudProvider?: string | undefined
+  readonly serviceName?: string | undefined
+  readonly serviceVersion?: string | undefined
 }
 
 export interface RequestEvent {
@@ -92,6 +96,7 @@ export interface ErrorEvent {
    * Derived error classification flags for fast lookup and alerting rules.
    */
   readonly classification?: ErrorClassification | undefined
+  readonly occurrenceCount?: number | undefined
   readonly metadata?: EventMetadata | undefined
 }
 
@@ -120,6 +125,10 @@ export interface MetricEvent {
   readonly tags?: Readonly<Record<string, string>> | undefined
   readonly timestamp: number
   readonly metadata?: EventMetadata | undefined
+  readonly resource?: Readonly<Record<string, unknown>> | undefined
+  readonly temporality?: 'delta' | 'cumulative' | undefined
+  readonly isMonotonic?: boolean | undefined
+  readonly buckets?: unknown | undefined
   readonly count?: number | undefined
   readonly sum?: number | undefined
   readonly min?: number | undefined
@@ -146,6 +155,7 @@ export interface SpanLink {
 
 export interface SpanEvent {
   readonly type: 'span'
+  readonly tailSampled?: boolean | undefined
   eventId?: string
   readonly timestamp?: number
   readonly requestId?: string | undefined
@@ -168,6 +178,7 @@ export interface SpanEvent {
   readonly events?: readonly SpanEventItem[] | undefined
   readonly links?: readonly SpanLink[] | undefined
   readonly metadata?: EventMetadata | undefined
+  readonly resource?: Readonly<Record<string, unknown>> | undefined
   /** Internal flag used by the SDK pipeline for shutdown drains. */
   readonly __lynktraceInternal?: boolean | undefined
   /** @deprecated Legacy internal flag kept for backward compatibility */
@@ -259,6 +270,9 @@ export interface AggregatedSpanEvent {
  */
 export interface TraceEvent {
   readonly type: 'trace'
+  readonly tailSampled?: boolean | undefined
+  readonly hasError?: boolean | undefined
+  readonly isSlow?: boolean | undefined
   eventId?: string
   readonly traceId: string
   readonly rootSpan: AggregatedSpanEvent

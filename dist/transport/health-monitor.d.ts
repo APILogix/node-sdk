@@ -16,6 +16,7 @@ export declare class HealthMonitor {
     private readonly routes;
     constructor(routeNames: readonly EnterpriseRoute[]);
     canSend(route: EnterpriseRoute): boolean;
+    cancelProbe(route: EnterpriseRoute): void;
     recordSuccess(route: EnterpriseRoute, latencyMs: number): void;
     recordFailure(route: EnterpriseRoute): void;
     getConcurrencyScale(route: EnterpriseRoute): number;

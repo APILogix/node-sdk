@@ -21,9 +21,9 @@ export interface ContextStore {
   /** Unique request identifier. */
   readonly requestId: string
   /** OpenTelemetry trace ID at context creation time. Prefer getTraceId(). */
-  readonly traceId?: string | undefined
+  traceId?: string | undefined
   /** OpenTelemetry span ID at context creation time. Prefer getSpanId(). */
-  readonly spanId?: string | undefined
+  spanId?: string | undefined
   /** User identifier for user-scoped telemetry. */
   readonly userId?: string | undefined
   /** Session identifier. */
@@ -62,9 +62,7 @@ export const PULSE_CONTEXT_ATTRIBUTES = {
  * Get the current request context, or undefined if outside a context scope.
  */
 export function getRequestContext(): ContextStore | undefined {
-  return contextStorage.getStore()
-    ?? (otelContext.active().getValue(CONTEXT_STORE_KEY) as ContextStore | undefined)
-    ?? (otelContext.active().getValue(LEGACY_CONTEXT_STORE_KEY) as ContextStore | undefined)
+  return contextStorage.getStore() ?? getRequestContextFromOtelContext()
 }
 
 export function getRequestContextFromOtelContext(ctx = otelContext.active()): ContextStore | undefined {
@@ -84,7 +82,7 @@ export function getTraceId(): string | undefined {
     if (traceId) {
       const store = getRequestContext()
       if (store && !store.traceId) {
-        ;(store as { traceId?: string }).traceId = traceId
+        store.traceId = traceId
       }
       return traceId
     }
@@ -104,7 +102,7 @@ export function getSpanId(): string | undefined {
     if (spanId) {
       const store = getRequestContext()
       if (store && !store.spanId) {
-        ;(store as { spanId?: string }).spanId = spanId
+        store.spanId = spanId
       }
       return spanId
     }
@@ -121,13 +119,14 @@ export function attachRequestContextToActiveSpan(store = getRequestContext()): v
   const spanContext = activeSpan.spanContext()
   if (spanContext) {
     if (!store.traceId && spanContext.traceId) {
-      ;(store as { traceId?: string }).traceId = spanContext.traceId
+      store.traceId = spanContext.traceId
     }
     if (!store.spanId && spanContext.spanId) {
-      ;(store as { spanId?: string }).spanId = spanContext.spanId
+      store.spanId = spanContext.spanId
     }
   }
 
+  if (activeSpan.isRecording?.() === false) return
   const tenantId = store.extra?.['tenantId']
   const attributes: Record<string, string> = {
     [LYNKTRACE_CONTEXT_ATTRIBUTES.requestId]: store.requestId,
@@ -161,50 +160,53 @@ export function attachRequestContextToActiveSpan(store = getRequestContext()): v
  * No-op if called outside a context scope.
  */
 export function addBreadcrumb(input: BreadcrumbInput): void {
-  const store = getRequestContext()
-  if (!store) return
+  try {
+    if (!input || typeof input !== 'object') return
+    const store = getRequestContext()
+    if (!store) return
 
-  let breadcrumb: Breadcrumb = {
-    timestamp: isoNow(),
-    category: input.category,
-    message: input.message,
-    level: input.level ?? Severity.Info,
-    type: input.type ?? 'default',
-    data: input.data,
-  }
-
-  const logger = getLogger()
-  const hint: BreadcrumbHint = input.data === undefined
-    ? { originalEvent: input }
-    : { originalEvent: input, data: input.data }
-
-  if (client.options?.beforeBreadcrumb) {
-    try {
-      const result = client.options.beforeBreadcrumb(breadcrumb, hint)
-      if (result === null) return
-      breadcrumb = result
-    } catch (error) {
-      logger.warn('beforeBreadcrumb threw', { error })
+    let breadcrumb: Breadcrumb = {
+      timestamp: isoNow(),
+      category: input.category,
+      message: input.message,
+      level: input.level ?? Severity.Info,
+      type: input.type ?? 'default',
+      data: input.data,
     }
-  }
 
-  if (client.initialized) {
-    for (const plugin of client.plugins) {
-      if (!plugin.processBreadcrumb) continue
+    const logger = getLogger()
+    const hint: BreadcrumbHint = input.data === undefined
+      ? { originalEvent: input }
+      : { originalEvent: input, data: input.data }
+
+    if (client.options?.beforeBreadcrumb) {
       try {
-        const result = plugin.processBreadcrumb(breadcrumb, hint)
+        const result = client.options.beforeBreadcrumb(breadcrumb, hint)
         if (result === null) return
         breadcrumb = result
       } catch (error) {
-        logger.warn('Plugin processBreadcrumb threw', {
-          pluginName: plugin.meta.name,
-          error,
-        })
+        logger.warn('beforeBreadcrumb threw', { error })
       }
     }
-  }
 
-  store.breadcrumbs.push(breadcrumb)
+    if (client.initialized) {
+      for (const plugin of client.plugins) {
+        if (!plugin.processBreadcrumb) continue
+        try {
+          const result = plugin.processBreadcrumb(breadcrumb, hint)
+          if (result === null) return
+          breadcrumb = result
+        } catch (error) {
+          logger.warn('Plugin processBreadcrumb threw', {
+            pluginName: plugin.meta.name,
+            error,
+          })
+        }
+      }
+    }
+
+    store.breadcrumbs.push(breadcrumb)
+  } catch {}
 }
 
 /**
@@ -247,7 +249,13 @@ export function createContextStore(
  * The context is automatically propagated through all async operations.
  */
 export function withContext<T>(store: ContextStore, fn: () => T): T {
-  const ctx = otelContext.active()
+  const current = otelContext.active()
+  if (contextStorage.getStore() === store && current.getValue(CONTEXT_STORE_KEY) === store &&
+    current.getValue(LEGACY_CONTEXT_STORE_KEY) === store) {
+    attachRequestContextToActiveSpan(store)
+    return fn()
+  }
+  const ctx = current
     .setValue(CONTEXT_STORE_KEY, store)
     .setValue(LEGACY_CONTEXT_STORE_KEY, store)
   return contextStorage.run(store, () => otelContext.with(ctx, () => {

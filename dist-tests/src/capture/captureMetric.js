@@ -61,28 +61,48 @@ function admitMetric(_name, _tags) {
 // ─── Convenience Methods ────────────────────────────────────────────────────
 /** Increment a counter metric by the given value (default: 1). */
 export function incrementCounter(name, value = 1, tags, unit) {
-    if (!admitMetric(name, tags))
-        return;
-    metricsRegistry.incrementCounter(name, value, { labels: tags ?? {}, unit });
+    try {
+        if (!admitMetric(name, tags))
+            return;
+        metricsRegistry.incrementCounter(name, value, { labels: tags ?? {}, unit });
+    }
+    catch (err) {
+        getLogger().warn('incrementCounter failed', { error: err, metricName: name });
+    }
 }
 /** Set a gauge metric to the given value. */
 export function setGauge(name, value, tags, unit) {
-    if (!admitMetric(name, tags))
-        return;
-    metricsRegistry.setGauge(name, value, { labels: tags ?? {}, unit });
+    try {
+        if (!admitMetric(name, tags))
+            return;
+        metricsRegistry.setGauge(name, value, { labels: tags ?? {}, unit });
+    }
+    catch (err) {
+        getLogger().warn('setGauge failed', { error: err, metricName: name });
+    }
 }
 /** Record a histogram value (e.g., latency, size) using OTel exponential histogram. */
 export function recordHistogram(name, value, tags, unit) {
-    if (!admitMetric(name, tags))
-        return;
-    metricsRegistry.recordHistogram(name, value, { labels: tags ?? {}, unit });
+    try {
+        if (!admitMetric(name, tags))
+            return;
+        metricsRegistry.recordHistogram(name, value, { labels: tags ?? {}, unit });
+    }
+    catch (err) {
+        getLogger().warn('recordHistogram failed', { error: err, metricName: name });
+    }
 }
 /**
  * Add to an up-down counter (can go negative).
  * Used for tracking active connections, queue depth, etc.
  */
 export function addUpDownCounter(name, value, tags, unit) {
-    if (!admitMetric(name, tags))
-        return;
-    metricsRegistry.addUpDownCounter(name, value, { labels: tags ?? {}, unit });
+    try {
+        if (!admitMetric(name, tags))
+            return;
+        metricsRegistry.addUpDownCounter(name, value, { labels: tags ?? {}, unit });
+    }
+    catch (err) {
+        getLogger().warn('addUpDownCounter failed', { error: err, metricName: name });
+    }
 }

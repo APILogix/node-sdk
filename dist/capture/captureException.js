@@ -15,6 +15,8 @@ import { ERROR_DEFAULTS } from '../constants/internal-defaults.js';
 import { SpanStatusCode, trace } from '@opentelemetry/api';
 import { SecurityScrubber } from '../processors/security-scrubber.js';
 import { classifyError } from '../core/error-classifier.js';
+import { SamplingEngine } from '../core/sampling-engine.js';
+import { client } from '../core/client.js';
 /**
  * Capture an error/exception.
  *
@@ -38,16 +40,6 @@ export function captureException(error, severity) {
             return; // Silently no-op when errors are killed
         }
         const normalized = toError(error);
-        const activeSpan = trace.getActiveSpan();
-        if (activeSpan) {
-            try {
-                activeSpan.recordException(normalized);
-                activeSpan.setStatus({ code: SpanStatusCode.ERROR, message: normalized.message });
-            }
-            catch {
-                // Error capture must remain best-effort and never alter host control flow.
-            }
-        }
         let severityInput = severity;
         let mechanismOverride = undefined;
         let handledOverride = undefined;
@@ -64,7 +56,6 @@ export function captureException(error, severity) {
         }
         const resolvedSeverity = severityInput ? severityFromString(severityInput, Severity.Error) : Severity.Error;
         let statusCode = undefined;
-        const statusText = undefined;
         let method = undefined;
         let route = undefined;
         let url = undefined;
@@ -114,8 +105,27 @@ export function captureException(error, severity) {
         else if (!statusCode && typeof normalized['status'] === 'number') {
             statusCode = normalized['status'];
         }
+        const activeSpan = trace.getActiveSpan();
+        if (activeSpan) {
+            try {
+                activeSpan.recordException(normalized);
+                // OTel semantics: only mark span as ERROR if the exception was unhandled
+                if (handled === false) {
+                    activeSpan.setStatus({ code: SpanStatusCode.ERROR, message: normalized.message });
+                }
+            }
+            catch {
+                // Error capture must remain best-effort and never alter host control flow.
+            }
+        }
         // Centralized classification derived deterministically from source facts
         const classification = classifyError(handled, mechanism, resolvedSeverity);
+        // Zero error sampling guarantees that the pipeline will reject this event.
+        // Avoid materializing lazy stacks, grouping and scrubbing work on the host
+        // request in that case. Keep span annotations and fatal crash bypasses.
+        if (client.initialized && resolvedSeverity !== Severity.Fatal && mechanism !== 'uncaughtException' &&
+            SamplingEngine.getInstance()?.shouldSampleError('').rate === 0)
+            return;
         // Parse stack frames synchronously — uses V8 CallSite API when available,
         // falls back to regex for pre-serialized stacks
         // Let parseStack install its scoped V8 CallSite hook before touching the
@@ -165,7 +175,6 @@ export function captureException(error, severity) {
             traceId: getTraceId(),
             spanId: getSpanId(),
             ...(statusCode !== undefined ? { statusCode } : {}),
-            ...(statusText !== undefined ? { statusText } : {}),
             ...(method !== undefined ? { method } : {}),
             ...(route !== undefined ? { route } : {}),
             ...(url !== undefined ? { url } : {}),

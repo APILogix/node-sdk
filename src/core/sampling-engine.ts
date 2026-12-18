@@ -94,6 +94,11 @@ export class SamplingEngine {
     return this.decide(spanId, 'spans', route)
   }
 
+  /** Only skip standalone export when no route can override the zero rate. */
+  standaloneSpansDisabled(): boolean {
+    return this.config.spans === 0 && !Object.values(this.config.routes ?? {}).some(r => (r.spans ?? 0) > 0)
+  }
+
   shouldSampleError(eventId: string, route?: string): SamplingDecision {
     return this.decide(eventId, 'errors', route)
   }

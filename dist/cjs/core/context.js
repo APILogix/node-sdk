@@ -55,7 +55,7 @@ const PULSE_CONTEXT_ATTRIBUTES = {
   tenantId: "pulse.tenant_id"
 };
 function getRequestContext() {
-  return contextStorage.getStore() ?? import_api.context.active().getValue(CONTEXT_STORE_KEY) ?? import_api.context.active().getValue(LEGACY_CONTEXT_STORE_KEY);
+  return contextStorage.getStore() ?? getRequestContextFromOtelContext();
 }
 function getRequestContextFromOtelContext(ctx = import_api.context.active()) {
   return ctx.getValue(CONTEXT_STORE_KEY) ?? ctx.getValue(LEGACY_CONTEXT_STORE_KEY);
@@ -67,7 +67,6 @@ function getTraceId() {
     if (traceId) {
       const store = getRequestContext();
       if (store && !store.traceId) {
-        ;
         store.traceId = traceId;
       }
       return traceId;
@@ -82,7 +81,6 @@ function getSpanId() {
     if (spanId) {
       const store = getRequestContext();
       if (store && !store.spanId) {
-        ;
         store.spanId = spanId;
       }
       return spanId;
@@ -97,14 +95,13 @@ function attachRequestContextToActiveSpan(store = getRequestContext()) {
   const spanContext = activeSpan.spanContext();
   if (spanContext) {
     if (!store.traceId && spanContext.traceId) {
-      ;
       store.traceId = spanContext.traceId;
     }
     if (!store.spanId && spanContext.spanId) {
-      ;
       store.spanId = spanContext.spanId;
     }
   }
+  if (activeSpan.isRecording?.() === false) return;
   const tenantId = store.extra?.["tenantId"];
   const attributes = {
     [LYNKTRACE_CONTEXT_ATTRIBUTES.requestId]: store.requestId,
@@ -128,43 +125,47 @@ function attachRequestContextToActiveSpan(store = getRequestContext()) {
   }
 }
 function addBreadcrumb(input) {
-  const store = getRequestContext();
-  if (!store) return;
-  let breadcrumb = {
-    timestamp: (0, import_time.isoNow)(),
-    category: input.category,
-    message: input.message,
-    level: input.level ?? import_severity.Severity.Info,
-    type: input.type ?? "default",
-    data: input.data
-  };
-  const logger = (0, import_logger.getLogger)();
-  const hint = input.data === void 0 ? { originalEvent: input } : { originalEvent: input, data: input.data };
-  if (import_client.client.options?.beforeBreadcrumb) {
-    try {
-      const result = import_client.client.options.beforeBreadcrumb(breadcrumb, hint);
-      if (result === null) return;
-      breadcrumb = result;
-    } catch (error) {
-      logger.warn("beforeBreadcrumb threw", { error });
-    }
-  }
-  if (import_client.client.initialized) {
-    for (const plugin of import_client.client.plugins) {
-      if (!plugin.processBreadcrumb) continue;
+  try {
+    if (!input || typeof input !== "object") return;
+    const store = getRequestContext();
+    if (!store) return;
+    let breadcrumb = {
+      timestamp: (0, import_time.isoNow)(),
+      category: input.category,
+      message: input.message,
+      level: input.level ?? import_severity.Severity.Info,
+      type: input.type ?? "default",
+      data: input.data
+    };
+    const logger = (0, import_logger.getLogger)();
+    const hint = input.data === void 0 ? { originalEvent: input } : { originalEvent: input, data: input.data };
+    if (import_client.client.options?.beforeBreadcrumb) {
       try {
-        const result = plugin.processBreadcrumb(breadcrumb, hint);
+        const result = import_client.client.options.beforeBreadcrumb(breadcrumb, hint);
         if (result === null) return;
         breadcrumb = result;
       } catch (error) {
-        logger.warn("Plugin processBreadcrumb threw", {
-          pluginName: plugin.meta.name,
-          error
-        });
+        logger.warn("beforeBreadcrumb threw", { error });
       }
     }
+    if (import_client.client.initialized) {
+      for (const plugin of import_client.client.plugins) {
+        if (!plugin.processBreadcrumb) continue;
+        try {
+          const result = plugin.processBreadcrumb(breadcrumb, hint);
+          if (result === null) return;
+          breadcrumb = result;
+        } catch (error) {
+          logger.warn("Plugin processBreadcrumb threw", {
+            pluginName: plugin.meta.name,
+            error
+          });
+        }
+      }
+    }
+    store.breadcrumbs.push(breadcrumb);
+  } catch {
   }
-  store.breadcrumbs.push(breadcrumb);
 }
 function getBreadcrumbs() {
   const store = getRequestContext();
@@ -186,7 +187,12 @@ function createContextStore(requestId, maxBreadcrumbs, overrides) {
   };
 }
 function withContext(store, fn) {
-  const ctx = import_api.context.active().setValue(CONTEXT_STORE_KEY, store).setValue(LEGACY_CONTEXT_STORE_KEY, store);
+  const current = import_api.context.active();
+  if (contextStorage.getStore() === store && current.getValue(CONTEXT_STORE_KEY) === store && current.getValue(LEGACY_CONTEXT_STORE_KEY) === store) {
+    attachRequestContextToActiveSpan(store);
+    return fn();
+  }
+  const ctx = current.setValue(CONTEXT_STORE_KEY, store).setValue(LEGACY_CONTEXT_STORE_KEY, store);
   return contextStorage.run(store, () => import_api.context.with(ctx, () => {
     attachRequestContextToActiveSpan(store);
     return fn();

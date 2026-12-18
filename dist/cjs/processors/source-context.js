@@ -1,5 +1,5 @@
-const { pathToFileURL } = require('node:url');
 "use strict";
+const { pathToFileURL } = require('node:url');
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;

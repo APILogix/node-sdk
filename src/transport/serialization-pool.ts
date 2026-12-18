@@ -6,6 +6,8 @@ import { sanitizeEvent } from '../processors/sanitizer.js'
 import type { PrivacyConfig } from '../types/config.js'
 import type { SDKEvent } from '../types/event.js'
 import { safeJsonStringify } from '../utils/safe-json.js'
+import { sanitizeResourceAttributes } from '../utils/resource-context.js'
+import type { WireParts } from './wire-snapshot.js'
 
 export interface SerializeBatchOptions {
   readonly events: readonly unknown[]
@@ -14,6 +16,7 @@ export interface SerializeBatchOptions {
   readonly privacyConfig?: PrivacyConfig | undefined
   readonly compression: CompressionAlgorithm
   readonly maxPayloadBytes?: number | undefined
+  readonly resource?: Readonly<Record<string, unknown>> | undefined
 }
 
 export interface SerializeBatchResult {
@@ -124,7 +127,7 @@ export class SerializationPool {
           })
         } else {
           req.resolve({
-            buffer: Buffer.isBuffer(msg.buffer) ? msg.buffer : Buffer.from(msg.buffer),
+            buffer: Buffer.isBuffer(msg.buffer) ? msg.buffer : Buffer.from(msg.buffer.buffer, msg.buffer.byteOffset, msg.buffer.byteLength),
             algorithm: msg.algorithm,
             originalSize: msg.originalSize,
             compressedSize: msg.compressedSize,
@@ -159,6 +162,10 @@ export class SerializationPool {
         req.reject(new Error('Serialization worker crashed'))
       }
     }
+
+    if (this.workers.length === 0 && !this.destroyed) {
+      this.started = false
+    }
   }
 
   static initialize(poolSize = 1) {
@@ -187,6 +194,22 @@ export class SerializationPool {
     }
   }
 
+  // No waiting queue for the low-latency path. If a worker is starting,
+  // saturated or unavailable the caller can assemble the same bytes locally.
+  async tryPrepared(prepared: WireParts, compression: CompressionAlgorithm, maxPayloadBytes: number, allowStartup = false): Promise<SerializeBatchResult | undefined> {
+    if (this.destroyed || this.poolSize <= 0 || prepared.chars > 1024 * 1024) return
+    // Prepared payloads already bypass object cloning. Use the existing pool
+    // opportunistically unless the operator explicitly configured offloading.
+    if (!this.started && allowStartup) this.startWorkers()
+    if (!this.readyWorkers.size || this.pendingRequests.size >= 2 * this.readyWorkers.size) return
+    const worker = [...this.readyWorkers][this.roundRobinIndex++ % this.readyWorkers.size]!
+    try {
+      return await this.submit(worker, { type: 'prepared', prepared, compression, maxPayloadBytes })
+    } catch {
+      return undefined
+    }
+  }
+
   async serializeBatch(options: SerializeBatchOptions): Promise<SerializeBatchResult> {
     if (this.destroyed) {
       return this.fallbackSerializeBatch(options)
@@ -207,10 +230,16 @@ export class SerializationPool {
     // For profile batches that cannot use main-thread fallback, allow up to 2500ms for worker initialization.
     if (isLarge && this.readyWorkers.size === 0 && this.workerEntries.length > 0) {
       const waitTime = isProfileBatch ? 2500 : 250
+      let raceTimer: ReturnType<typeof setTimeout> | undefined
       await Promise.race([
         Promise.all(this.workerEntries.map(e => e.onlinePromise)),
-        new Promise(r => setTimeout(r, waitTime)),
-      ])
+        new Promise<void>(r => {
+          raceTimer = setTimeout(r, waitTime)
+          raceTimer.unref?.()
+        }),
+      ]).finally(() => {
+        if (raceTimer) clearTimeout(raceTimer)
+      })
     }
 
     const ready = [...this.readyWorkers]
@@ -221,37 +250,38 @@ export class SerializationPool {
     const worker = ready[this.roundRobinIndex % ready.length]!
     this.roundRobinIndex = (this.roundRobinIndex + 1) % ready.length
 
-    const id = this.nextId++
-    return new Promise<SerializeBatchResult>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pendingRequests.delete(id)
-        reject(new Error('Serialization worker timeout'))
-      }, 5000)
-
-      this.pendingRequests.set(id, { worker, resolve, reject, timer })
-      try {
-        worker.postMessage({
-          id,
-          events: options.events,
-          route: options.route,
-          timestamp: options.timestamp,
-          privacyConfig: options.privacyConfig,
-          compression: options.compression,
-          maxPayloadBytes: options.maxPayloadBytes,
-        })
-      } catch (postErr) {
-        clearTimeout(timer)
-        this.pendingRequests.delete(id)
-        reject(postErr)
-      }
+    return this.submit(worker, {
+      events: options.events, route: options.route, timestamp: options.timestamp,
+      privacyConfig: options.privacyConfig, compression: options.compression,
+      maxPayloadBytes: options.maxPayloadBytes, resource: options.resource,
     }).catch((err) => {
       getLogger().debug('Worker serialization failed, falling back to main thread', { error: err })
       return this.fallbackSerializeBatch(options)
     })
   }
 
+  private submit(worker: Worker, message: Record<string, unknown>): Promise<SerializeBatchResult> {
+    const id = this.nextId++
+    return new Promise<SerializeBatchResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingRequests.delete(id)
+        reject(new Error('Serialization worker timeout'))
+      }, 5000)
+      timer.unref?.()
+
+      this.pendingRequests.set(id, { worker, resolve, reject, timer })
+      try {
+        worker.postMessage({ id, ...message })
+      } catch (postErr) {
+        clearTimeout(timer)
+        this.pendingRequests.delete(id)
+        reject(postErr)
+      }
+    })
+  }
+
   private async fallbackSerializeBatch(options: SerializeBatchOptions): Promise<SerializeBatchResult> {
-    const { events, route, timestamp, privacyConfig, compression, maxPayloadBytes } = options
+    const { events, route, timestamp, privacyConfig, compression, maxPayloadBytes, resource } = options
     const isProfileBatch = route === 'profiles' || (Array.isArray(events) && events.some(e => (e as any)?.type === 'profile'))
     if (isProfileBatch) {
       getLogger().warn('[SerializationPool] Profile serialization failed or unavailable in worker thread; refusing main-thread fallback to protect event loop', { route })
@@ -268,7 +298,7 @@ export class SerializationPool {
       }
     }
     const payload = route
-      ? { events: safeEvents, route, timestamp: timestamp ?? Date.now() }
+      ? { events: safeEvents, route, timestamp: timestamp ?? Date.now(), ...(resource ? { resource: sanitizeResourceAttributes(resource) } : {}) }
       : safeEvents
     const jsonStr = safeJsonStringify(payload)
     const buf = Buffer.from(jsonStr, 'utf8')

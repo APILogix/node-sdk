@@ -33,7 +33,8 @@ export declare class CpuMonitor {
     private lastCpuUsage;
     private lastTimestampNs;
     private lastCgroupStats;
-    private readonly coreCount;
+    private _coreCount;
+    private get coreCount();
     constructor();
     /** Reset baselines to the current instant (used on startup or warmup). */
     reset(): void;

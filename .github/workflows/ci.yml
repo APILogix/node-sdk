@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_call:
   push:
     branches: [main, develop, pre-production, staging, 'dev/**', 'hotfix/**', 'bugfix/**']
   pull_request:
@@ -18,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [20, 22, 24]
+        node: ['20.19.0', '22.12.0', '24.x']
     steps:
       - uses: actions/checkout@v4
 
@@ -42,11 +43,39 @@ jobs:
       - name: Integration tests
         run: npm run test:integration
 
+      - name: Release endpoints and runtime contract
+        run: |
+          node scripts/verify-release-config.mjs
+          npm run test:runtime
+
+  runtime-contract:
+    name: Runtime support contract (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['18.19.0', '20.6.0', '20.19.0', '22.12.0', '24.x']
+    steps:
+      - uses: actions/checkout@v4
+      # Build with a supported runtime before testing both supported and
+      # explicitly rejected versions; unsupported engines cannot run tsc.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node scripts/verify-node-runtime.mjs
+
   package:
     name: Package integrity (tarball ships runtime code)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: test
+    needs: [test, runtime-contract]
     steps:
       - uses: actions/checkout@v4
 

@@ -25,133 +25,82 @@ var import_api = require("@opentelemetry/api");
 var import_safe_wrapper = require("./safe-wrapper.js");
 const SQS_GUARD = /* @__PURE__ */ Symbol.for("pulse-sdk.patch.sqs");
 const SNS_GUARD = /* @__PURE__ */ Symbol.for("pulse-sdk.patch.sns");
+const MAX_MESSAGE_ATTRIBUTES = 10;
+function injectAttributes(input, span) {
+  if (!input || typeof input !== "object") return;
+  const attributes = { ...input.MessageAttributes ?? {} };
+  const injected = {};
+  import_api.propagation.inject(import_api.trace.setSpan(import_api.context.active(), span), injected);
+  let count = Object.keys(attributes).length;
+  const keys = Object.keys(injected).sort((a, b) => Number(b === "traceparent") - Number(a === "traceparent"));
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(attributes, key) || count < MAX_MESSAGE_ATTRIBUTES) {
+      if (!Object.prototype.hasOwnProperty.call(attributes, key)) count++;
+      attributes[key] = { DataType: "String", StringValue: injected[key] };
+    }
+  }
+  input.MessageAttributes = attributes;
+}
 function createSqsSnsInstrumentation(sqsEnabled, snsEnabled) {
   if (!sqsEnabled && !snsEnabled) return null;
   let active = true;
-  if (sqsEnabled) {
-    const sqsModule = (0, import_safe_wrapper.resolveModuleSafe)("@aws-sdk/client-sqs");
-    const SQSClient = sqsModule?.SQSClient ?? sqsModule?.default?.SQSClient;
-    if (SQSClient?.prototype?.send) {
-      (0, import_safe_wrapper.applyIdempotentPatch)(SQS_GUARD, () => {
-        const origSend = SQSClient.prototype.send;
-        SQSClient.prototype.send = function pulseSqsSend(command, ...args) {
-          if (!active || !command) return origSend.apply(this, [command, ...args]);
-          const commandName = command?.constructor?.name ?? "";
-          if (!["SendMessageCommand", "SendMessageBatchCommand", "ReceiveMessageCommand"].includes(commandName)) {
-            return origSend.apply(this, [command, ...args]);
-          }
-          const tracer = import_api.trace.getTracer("@lynktrace/node-sqs");
-          const queueUrl = command.input?.QueueUrl ?? "unknown";
-          const op = commandName.replace(/Command$/, "");
-          const isReceive = op === "ReceiveMessage";
-          const span = tracer.startSpan(`SQS.${op}`, {
-            kind: isReceive ? import_api.SpanKind.CONSUMER : import_api.SpanKind.PRODUCER,
+  let captureSqs = sqsEnabled;
+  let captureSns = snsEnabled;
+  const unpatches = [];
+  const patch = (moduleName, className, guard, system) => {
+    const module2 = (0, import_safe_wrapper.resolveModuleSafe)(moduleName);
+    const Client = module2?.[className] ?? module2?.default?.[className];
+    if (typeof Client?.prototype?.send !== "function") return;
+    (0, import_safe_wrapper.applyIdempotentPatch)(guard, () => {
+      const original = Client.prototype.send;
+      const wrapped = function(command, ...args) {
+        if (!active || !(system === "aws.sqs" ? captureSqs : captureSns) || !command) return original.apply(this, [command, ...args]);
+        const commandName = command?.constructor?.name ?? "";
+        const allowed = system === "aws.sqs" ? ["SendMessageCommand", "SendMessageBatchCommand", "ReceiveMessageCommand"] : ["PublishCommand", "PublishBatchCommand"];
+        if (!allowed.includes(commandName)) return original.apply(this, [command, ...args]);
+        const operation = commandName.replace(/Command$/, "");
+        const receive = operation === "ReceiveMessage";
+        const destination = command.input?.QueueUrl ?? command.input?.TopicArn ?? command.input?.TargetArn ?? "unknown";
+        return (0, import_safe_wrapper.withSafeSpan)(
+          import_api.trace.getTracer(`@lynktrace/node-${system === "aws.sqs" ? "sqs" : "sns"}`),
+          `${system === "aws.sqs" ? "SQS" : "SNS"}.${operation}`,
+          {
+            kind: receive ? import_api.SpanKind.CONSUMER : import_api.SpanKind.PRODUCER,
             attributes: {
-              "messaging.system": "aws.sqs",
-              "messaging.destination": queueUrl,
-              "messaging.operation": isReceive ? "receive" : "send"
+              "messaging.system": system,
+              "messaging.destination": destination,
+              "messaging.operation": receive ? "receive" : "send"
             }
-          });
-          if (!isReceive && command.input) {
-            if (!command.input.MessageAttributes) command.input.MessageAttributes = {};
-            import_api.propagation.inject(import_api.trace.setSpan(import_api.context.active(), span), command.input.MessageAttributes, {
-              set: (carrier, key, value) => {
-                carrier[key] = { DataType: "String", StringValue: String(value) };
+          },
+          (span) => {
+            try {
+              if (!receive && command.input) {
+                const entries = command.input.Entries ?? command.input.PublishBatchRequestEntries;
+                if (Array.isArray(entries)) {
+                  for (const entry of entries) injectAttributes(entry, span);
+                } else injectAttributes(command.input, span);
               }
-            });
-          }
-          const promise = origSend.apply(this, [command, ...args]);
-          if (promise && typeof promise.then === "function") {
-            return promise.then(
-              (res) => {
-                try {
-                  span.setStatus({ code: import_api.SpanStatusCode.OK });
-                  span.end();
-                } catch {
-                }
-                return res;
-              },
-              (err) => {
-                try {
-                  span.recordException(err instanceof Error ? err : new Error(String(err)));
-                  span.setStatus({ code: import_api.SpanStatusCode.ERROR, message: err?.message ?? String(err) });
-                  span.end();
-                } catch {
-                }
-                throw err;
-              }
-            );
-          }
-          span.end();
-          return promise;
-        };
-        return () => {
-          SQSClient.prototype.send = origSend;
-        };
-      });
-    }
-  }
-  if (snsEnabled) {
-    const snsModule = (0, import_safe_wrapper.resolveModuleSafe)("@aws-sdk/client-sns");
-    const SNSClient = snsModule?.SNSClient ?? snsModule?.default?.SNSClient;
-    if (SNSClient?.prototype?.send) {
-      (0, import_safe_wrapper.applyIdempotentPatch)(SNS_GUARD, () => {
-        const origSend = SNSClient.prototype.send;
-        SNSClient.prototype.send = function pulseSnsSend(command, ...args) {
-          if (!active || !command) return origSend.apply(this, [command, ...args]);
-          const commandName = command?.constructor?.name ?? "";
-          if (commandName !== "PublishCommand") {
-            return origSend.apply(this, [command, ...args]);
-          }
-          const tracer = import_api.trace.getTracer("@lynktrace/node-sns");
-          const topicArn = command.input?.TopicArn ?? command.input?.TargetArn ?? "unknown";
-          const span = tracer.startSpan("SNS.Publish", {
-            kind: import_api.SpanKind.PRODUCER,
-            attributes: {
-              "messaging.system": "aws.sns",
-              "messaging.destination": topicArn,
-              "messaging.operation": "send"
+            } catch {
             }
-          });
-          if (command.input) {
-            if (!command.input.MessageAttributes) command.input.MessageAttributes = {};
-            import_api.propagation.inject(import_api.trace.setSpan(import_api.context.active(), span), command.input.MessageAttributes, {
-              set: (carrier, key, value) => {
-                carrier[key] = { DataType: "String", StringValue: String(value) };
-              }
-            });
+            return import_api.context.with(import_api.trace.setSpan(import_api.context.active(), span), () => original.apply(this, [command, ...args]));
           }
-          const promise = origSend.apply(this, [command, ...args]);
-          if (promise && typeof promise.then === "function") {
-            return promise.then(
-              (res) => {
-                try {
-                  span.setStatus({ code: import_api.SpanStatusCode.OK });
-                  span.end();
-                } catch {
-                }
-                return res;
-              },
-              (err) => {
-                try {
-                  span.recordException(err instanceof Error ? err : new Error(String(err)));
-                  span.setStatus({ code: import_api.SpanStatusCode.ERROR, message: err?.message ?? String(err) });
-                  span.end();
-                } catch {
-                }
-                throw err;
-              }
-            );
-          }
-          span.end();
-          return promise;
-        };
-        return () => {
-          SNSClient.prototype.send = origSend;
-        };
-      });
-    }
-  }
+        );
+      };
+      Client.prototype.send = wrapped;
+      let removed = false;
+      const unpatch = () => {
+        if (removed) return;
+        removed = true;
+        if (Client.prototype.send === wrapped) Client.prototype.send = original;
+        delete globalThis[guard];
+      };
+      unpatches.push(unpatch);
+      return unpatch;
+    });
+  };
+  if (sqsEnabled) patch("@aws-sdk/client-sqs", "SQSClient", SQS_GUARD, "aws.sqs");
+  if (snsEnabled) patch("@aws-sdk/client-sns", "SNSClient", SNS_GUARD, "aws.sns");
+  if (!unpatches.length) return null;
   return {
     enable: () => {
       active = true;
@@ -159,8 +108,16 @@ function createSqsSnsInstrumentation(sqsEnabled, snsEnabled) {
     disable: () => {
       active = false;
     },
+    isEnabled: () => active,
+    updateConfig: (sqs, sns) => {
+      captureSqs = sqs;
+      captureSns = sns;
+      if (sqs) patch("@aws-sdk/client-sqs", "SQSClient", SQS_GUARD, "aws.sqs");
+      if (sns) patch("@aws-sdk/client-sns", "SNSClient", SNS_GUARD, "aws.sns");
+    },
     teardown: () => {
       active = false;
+      for (const unpatch of unpatches) unpatch();
     }
   };
 }

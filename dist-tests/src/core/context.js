@@ -45,7 +45,6 @@ export function getTraceId() {
         if (traceId) {
             const store = getRequestContext();
             if (store && !store.traceId) {
-                ;
                 store.traceId = traceId;
             }
             return traceId;
@@ -65,7 +64,6 @@ export function getSpanId() {
         if (spanId) {
             const store = getRequestContext();
             if (store && !store.spanId) {
-                ;
                 store.spanId = spanId;
             }
             return spanId;
@@ -82,14 +80,14 @@ export function attachRequestContextToActiveSpan(store = getRequestContext()) {
     const spanContext = activeSpan.spanContext();
     if (spanContext) {
         if (!store.traceId && spanContext.traceId) {
-            ;
             store.traceId = spanContext.traceId;
         }
         if (!store.spanId && spanContext.spanId) {
-            ;
             store.spanId = spanContext.spanId;
         }
     }
+    if (activeSpan.isRecording?.() === false)
+        return;
     const tenantId = store.extra?.['tenantId'];
     const attributes = {
         [LYNKTRACE_CONTEXT_ATTRIBUTES.requestId]: store.requestId,
@@ -120,51 +118,56 @@ export function attachRequestContextToActiveSpan(store = getRequestContext()) {
  * No-op if called outside a context scope.
  */
 export function addBreadcrumb(input) {
-    const store = getRequestContext();
-    if (!store)
-        return;
-    let breadcrumb = {
-        timestamp: isoNow(),
-        category: input.category,
-        message: input.message,
-        level: input.level ?? Severity.Info,
-        type: input.type ?? 'default',
-        data: input.data,
-    };
-    const logger = getLogger();
-    const hint = input.data === undefined
-        ? { originalEvent: input }
-        : { originalEvent: input, data: input.data };
-    if (client.options?.beforeBreadcrumb) {
-        try {
-            const result = client.options.beforeBreadcrumb(breadcrumb, hint);
-            if (result === null)
-                return;
-            breadcrumb = result;
-        }
-        catch (error) {
-            logger.warn('beforeBreadcrumb threw', { error });
-        }
-    }
-    if (client.initialized) {
-        for (const plugin of client.plugins) {
-            if (!plugin.processBreadcrumb)
-                continue;
+    try {
+        if (!input || typeof input !== 'object')
+            return;
+        const store = getRequestContext();
+        if (!store)
+            return;
+        let breadcrumb = {
+            timestamp: isoNow(),
+            category: input.category,
+            message: input.message,
+            level: input.level ?? Severity.Info,
+            type: input.type ?? 'default',
+            data: input.data,
+        };
+        const logger = getLogger();
+        const hint = input.data === undefined
+            ? { originalEvent: input }
+            : { originalEvent: input, data: input.data };
+        if (client.options?.beforeBreadcrumb) {
             try {
-                const result = plugin.processBreadcrumb(breadcrumb, hint);
+                const result = client.options.beforeBreadcrumb(breadcrumb, hint);
                 if (result === null)
                     return;
                 breadcrumb = result;
             }
             catch (error) {
-                logger.warn('Plugin processBreadcrumb threw', {
-                    pluginName: plugin.meta.name,
-                    error,
-                });
+                logger.warn('beforeBreadcrumb threw', { error });
             }
         }
+        if (client.initialized) {
+            for (const plugin of client.plugins) {
+                if (!plugin.processBreadcrumb)
+                    continue;
+                try {
+                    const result = plugin.processBreadcrumb(breadcrumb, hint);
+                    if (result === null)
+                        return;
+                    breadcrumb = result;
+                }
+                catch (error) {
+                    logger.warn('Plugin processBreadcrumb threw', {
+                        pluginName: plugin.meta.name,
+                        error,
+                    });
+                }
+            }
+        }
+        store.breadcrumbs.push(breadcrumb);
     }
-    store.breadcrumbs.push(breadcrumb);
+    catch { }
 }
 /**
  * Get all breadcrumbs from the current request context.
@@ -200,7 +203,13 @@ export function createContextStore(requestId, maxBreadcrumbs, overrides) {
  * The context is automatically propagated through all async operations.
  */
 export function withContext(store, fn) {
-    const ctx = otelContext.active()
+    const current = otelContext.active();
+    if (contextStorage.getStore() === store && current.getValue(CONTEXT_STORE_KEY) === store &&
+        current.getValue(LEGACY_CONTEXT_STORE_KEY) === store) {
+        attachRequestContextToActiveSpan(store);
+        return fn();
+    }
+    const ctx = current
         .setValue(CONTEXT_STORE_KEY, store)
         .setValue(LEGACY_CONTEXT_STORE_KEY, store);
     return contextStorage.run(store, () => otelContext.with(ctx, () => {

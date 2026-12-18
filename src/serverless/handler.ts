@@ -15,6 +15,8 @@ export interface ServerlessHandlerOptions {
    * Default: true.
    */
   readonly captureErrors?: boolean
+  /** Await callbacks explicitly when default/rest parameters hide handler arity. */
+  readonly completionMode?: 'auto' | 'callback' | 'return'
   /**
    * Whether to automatically set `context.callbackWaitsForEmptyEventLoop = false`
    * on AWS Lambda context objects.
@@ -32,7 +34,7 @@ export type ServerlessHandler<TEvent = unknown, TContext = unknown, TResult = un
 const DEFAULT_FLUSH_TIMEOUT_MS = 1500
 
 /**
- * Wrap an AWS Lambda or serverless function handler to guarantee telemetry delivery.
+ * Wrap an AWS Lambda or serverless function handler for best-effort delivery.
  *
  * In serverless environments, background timers cannot flush events after the handler returns
  * because the hypervisor immediately freezes CPU execution.
@@ -53,12 +55,13 @@ export function wrapHandler<TEvent = unknown, TContext = unknown, TResult = unkn
   const setCallbackWaits = options.callbackWaitsForEmptyEventLoop ?? true
 
   return async (event: TEvent, context: TContext, callback?: unknown): Promise<TResult> => {
-    let requestId = generateId()
+    let requestId: string | undefined
     if (context && typeof context === 'object') {
       const ctxObj = context as Record<string, unknown>
-      if (typeof ctxObj['awsRequestId'] === 'string' && ctxObj['awsRequestId']) {
-        requestId = ctxObj['awsRequestId']
-      }
+      try {
+        const id = ctxObj['awsRequestId']
+        if (typeof id === 'string' && id) requestId = id.slice(0, 256)
+      } catch {}
       if (setCallbackWaits) {
         try {
           ctxObj.callbackWaitsForEmptyEventLoop = false
@@ -66,16 +69,20 @@ export function wrapHandler<TEvent = unknown, TContext = unknown, TResult = unkn
       }
     }
 
-    const store = createContextStore(requestId, 100, {
+    const store = createContextStore(requestId ?? generateId(), 100, {
       tags: { runtime: 'serverless' },
     })
 
     return withContext(store, async () => {
+      let hasError = false
+      let caughtError: unknown = null
+      let result: TResult | undefined
+
       try {
-        const result = await executeHandler(handler, event, context, callback)
-        await flushSafely(flushTimeoutMs)
-        return result
+        result = await executeHandler(handler, event, context, options.completionMode ?? (typeof callback === 'function' ? 'callback' : 'auto'))
       } catch (error) {
+        hasError = true
+        caughtError = error
         if (captureErrors) {
           try {
             captureException(error instanceof Error ? error : new Error(String(error)))
@@ -83,9 +90,26 @@ export function wrapHandler<TEvent = unknown, TContext = unknown, TResult = unkn
             getLogger().debug('Failed to capture serverless handler exception', { error: captureErr })
           }
         }
-        await flushSafely(flushTimeoutMs)
-        throw error
       }
+
+      // Flush telemetry before invoking callback or returning, so Lambda doesn't freeze the process prematurely
+      const budget = invocationFlushBudget(context, flushTimeoutMs)
+      if (budget > 0) await flushSafely(budget)
+
+      if (typeof callback === 'function') {
+        try {
+          if (hasError) {
+            ;(callback as Function)(caughtError)
+          } else {
+            ;(callback as Function)(null, result)
+          }
+        } catch {}
+      }
+
+      if (hasError) {
+        throw caughtError
+      }
+      return result as TResult
     })
   }
 }
@@ -94,17 +118,14 @@ function executeHandler<TEvent, TContext, TResult>(
   handler: ServerlessHandler<TEvent, TContext, TResult>,
   event: TEvent,
   context: TContext,
-  callback?: unknown,
+  completionMode: 'auto' | 'callback' | 'return' = 'auto',
 ): Promise<TResult> {
-  if (handler.length >= 3) {
+  if (completionMode === 'callback' || (completionMode === 'auto' && handler.length >= 3)) {
     return new Promise<TResult>((resolve, reject) => {
       let settled = false
       const cb = (err: unknown, res?: TResult) => {
         if (settled) return
         settled = true
-        if (typeof callback === 'function') {
-          try { (callback as Function)(err, res) } catch {}
-        }
         if (err) reject(err)
         else resolve(res as TResult)
       }
@@ -134,7 +155,20 @@ function executeHandler<TEvent, TContext, TResult>(
       }
     })
   }
-  return Promise.resolve(handler(event, context, callback))
+  return Promise.resolve(handler(event, context))
+}
+
+/** Reserve time for the runtime to serialize and return the handler result. */
+export function invocationFlushBudget(context: unknown, requested: number): number {
+  const limit = Number.isFinite(requested) ? Math.max(0, requested) : DEFAULT_FLUSH_TIMEOUT_MS
+  try {
+    const ctx = context as { getRemainingTimeInMillis?: () => number } | undefined
+    const remaining = ctx?.getRemainingTimeInMillis?.()
+    if (typeof remaining === 'number' && Number.isFinite(remaining)) {
+      return Math.max(0, Math.min(limit, Math.floor(remaining) - 100))
+    }
+  } catch { /* Non-Lambda contexts can expose unrelated properties. */ }
+  return limit
 }
 
 async function flushSafely(timeoutMs: number): Promise<void> {
@@ -144,7 +178,7 @@ async function flushSafely(timeoutMs: number): Promise<void> {
       timer = setTimeout(resolve, timeoutMs)
       timer.unref?.()
     })
-    await Promise.race([flush(), timeoutPromise])
+    await Promise.race([flush(timeoutMs), timeoutPromise])
   } catch (error) {
     getLogger().debug('Serverless flush timed out or failed', { error })
   } finally {

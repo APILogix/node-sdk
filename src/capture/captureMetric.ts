@@ -78,8 +78,12 @@ export function incrementCounter(
   tags?: Record<string, string> | undefined,
   unit?: string | undefined
 ): void {
-  if (!admitMetric(name, tags)) return
-  metricsRegistry.incrementCounter(name, value, { labels: tags ?? {}, unit })
+  try {
+    if (!admitMetric(name, tags)) return
+    metricsRegistry.incrementCounter(name, value, { labels: tags ?? {}, unit })
+  } catch (err) {
+    getLogger().warn('incrementCounter failed', { error: err, metricName: name })
+  }
 }
 
 /** Set a gauge metric to the given value. */
@@ -89,8 +93,12 @@ export function setGauge(
   tags?: Record<string, string> | undefined,
   unit?: string | undefined
 ): void {
-  if (!admitMetric(name, tags)) return
-  metricsRegistry.setGauge(name, value, { labels: tags ?? {}, unit })
+  try {
+    if (!admitMetric(name, tags)) return
+    metricsRegistry.setGauge(name, value, { labels: tags ?? {}, unit })
+  } catch (err) {
+    getLogger().warn('setGauge failed', { error: err, metricName: name })
+  }
 }
 
 /** Record a histogram value (e.g., latency, size) using OTel exponential histogram. */
@@ -100,8 +108,12 @@ export function recordHistogram(
   tags?: Record<string, string> | undefined,
   unit?: string | undefined
 ): void {
-  if (!admitMetric(name, tags)) return
-  metricsRegistry.recordHistogram(name, value, { labels: tags ?? {}, unit })
+  try {
+    if (!admitMetric(name, tags)) return
+    metricsRegistry.recordHistogram(name, value, { labels: tags ?? {}, unit })
+  } catch (err) {
+    getLogger().warn('recordHistogram failed', { error: err, metricName: name })
+  }
 }
 
 /**
@@ -114,6 +126,10 @@ export function addUpDownCounter(
   tags?: Record<string, string> | undefined,
   unit?: string | undefined
 ): void {
-  if (!admitMetric(name, tags)) return
-  metricsRegistry.addUpDownCounter(name, value, { labels: tags ?? {}, unit })
+  try {
+    if (!admitMetric(name, tags)) return
+    metricsRegistry.addUpDownCounter(name, value, { labels: tags ?? {}, unit })
+  } catch (err) {
+    getLogger().warn('addUpDownCounter failed', { error: err, metricName: name })
+  }
 }

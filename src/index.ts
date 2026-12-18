@@ -20,6 +20,7 @@
  */
 
 import { createRequire } from 'node:module'
+import { requireWithDiagnostics } from './utils/lazy-require.js'
 const _req = createRequire(import.meta.url)
 
 export { init } from './core/init.js'
@@ -53,6 +54,7 @@ import {
 import { startDbSpan, withDbSpan, withDbSpanSync } from './tracing/db-span.js'
 import { lynktraceMiddleware, lynktraceExpressErrorHandler, expressErrorHandler } from './instrumentation/express.js'
 import { lynktraceFastifyPlugin } from './instrumentation/fastify.js'
+import { LynkTraceDrizzleLogger } from './instrumentation/drizzle.js'
 import { wrapHandler } from './serverless/index.js'
 import type { SDKInitOptions, RemoteConfigResponse } from './types/config.js'
 
@@ -70,6 +72,11 @@ export type { ServerlessHandler, ServerlessHandlerOptions } from './serverless/i
 export { getConfig } from './core/config.js'
 export { SDKError } from './core/errors.js'
 export { SDK_NAME, SDK_VERSION } from './constants/version.js'
+export type { ResourceContext, ResourceValue } from './utils/resource-context.js'
+/** Safe immutable deployment snapshot; empty before successful resource initialization. */
+export function getResourceContext(): import('./utils/resource-context.js').ResourceContext {
+  return client.initialized ? client.resource ?? Object.freeze({}) : Object.freeze({})
+}
 
 // ─── Capture (the canonical event API) ──────────────────────────────────────
 
@@ -148,51 +155,51 @@ export { registerAutoInstrumentations } from './instrumentation/auto-instrument.
 export { registerEsmLoaderHooks } from './instrumentation/esm-loader.js'
 // Lazy framework instrumentation factory exports — loaded only when invoked
 export const createGraphQLInstrumentation = (...args: any[]) =>
-  _req('./instrumentation/graphql.js').createGraphQLInstrumentation(...args)
+  requireWithDiagnostics(_req, './instrumentation/graphql.js').createGraphQLInstrumentation(...args)
 export type { GraphQLInstrumentationOptions } from './instrumentation/graphql.js'
 
 export const createPrismaInstrumentation = (...args: any[]) =>
-  _req('./instrumentation/prisma.js').createPrismaInstrumentation(...args)
+  requireWithDiagnostics(_req, './instrumentation/prisma.js').createPrismaInstrumentation(...args)
 export const lynktracePrismaExtension = (...args: any[]) =>
-  _req('./instrumentation/prisma.js').lynktracePrismaExtension(...args)
+  requireWithDiagnostics(_req, './instrumentation/prisma.js').lynktracePrismaExtension(...args)
 export const instrumentPrismaClientInstance = (...args: any[]) =>
-  _req('./instrumentation/prisma.js').instrumentPrismaClientInstance(...args)
+  requireWithDiagnostics(_req, './instrumentation/prisma.js').instrumentPrismaClientInstance(...args)
 export type { PrismaInstrumentationOptions } from './instrumentation/prisma.js'
 
 export const createMongoDBInstrumentation = (...args: any[]) =>
-  _req('./instrumentation/mongodb.js').createMongoDBInstrumentation(...args)
+  requireWithDiagnostics(_req, './instrumentation/mongodb.js').createMongoDBInstrumentation(...args)
 export type { MongoDBInstrumentationOptions } from './instrumentation/mongodb.js'
 
 export const createMongooseInstrumentation = (...args: any[]) =>
-  _req('./instrumentation/mongoose.js').createMongooseInstrumentation(...args)
+  requireWithDiagnostics(_req, './instrumentation/mongoose.js').createMongooseInstrumentation(...args)
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const MongooseInstrumentation: any = new Proxy(function () {}, {
-  get: (_, p) => _req('./instrumentation/mongoose.js').MongooseInstrumentation[p],
-  construct: (_, args) => new (_req('./instrumentation/mongoose.js').MongooseInstrumentation)(...args),
+  get: (_, p) => requireWithDiagnostics(_req, './instrumentation/mongoose.js').MongooseInstrumentation[p],
+  construct: (_, args) => new (requireWithDiagnostics(_req, './instrumentation/mongoose.js').MongooseInstrumentation)(...args),
 })
 export const LynkTraceMongooseInstrumentation: any = MongooseInstrumentation
 export type { MongooseInstrumentationOptions } from './instrumentation/mongoose.js'
 
 export const createRedisInstrumentation = (...args: any[]) =>
-  _req('./instrumentation/redis.js').createRedisInstrumentation(...args)
+  requireWithDiagnostics(_req, './instrumentation/redis.js').createRedisInstrumentation(...args)
 export type { RedisInstrumentationOptions } from './instrumentation/redis.js'
 
 export const createBullMQInstrumentation = (...args: any[]) =>
-  _req('./instrumentation/bullmq.js').createBullMQInstrumentation(...args)
+  requireWithDiagnostics(_req, './instrumentation/bullmq.js').createBullMQInstrumentation(...args)
 export type { BullMQInstrumentationOptions } from './instrumentation/bullmq.js'
 
 export const createAxiosInstrumentation = (...args: any[]) =>
-  _req('./instrumentation/axios.js').createAxiosInstrumentation(...args)
+  requireWithDiagnostics(_req, './instrumentation/axios.js').createAxiosInstrumentation(...args)
 export type { AxiosInstrumentationOptions } from './instrumentation/axios.js'
 
 export const createPgInstrumentation = (...args: any[]) =>
-  _req('./instrumentation/pg.js').createPgInstrumentation(...args)
+  requireWithDiagnostics(_req, './instrumentation/pg.js').createPgInstrumentation(...args)
 export const patchPgPoolConnectOnce = (...args: any[]) =>
-  _req('./instrumentation/pg.js').patchPgPoolConnectOnce(...args)
+  requireWithDiagnostics(_req, './instrumentation/pg.js').patchPgPoolConnectOnce(...args)
 export type { PgInstrumentationOptions } from './instrumentation/pg.js'
 
 export const createMySQLInstrumentation = (...args: any[]) =>
-  _req('./instrumentation/mysql.js').createMySQLInstrumentation(...args)
+  requireWithDiagnostics(_req, './instrumentation/mysql.js').createMySQLInstrumentation(...args)
 export type { MySQLInstrumentationOptions } from './instrumentation/mysql.js'
 
 export { patchEventEmitter, unpatchEventEmitter } from './instrumentation/event-emitter-patch.js'
@@ -200,13 +207,7 @@ export { installHttpLifecycleGuard, uninstallHttpLifecycleGuard, isOtelInstrumen
 export { computeExclusiveDuration, SpanDurationTracker, spanDurationTracker } from './tracing/span-duration.js'
 export type { SpanInterval, DurationBreakdown } from './tracing/span-duration.js'
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const LynkTraceDrizzleLogger: any = new Proxy(function () {}, {
-  get: (_, p) => _req('./instrumentation/drizzle.js').LynkTraceDrizzleLogger[p],
-  construct: (_, args) => new (_req('./instrumentation/drizzle.js').LynkTraceDrizzleLogger)(...args),
-})
-export const createDrizzleInstrumentation = (...args: any[]) =>
-  _req('./instrumentation/drizzle.js').createDrizzleInstrumentation(...args)
+export { LynkTraceDrizzleLogger, createDrizzleInstrumentation } from './instrumentation/drizzle.js'
 export type { DrizzleInstrumentationOptions } from './instrumentation/drizzle.js'
 
 // ─── Logger control & enterprise integrations ──────────────────────────────
@@ -227,7 +228,7 @@ export {
 export type { Logger, LogFormat } from './utils/logger.js'
 export { createWinstonTransport, LynkTraceWinstonTransport } from './instrumentation/winston.js'
 export type { LynkTraceWinstonOptions } from './instrumentation/winston.js'
-export { createPinoStream, LynkTracePinoStream, pinoTraceMixin } from './instrumentation/pino.js'
+export { createPinoStream, createPinoHooks, LynkTracePinoStream, pinoTraceMixin } from './instrumentation/pino.js'
 export type { LynkTracePinoOptions } from './instrumentation/pino.js'
 export { LoggingSubsystem, LogRateLimiter } from './subsystems/logging-subsystem.js'
 
@@ -330,7 +331,7 @@ export function getHealth(): {
     totalReplayed: number
   }
   sourceMaps: { cacheSize: number; hitRate: number }
-  metrics: { histogramCount: number; counterCount: number; gaugeCount: number; totalFlushed: number }
+  metrics: { histogramCount: number; counterCount: number; gaugeCount: number; totalFlushed: number; totalRecorded: number }
 } {
   const memState = getSharedMemoryMonitor().getState()
   const sessionMgr = peekSessionManager()
@@ -350,9 +351,9 @@ export function getHealth(): {
 
   return {
     initialized: client.initialized,
-    circuitState: transportRoutes.length > 0
-      ? transportRoutes.map(route => route.circuitState).join(',')
-      : 'uninitialized',
+    circuitState: transportRoutes.length === 0 ? 'uninitialized'
+      : transportRoutes.some(route => route.circuitState === 'OPEN') ? 'OPEN'
+      : transportRoutes.some(route => route.circuitState === 'HALF_OPEN') ? 'HALF_OPEN' : 'CLOSED',
     queueSize: eventQueue.size() + routerQueueSize,
     queueDropped: eventQueue.getDroppedCount() + routerDropped,
     queueDeadLetter: eventQueue.getDeadLetterCount(),
@@ -411,6 +412,7 @@ export function getHealth(): {
       counterCount: metricsStats.otelStats?.counterCount ?? 0,
       gaugeCount: metricsStats.otelStats?.gaugeCount ?? 0,
       totalFlushed: metricsStats.totalFlushed,
+      totalRecorded: metricsStats.totalRecorded,
     },
   }
 }
@@ -457,10 +459,12 @@ export const LynkTrace = {
   getTraceId,
   getSpanId,
   getHealth,
+  getResourceContext,
   lynktraceMiddleware,
   expressErrorHandler: lynktraceExpressErrorHandler,
   lynktraceExpressErrorHandler,
   lynktraceFastifyPlugin,
+  LynkTraceDrizzleLogger,
 }
 
 

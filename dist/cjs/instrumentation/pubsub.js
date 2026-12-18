@@ -34,19 +34,39 @@ function createPubSubInstrumentation(enabled) {
     const origPublish = Topic.prototype.publishMessage;
     Topic.prototype.publishMessage = function pulsePubSubPublish(message, ...args) {
       if (!active || !message) return origPublish.apply(this, [message, ...args]);
-      const tracer = import_api.trace.getTracer("@lynktrace/node-pubsub");
-      const topicName = this.name ?? "unknown";
-      const span = tracer.startSpan(`pubsub.publish ${topicName}`, {
-        kind: import_api.SpanKind.PRODUCER,
-        attributes: {
-          "messaging.system": "gcp.pubsub",
-          "messaging.destination": topicName,
-          "messaging.operation": "send"
+      let span;
+      try {
+        const tracer = import_api.trace.getTracer("@lynktrace/node-pubsub");
+        const topicName = this?.name ?? "unknown";
+        span = tracer.startSpan(`pubsub.publish ${topicName}`, {
+          kind: import_api.SpanKind.PRODUCER,
+          attributes: {
+            "messaging.system": "gcp.pubsub",
+            "messaging.destination": topicName,
+            "messaging.operation": "send"
+          }
+        });
+        if (typeof message === "object" && !Object.isFrozen(message)) {
+          if (!message.attributes) message.attributes = {};
         }
-      });
-      if (!message.attributes) message.attributes = {};
-      import_api.propagation.inject(import_api.trace.setSpan(import_api.context.active(), span), message.attributes);
-      const promise = origPublish.apply(this, [message, ...args]);
+        if (message.attributes && typeof message.attributes === "object" && !Object.isFrozen(message.attributes)) {
+          import_api.propagation.inject(import_api.trace.setSpan(import_api.context.active(), span), message.attributes);
+        }
+      } catch {
+      }
+      if (!span) return origPublish.apply(this, [message, ...args]);
+      let promise;
+      try {
+        promise = origPublish.apply(this, [message, ...args]);
+      } catch (syncErr) {
+        try {
+          span.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+          span.setStatus({ code: import_api.SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) });
+          span.end();
+        } catch {
+        }
+        throw syncErr;
+      }
       if (promise && typeof promise.then === "function") {
         return promise.then(
           (messageId) => {

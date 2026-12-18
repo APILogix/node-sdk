@@ -33,23 +33,36 @@ export function isSensitiveRedisKey(key) {
     const boundedKey = typeof key === 'string' ? key.slice(0, 256) : String(key ?? '').slice(0, 256);
     return SENSITIVE_KEY_PATTERNS.some(pat => pat.test(boundedKey));
 }
+function safeRedisStr(val) {
+    if (val == null)
+        return '';
+    if (typeof val === 'string')
+        return val;
+    try {
+        return String(val);
+    }
+    catch {
+        return '[Unserializable]';
+    }
+}
 export function createRedisStatementSerializer(keyPolicy = 'sanitized-key', captureBody = true) {
     return (cmdName, cmdArgs) => {
-        const upperCmd = typeof cmdName === 'string' ? cmdName.toUpperCase() : String(cmdName);
+        const safeCmd = safeRedisStr(cmdName);
+        const upperCmd = safeCmd.toUpperCase();
         // Security invariant: AUTH, CONFIG SET/GET must NEVER expose passwords or configs
         if (upperCmd === 'AUTH') {
             return 'AUTH [REDACTED]';
         }
-        if (upperCmd.startsWith('CONFIG SET') || (upperCmd === 'CONFIG' && String(cmdArgs?.[0]).toUpperCase() === 'SET')) {
+        if (upperCmd.startsWith('CONFIG SET') || (upperCmd === 'CONFIG' && safeRedisStr(cmdArgs?.[0]).toUpperCase() === 'SET')) {
             return 'CONFIG SET [REDACTED]';
         }
         if (keyPolicy === 'command-only' || !captureBody) {
-            return cmdName;
+            return safeCmd;
         }
         if (!Array.isArray(cmdArgs) || cmdArgs.length === 0) {
-            return cmdName;
+            return safeCmd;
         }
-        const rawKey = String(cmdArgs[0] ?? '').slice(0, 256);
+        const rawKey = safeRedisStr(cmdArgs[0]).slice(0, 256);
         let formattedKey = rawKey;
         if (keyPolicy === 'hash') {
             const hash = crypto.createHash('sha256').update(rawKey).digest('hex').substring(0, 12);

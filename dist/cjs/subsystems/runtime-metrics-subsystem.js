@@ -49,7 +49,9 @@ const RUNTIME_METRIC_NAMES = {
   rss: "runtime.memory.rss",
   arrayBuffers: "runtime.memory.array_buffers",
   // Active Handles & Event Loop
+  /** @deprecated Legacy metric name; collection now reports public active resources. */
   handles: "runtime.handles.active",
+  resources: "runtime.resources.active",
   eventLoopLag: "runtime.eventloop.lag",
   eventLoopUtilization: "runtime.eventloop.utilization",
   eventLoopLagP50: "runtime.eventloop.lag.p50",
@@ -88,23 +90,14 @@ function decodeGcKind(kind) {
     if (Number.isNaN(num)) return kind;
     kind = num;
   }
-  const {
-    NODE_PERFORMANCE_GC_MAJOR = 4,
-    NODE_PERFORMANCE_GC_MINOR = 1,
-    NODE_PERFORMANCE_GC_MINOR_MARK_SWEEP = 2,
-    NODE_PERFORMANCE_GC_INCREMENTAL = 8,
-    NODE_PERFORMANCE_GC_WEAKCB = 16
-  } = import_node_perf_hooks.constants || {};
   switch (kind) {
-    case NODE_PERFORMANCE_GC_MINOR:
+    case import_node_perf_hooks.constants.NODE_PERFORMANCE_GC_MINOR:
       return "scavenge";
-    case NODE_PERFORMANCE_GC_MINOR_MARK_SWEEP:
-      return "minor_mark_sweep";
-    case NODE_PERFORMANCE_GC_MAJOR:
+    case import_node_perf_hooks.constants.NODE_PERFORMANCE_GC_MAJOR:
       return "mark_sweep_compact";
-    case NODE_PERFORMANCE_GC_INCREMENTAL:
+    case import_node_perf_hooks.constants.NODE_PERFORMANCE_GC_INCREMENTAL:
       return "incremental";
-    case NODE_PERFORMANCE_GC_WEAKCB:
+    case import_node_perf_hooks.constants.NODE_PERFORMANCE_GC_WEAKCB:
       return "weak_callback";
     default:
       return `gc_${kind}`;
@@ -141,14 +134,34 @@ class RuntimeMetricsSubsystem {
     this.enabled = config.features?.runtimeMetrics ?? true;
     this.eventLoopMonitoring = config.features?.eventLoopMonitoring ?? true;
     this.gcMonitoring = config.features?.gcMonitoring ?? true;
-    if (config.metrics?.pushIntervalMs) {
+    if (typeof config.metrics?.pushIntervalMs === "number" && Number.isFinite(config.metrics.pushIntervalMs) && config.metrics.pushIntervalMs > 0) {
       this.intervalMs = config.metrics.pushIntervalMs;
     }
-    if (config.metrics?.eventLoopResolutionMs) {
+    if (typeof config.metrics?.eventLoopResolutionMs === "number" && Number.isFinite(config.metrics.eventLoopResolutionMs) && config.metrics.eventLoopResolutionMs > 0) {
       this.eventLoopResolutionMs = config.metrics.eventLoopResolutionMs;
     }
     if (this.enabled) {
       if (this.timer) {
+        if (!this.eventLoopMonitoring && this.lagHistogram) {
+          try {
+            this.lagHistogram.disable();
+          } catch {
+          }
+          this.lagHistogram = null;
+        } else if (this.eventLoopMonitoring && !this.lagHistogram) {
+          try {
+            this.lagHistogram = (0, import_node_perf_hooks.monitorEventLoopDelay)({ resolution: this.eventLoopResolutionMs });
+            this.lagHistogram.enable();
+          } catch {
+          }
+        }
+        if (!this.gcMonitoring && this.gcObserver) {
+          try {
+            this.gcObserver.disconnect();
+          } catch {
+          }
+          this.gcObserver = null;
+        }
         this.restartTimer();
       } else {
         this.start();
@@ -174,7 +187,7 @@ class RuntimeMetricsSubsystem {
   }
   start(options) {
     if (options) {
-      if (options.intervalMs) this.intervalMs = options.intervalMs;
+      if (typeof options.intervalMs === "number" && Number.isFinite(options.intervalMs) && options.intervalMs > 0) this.intervalMs = options.intervalMs;
       if (options.enabled !== void 0) this.enabled = options.enabled;
       if (options.eventLoopMonitoring !== void 0) this.eventLoopMonitoring = options.eventLoopMonitoring;
       if (options.gcMonitoring !== void 0) this.gcMonitoring = options.gcMonitoring;
@@ -268,13 +281,14 @@ class RuntimeMetricsSubsystem {
       this.gcObserver = null;
     }
     this.previousElu = null;
+    this.lastHeapUsedForGc = 0;
   }
   collect() {
     if (!this.enabled) return;
     if (import_killswitch_engine.KillswitchEngine.getInstance()?.isKilled("disableMetrics")) return;
     try {
       const mem = process.memoryUsage();
-      this.lastHeapUsedForGc = mem.heapUsed;
+      this.lastHeapUsedForGc = Math.max(this.lastHeapUsedForGc, mem.heapUsed);
       (0, import_captureMetric.setGauge)(RUNTIME_METRIC_NAMES.heapUsed, mem.heapUsed, void 0, "bytes");
       (0, import_captureMetric.setGauge)(RUNTIME_METRIC_NAMES.heapTotal, mem.heapTotal, void 0, "bytes");
       (0, import_captureMetric.setGauge)(RUNTIME_METRIC_NAMES.rss, mem.rss, void 0, "bytes");
@@ -288,11 +302,8 @@ class RuntimeMetricsSubsystem {
       } catch {
       }
       try {
-        if (typeof process._getActiveHandles === "function") {
-          const handles = process._getActiveHandles();
-          if (Array.isArray(handles)) {
-            (0, import_captureMetric.setGauge)(RUNTIME_METRIC_NAMES.handles, handles.length, void 0, "1");
-          }
+        if (typeof process.getActiveResourcesInfo === "function") {
+          (0, import_captureMetric.setGauge)(RUNTIME_METRIC_NAMES.resources, process.getActiveResourcesInfo().length, void 0, "1");
         }
       } catch {
       }

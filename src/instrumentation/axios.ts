@@ -97,12 +97,25 @@ export function createAxiosInstrumentation(
   const logger = getLogger()
   const requestInterceptorPatchers: Array<() => void> = []
   const responseInterceptorPatchers: Array<() => void> = []
+  let generation = 0
+  let pending: Promise<void> | undefined
 
-  async function setup(): Promise<void> {
+  function setup(): Promise<void> {
+    if (pending) return pending
+    if (requestInterceptorPatchers.length) return Promise.resolve()
+    const current = generation
+    pending = install(current).finally(() => {
+      if (current === generation) pending = undefined
+    })
+    return pending
+  }
+
+  async function install(current: number): Promise<void> {
     if (typeof globalThis === 'undefined') return
 
     try {
       const axiosModules = await loadAxiosInstances()
+      if (current !== generation) return
       if (axiosModules.length === 0) {
         logger.debug('Axios not found, skipping instrumentation')
         return
@@ -127,79 +140,105 @@ export function createAxiosInstrumentation(
       if (patchTargets.length === 0) return
 
       for (const target of patchTargets) {
-        const originalRequest = target['request'] as (this: unknown, config: AxiosRequestConfig) => Promise<AxiosResponseLike>
+        const originalRequest = target['request'] as (this: unknown, ...args: unknown[]) => Promise<AxiosResponseLike>
 
-        const patchedRequest = async function (this: unknown, config: AxiosRequestConfig) {
-          const span = AXIOS_TRACER.startSpan(`HTTP ${config.method?.toUpperCase() ?? 'REQUEST'}`, {
-            kind: SpanKind.CLIENT,
-            attributes: {
-              'http.method': config.method?.toUpperCase() ?? 'GET',
-              'http.url': buildUrl(config.baseURL ?? '', config.url ?? ''),
-              'http.host': extractHost(config.baseURL ?? config.url ?? ''),
-              'http.scheme': extractScheme(config.baseURL ?? config.url ?? ''),
-              'http.user_agent': 'axios',
-              'http.axios.request_timeout': config.timeout ?? options.requestTimeout,
-            },
-          })
-
-          if (!config.headers) {
-            config.headers = {}
+        const patchedRequest = async function (this: unknown, ...reqArgs: unknown[]) {
+          const first = reqArgs[0]
+          const second = reqArgs[1]
+          let config: AxiosRequestConfig
+          if (typeof first === 'string' || first instanceof URL) {
+            const cfgObj = (second && typeof second === 'object') ? (second as AxiosRequestConfig) : {}
+            config = { ...cfgObj, url: String(first) }
+          } else if (first && typeof first === 'object') {
+            config = first as AxiosRequestConfig
+          } else {
+            config = {}
           }
 
-          if (captureHeaders && config.headers && typeof config.headers === 'object') {
-            try {
-              span.setAttribute('http.request.headers', safeJsonStringify(scrubAxiosHeaders(config.headers)))
-            } catch {
-              // Fail-open: never block request on header serialization
-            }
-          }
-
-          if (options.captureRequestData && config.params) {
-            try {
-              span.setAttribute('http.request.query', safeJsonStringify(config.params).slice(0, options.maxBodySize))
-            } catch {
-              // Fail-open
-            }
-          }
-
-          const activeContext = trace
-            .setSpan(context.active(), span)
-            .setValue(SUPPRESS_INNER_HTTP_LYNKTRACE, true)
-            .setValue(SUPPRESS_INNER_HTTP, true)
-
-          // W3C Trace Context Propagation:
-          // Inject traceparent and tracestate into outbound Axios request headers using the active OTel context.
-          // Respect existing headers and do not overwrite an explicitly supplied valid propagation header.
-          let hasExplicitTraceparent = false
-          if (config.headers) {
-            const h = config.headers as any
-            if (typeof h.has === 'function') {
-              hasExplicitTraceparent = Boolean(h.has('traceparent') || h.has('Traceparent'))
-            } else if (typeof h.get === 'function') {
-              hasExplicitTraceparent = h.get('traceparent') != null || h.get('Traceparent') != null
-            } else if (typeof h === 'object') {
-              hasExplicitTraceparent = Object.keys(h).some(
-                k => k.toLowerCase() === 'traceparent' && h[k] != null
-              )
-            }
-          }
-
-          if (!hasExplicitTraceparent) {
-            propagation.inject(activeContext, config.headers, {
-              set(carrier: any, key: string, value: string) {
-                if (!carrier) return
-                if (typeof carrier.set === 'function') {
-                  carrier.set(key, value)
-                } else {
-                  carrier[key] = value
-                }
+          let span: ReturnType<typeof AXIOS_TRACER.startSpan> | undefined
+          let activeContext = context.active()
+          try {
+            const rawUrl = config.url != null ? String(config.url) : ''
+            const rawBase = config.baseURL != null ? String(config.baseURL) : ''
+            span = AXIOS_TRACER.startSpan(`HTTP ${config.method?.toUpperCase() ?? 'REQUEST'}`, {
+              kind: SpanKind.CLIENT,
+              attributes: {
+                'http.method': config.method?.toUpperCase() ?? 'GET',
+                'http.url': buildUrl(rawBase, rawUrl),
+                'http.host': extractHost(rawBase || rawUrl),
+                'http.scheme': extractScheme(rawBase || rawUrl),
+                'http.user_agent': 'axios',
+                'http.axios.request_timeout': config.timeout ?? options.requestTimeout,
               },
             })
+
+            if (!config.headers && !Object.isFrozen(config)) {
+              config.headers = {}
+            }
+
+            if (captureHeaders && config.headers && typeof config.headers === 'object') {
+              try {
+                span.setAttribute('http.request.headers', safeJsonStringify(scrubAxiosHeaders(config.headers)))
+              } catch {
+                // Fail-open: never block request on header serialization
+              }
+            }
+
+            if (options.captureRequestData && config.params) {
+              try {
+                span.setAttribute('http.request.query', safeJsonStringify(config.params).slice(0, options.maxBodySize))
+              } catch {
+                // Fail-open
+              }
+            }
+
+            activeContext = trace
+              .setSpan(context.active(), span)
+              .setValue(SUPPRESS_INNER_HTTP_LYNKTRACE, true)
+              .setValue(SUPPRESS_INNER_HTTP, true)
+
+            let hasExplicitTraceparent = false
+            if (config.headers) {
+              const h = config.headers as any
+              if (typeof h.has === 'function') {
+                hasExplicitTraceparent = Boolean(h.has('traceparent') || h.has('Traceparent'))
+              } else if (typeof h.get === 'function') {
+                hasExplicitTraceparent = h.get('traceparent') != null || h.get('Traceparent') != null
+              } else if (typeof h === 'object') {
+                hasExplicitTraceparent = Object.keys(h).some(
+                  k => k.toLowerCase() === 'traceparent' && h[k] != null
+                )
+              }
+            }
+
+            if (!hasExplicitTraceparent && config.headers && typeof config.headers === 'object' && !Object.isFrozen(config.headers)) {
+              propagation.inject(activeContext, config.headers, {
+                set(carrier: any, key: string, value: string) {
+                  if (!carrier) return
+                  try {
+                    if (typeof carrier.set === 'function') {
+                      carrier.set(key, value)
+                    } else if (!Object.isFrozen(carrier)) {
+                      carrier[key] = value
+                    }
+                  } catch {
+                    // Fail-open on read-only header carriers
+                  }
+                },
+              })
+            }
+          } catch {
+            // Fail-open: instrumentation setup must never crash user HTTP call
           }
+
+          if (!span) {
+            return originalRequest.apply(this, reqArgs)
+          }
+
           return context.with(activeContext, async () => {
             let response: AxiosResponseLike
             try {
-              response = await originalRequest.call(this, config)
+              response = await originalRequest.apply(this, reqArgs)
             } catch (error: unknown) {
               try {
                 span.setStatus({
@@ -269,6 +308,8 @@ export function createAxiosInstrumentation(
   }
 
   function teardown(): void {
+    generation++
+    pending = undefined
     for (const patcher of requestInterceptorPatchers) {
       try { patcher() } catch { /* ignore */ }
     }

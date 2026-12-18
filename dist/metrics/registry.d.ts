@@ -67,6 +67,7 @@ declare class MetricsRegistry {
     private readonly defaultMaxCardinality;
     private initialized;
     private totalFlushed;
+    private totalRecorded;
     private totalDropped;
     private registeredMetrics;
     constructor(options?: MetricRegistryOptions);
@@ -89,6 +90,7 @@ declare class MetricsRegistry {
         initialized: boolean;
         registeredMetrics: number;
         totalFlushed: number;
+        totalRecorded: number;
         totalDropped: number;
         cardinalityStats: ReturnType<typeof cardinalityGovernor.getStats>;
         otelStats?: {

@@ -329,6 +329,7 @@ export class LoadShedder {
     this.totalAdmitted = 0
     this.groupsAdmitted = 0
     this.groupsShed = 0
+    this.seenGroups.clear()
     this.groupTracker.clear()
   }
 }

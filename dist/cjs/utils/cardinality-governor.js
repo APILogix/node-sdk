@@ -102,7 +102,8 @@ class CardinalityGovernor {
   sanitizeAttributes(metricName, attributes) {
     const result = {};
     let dimensionCount = 0;
-    for (const [key, value] of Object.entries(attributes)) {
+    const sortedEntries = Object.entries(attributes).sort(([a], [b]) => a.localeCompare(b));
+    for (const [key, value] of sortedEntries) {
       if (this.blockedAttributes.has(key)) {
         this.blockedAttributeCount++;
         continue;

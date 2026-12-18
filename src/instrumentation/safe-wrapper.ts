@@ -19,34 +19,135 @@ interface GlobalTeardownState {
   [TEARDOWN_REGISTRY]?: Array<() => void | Promise<void>>
 }
 
+const esmModules = new Map<string, any>()
+const ESM_DRIVER_MODULES = new Set(['kafkajs', 'amqplib', 'dynamodb', 'cassandra', 'elasticsearch', 'mssql',
+  'sqlite', 'typeorm', 'mikroorm', 'sequelize', 'knex', 'pubsub', 'grpc', 'sqs_sns'])
+
+type DeferredInstrumentation = (() => void) & {
+  enable?: () => void
+  disable?: () => void
+  isEnabled?: () => boolean
+  updateConfig?: (...args: any[]) => void
+}
+
+/** Retry custom driver patches against the real ESM namespace as it loads. */
+export function deferModuleInstrumentation(
+  name: string,
+  factory: () => any,
+  onReady: (instance: any) => void,
+): DeferredInstrumentation {
+  // Disabled factories (e.g. bootstrap DNS) and non-driver factories must not
+  // install interception hooks merely because they intentionally return null.
+  if (!ESM_DRIVER_MODULES.has(name)) return () => {}
+  const candidates = ({ pubsub: ['@google-cloud/pubsub'], grpc: ['@grpc/grpc-js'],
+    mikroorm: ['@mikro-orm/core'], dynamodb: ['@aws-sdk/client-dynamodb'],
+    cassandra: ['cassandra-driver'], elasticsearch: ['@elastic/elasticsearch', '@opensearch-project/opensearch'],
+    sqlite: ['better-sqlite3', 'sqlite3'],
+    sqs_sns: ['@aws-sdk/client-sqs', '@aws-sdk/client-sns'],
+  } as Record<string, string[]>)[name] ?? [name]
+  const requirements = [createRequire(process.cwd() + '/package.json'), createRequire(import.meta.url)]
+  const moduleNames = candidates.filter(moduleName => requirements.some(requireModule => {
+    try { requireModule.resolve(moduleName); return true } catch (error: any) {
+      // Packages with import-only exports still need native ESM interception.
+      return error?.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED'
+    }
+  }))
+  if (moduleNames.length === 0) return () => {}
+  // Absolute entrypoints also avoid IITM's package-name separator comparison
+  // for scoped packages on Windows ("@aws-sdk/client-sqs" versus "\\").
+  const entryNames = new Map<string, string>()
+  for (const moduleName of moduleNames) {
+    for (const requirement of requirements) {
+      try { entryNames.set(requirement.resolve(moduleName), moduleName) } catch {}
+    }
+  }
+  const instances: any[] = []
+  const activatedModules = new Set<string>()
+  let active = true
+  let stopped = false
+  let pendingConfig: any[] | undefined
+  const activate = () => {
+    if (stopped || !active) return
+    const pending = moduleNames.filter(name => esmModules.has(name) && !activatedModules.has(name))
+    if (!pending.length) return
+    try {
+      const instance = factory()
+      if (instance) {
+        if (pendingConfig) instance.updateConfig?.(...pendingConfig)
+        instances.push(instance)
+        for (const moduleName of pending) activatedModules.add(moduleName)
+        onReady(instance)
+      }
+      else getLogger().warn(`ESM driver '${name}' loaded but could not be instrumented`)
+    } catch (error) {
+      getLogger().warn(`ESM driver '${name}' instrumentation failed`, { error })
+    }
+  }
+  try {
+    const { Hook } = createRequire(import.meta.url)('import-in-the-middle')
+    const hook = new Hook([...moduleNames, ...entryNames.keys()], (exports: any, moduleName: string) => {
+      esmModules.set(entryNames.get(moduleName) ?? moduleName, exports)
+      activate()
+    })
+    const stop: DeferredInstrumentation = () => {
+      stopped = true
+      hook.unhook()
+      for (const instance of instances) {
+        instance?.disable?.()
+        instance?.teardown?.()
+      }
+      for (const name of moduleNames) esmModules.delete(name)
+    }
+    stop.enable = () => { active = true; activate(); for (const instance of instances) instance?.enable?.() }
+    stop.disable = () => { active = false; for (const instance of instances) instance?.disable?.() }
+    stop.isEnabled = () => active && !stopped
+    stop.updateConfig = (...args) => {
+      pendingConfig = args
+      for (const instance of instances) instance.updateConfig?.(...args)
+    }
+    return stop
+  } catch (error) {
+    getLogger().warn(`Unable to install ESM instrumentation hook for '${name}'`, { error })
+    return () => {}
+  }
+}
+
 /**
  * Safely resolves an optional dependency from the host application's working
  * directory or local module resolution without throwing MODULE_NOT_FOUND.
  */
-export function resolveModuleSafe(moduleName: string, force = false): any | null {
+export function resolveModuleSafe(moduleName: string, force = true): any | null {
+  if (esmModules.has(moduleName)) return esmModules.get(moduleName)
   try {
     const cwdRequire = createRequire(process.cwd() + '/package.json')
-    const resolved = cwdRequire.resolve(moduleName)
-    if (cwdRequire.cache && cwdRequire.cache[resolved]) {
-      return cwdRequire.cache[resolved].exports
-    }
-    if (force) {
-      return cwdRequire(moduleName)
-    }
-  } catch {
     try {
-      const localRequire = createRequire(import.meta.url)
+      const resolved = cwdRequire.resolve(moduleName)
+      if (cwdRequire.cache && cwdRequire.cache[resolved]) {
+        return cwdRequire.cache[resolved].exports
+      }
+    } catch {}
+    if (force) {
+      try {
+        return cwdRequire(moduleName)
+      } catch {}
+    }
+  } catch {}
+
+  try {
+    const localRequire = createRequire(import.meta.url)
+    try {
       const resolved = localRequire.resolve(moduleName)
       if (localRequire.cache && localRequire.cache[resolved]) {
         return localRequire.cache[resolved].exports
       }
-      if (force) {
+    } catch {}
+    if (force) {
+      try {
         return localRequire(moduleName)
-      }
-    } catch {
-      return null
+      } catch {}
     }
-  }
+  } catch {}
+
   return null
 }
 
@@ -122,7 +223,26 @@ export function withSafeSpan<T>(
   options: SpanOptions,
   execute: (span: Span) => T,
 ): T {
-  const span = tracer.startSpan(name, options)
+  let span: Span | undefined
+  try {
+    span = tracer.startSpan(name, options)
+  } catch {
+    // Fail-open: if span creation throws, run the user operation uninstrumented.
+    const noopSpan = {
+      spanContext: () => ({ traceId: '', spanId: '', traceFlags: 0 }),
+      setAttribute: () => noopSpan,
+      setAttributes: () => noopSpan,
+      addEvent: () => noopSpan,
+      addLink: () => noopSpan,
+      addLinks: () => noopSpan,
+      setStatus: () => noopSpan,
+      updateName: () => noopSpan,
+      end: () => {},
+      isRecording: () => false,
+      recordException: () => {},
+    } as unknown as Span
+    return execute(noopSpan)
+  }
   try {
     const result = execute(span)
     if (result && typeof (result as any).then === 'function') {

@@ -19,6 +19,8 @@
  * - Bounded cache growth
  * - Async-safe symbolication (no event-loop blocking)
  */
+import type { LookupAddress } from 'node:dns';
+import type { LookupFunction } from 'node:net';
 import type { StackFrame } from '../types/event.js';
 interface SourceMapResolverOptions {
     /** Additional directories to search for source maps. */
@@ -31,10 +33,26 @@ interface SourceMapResolverOptions {
     embedSourceContent?: boolean;
     /** Cache TTL in milliseconds. Default: 300000 (5 minutes). */
     cacheTtlMs?: number;
+    /** Bounds DNS, connection and streaming body reads together. Maximum: 5000ms. */
+    remoteTimeoutMs?: number;
 }
+interface SourceMapNetworkDependencies {
+    /** Injectable DNS and HTTP boundaries for controlled environments/tests. */
+    lookup?: (hostname: string) => Promise<readonly LookupAddress[]>;
+    fetchImpl?: typeof fetch;
+}
+/** Permit public unicast destinations, including correctly classified IPv4-mapped IPv6. */
+export declare function isPublicSourceMapAddress(address: string): boolean;
+/** The socket connects only to the validated answers, never a second DNS lookup. */
+export declare function createSourceMapLookup(hostname: string, addresses: readonly LookupAddress[]): LookupFunction;
 declare class SourceMapResolver {
+    private readonly network;
     private cache;
     private loadingPromises;
+    private sourceMapUrls;
+    private discoveryPromises;
+    private discoveryReads;
+    private generation;
     private sourceMapPaths;
     private allowRemoteSourceMaps;
     private maxCacheSize;
@@ -44,6 +62,8 @@ declare class SourceMapResolver {
     private hits;
     private misses;
     private errors;
+    private remoteTimeoutMs;
+    constructor(network?: SourceMapNetworkDependencies);
     configure(options?: SourceMapResolverOptions): void;
     /**
      * Resolve source maps for all stack frames in an error.
@@ -60,6 +80,8 @@ declare class SourceMapResolver {
         misses: number;
         errors: number;
         hitRate: number;
+        discoveryReads: number;
+        discoveryCacheSize: number;
     };
     /**
      * Clear the source map cache.
@@ -71,8 +93,11 @@ declare class SourceMapResolver {
     reset(): void;
     private resolveFrame;
     private findSourceMapUrl;
+    private discoverSourceMapUrl;
     private loadSourceMap;
     private doLoadSourceMap;
+    private readBoundedMapFile;
+    private readRemoteSourceMap;
     /**
      * Look up the original location for a generated position using
      * source-map-js's SourceMapConsumer — handles all VLQ decoding,
@@ -98,3 +123,4 @@ declare class SourceMapResolver {
 export declare const sourceMapResolver: SourceMapResolver;
 export { SourceMapResolver };
 export type { SourceMapResolverOptions };
+export type { SourceMapNetworkDependencies };

@@ -82,7 +82,10 @@ export class AdaptivePressureMonitor {
         }
         this.gcWindowStart = Date.now();
         this.timer = setInterval(() => {
-            this.poll();
+            try {
+                this.poll();
+            }
+            catch { }
         }, this.pollIntervalMs);
         this.timer.unref();
     }
@@ -208,7 +211,13 @@ export class AdaptivePressureMonitor {
                 effectiveLimitMb: 1024,
                 effectiveUtilization: 0,
             };
-        const queueUtil = this.getQueueUtilization();
+        let queueUtil = 0;
+        try {
+            queueUtil = this.getQueueUtilization();
+        }
+        catch {
+            queueUtil = 0;
+        }
         // Score each individual signal
         const memoryScore = scoreMemory(memoryState.effectiveUtilization, memoryState.level);
         const lagScore = scoreLag(currentLagMs);

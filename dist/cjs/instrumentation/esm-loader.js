@@ -1,5 +1,5 @@
-const { pathToFileURL } = require('node:url');
 "use strict";
+const { pathToFileURL } = require('node:url');
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -34,7 +34,6 @@ __export(esm_loader_exports, {
 });
 module.exports = __toCommonJS(esm_loader_exports);
 var nodeModule = __toESM(require("node:module"), 1);
-var import_register_hooks = require("import-in-the-middle/register-hooks.mjs");
 var import_logger = require("../utils/logger.js");
 const import_meta = { url: pathToFileURL(__filename).href };
 const ESM_HOOKS_APPLIED = /* @__PURE__ */ Symbol.for("lynktrace.esm-loader-hooks.applied");
@@ -46,12 +45,17 @@ function registerEsmLoaderHooks() {
   }
   const logger = (0, import_logger.getLogger)();
   try {
-    if (typeof import_register_hooks.supportsSyncHooks === "function" && (0, import_register_hooks.supportsSyncHooks)()) {
-      (0, import_register_hooks.register)();
-      g[ESM_HOOKS_APPLIED] = true;
-      g[ESM_HOOKS_APPLIED_LEGACY] = true;
-      logger.debug("Registered synchronous in-thread ESM loader hooks via import-in-the-middle");
-      return true;
+    try {
+      const req = nodeModule.createRequire(import_meta.url);
+      const iitm = req("import-in-the-middle/register-hooks.mjs");
+      if (typeof iitm?.supportsSyncHooks === "function" && iitm.supportsSyncHooks()) {
+        iitm.register();
+        g[ESM_HOOKS_APPLIED] = true;
+        g[ESM_HOOKS_APPLIED_LEGACY] = true;
+        logger.debug("Registered synchronous in-thread ESM loader hooks via import-in-the-middle");
+        return true;
+      }
+    } catch {
     }
     const registerFn = nodeModule.register;
     if (typeof registerFn === "function") {
@@ -64,7 +68,7 @@ function registerEsmLoaderHooks() {
     logger.debug("ESM loader hooks not supported by current Node.js runtime version");
     return false;
   } catch (err) {
-    logger.debug("Failed to register ESM loader hooks", { error: String(err) });
+    logger.warn("Failed to register ESM loader hooks", { error: String(err) });
     return false;
   }
 }

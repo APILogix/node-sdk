@@ -51,7 +51,11 @@ async function saveConfigCache(apiKey, response) {
   if (!apiKey || !response.config) return;
   try {
     const dir = getCacheDir();
-    await (0, import_promises.mkdir)(dir, { recursive: true });
+    try {
+      await (0, import_promises.mkdir)(dir, { mode: 448 });
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
     const payload = {
       version: 1,
       cachedAt: (/* @__PURE__ */ new Date()).toISOString(),

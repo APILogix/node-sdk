@@ -17,6 +17,7 @@ export declare class ProfilingSubsystem {
     private coolingTimer;
     private continuousChunkStartTime;
     private isContinuousRunning;
+    private continuousStart;
     private isCooling;
     private readonly activeTracesInChunk;
     private constructor();

@@ -10,9 +10,9 @@ export interface ContextStore {
     /** Unique request identifier. */
     readonly requestId: string;
     /** OpenTelemetry trace ID at context creation time. Prefer getTraceId(). */
-    readonly traceId?: string | undefined;
+    traceId?: string | undefined;
     /** OpenTelemetry span ID at context creation time. Prefer getSpanId(). */
-    readonly spanId?: string | undefined;
+    spanId?: string | undefined;
     /** User identifier for user-scoped telemetry. */
     readonly userId?: string | undefined;
     /** Session identifier. */

@@ -18,6 +18,7 @@ var __copyProps = (to, from, except, desc) => {
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var handler_exports = {};
 __export(handler_exports, {
+  invocationFlushBudget: () => invocationFlushBudget,
   wrapHandler: () => wrapHandler
 });
 module.exports = __toCommonJS(handler_exports);
@@ -32,11 +33,13 @@ function wrapHandler(handler, options = {}) {
   const captureErrors = options.captureErrors ?? true;
   const setCallbackWaits = options.callbackWaitsForEmptyEventLoop ?? true;
   return async (event, context, callback) => {
-    let requestId = (0, import_uuid.generateId)();
+    let requestId;
     if (context && typeof context === "object") {
       const ctxObj = context;
-      if (typeof ctxObj["awsRequestId"] === "string" && ctxObj["awsRequestId"]) {
-        requestId = ctxObj["awsRequestId"];
+      try {
+        const id = ctxObj["awsRequestId"];
+        if (typeof id === "string" && id) requestId = id.slice(0, 256);
+      } catch {
       }
       if (setCallbackWaits) {
         try {
@@ -45,15 +48,18 @@ function wrapHandler(handler, options = {}) {
         }
       }
     }
-    const store = (0, import_context.createContextStore)(requestId, 100, {
+    const store = (0, import_context.createContextStore)(requestId ?? (0, import_uuid.generateId)(), 100, {
       tags: { runtime: "serverless" }
     });
     return (0, import_context.withContext)(store, async () => {
+      let hasError = false;
+      let caughtError = null;
+      let result;
       try {
-        const result = await executeHandler(handler, event, context, callback);
-        await flushSafely(flushTimeoutMs);
-        return result;
+        result = await executeHandler(handler, event, context, options.completionMode ?? (typeof callback === "function" ? "callback" : "auto"));
       } catch (error) {
+        hasError = true;
+        caughtError = error;
         if (captureErrors) {
           try {
             (0, import_captureException.captureException)(error instanceof Error ? error : new Error(String(error)));
@@ -61,25 +67,35 @@ function wrapHandler(handler, options = {}) {
             (0, import_logger.getLogger)().debug("Failed to capture serverless handler exception", { error: captureErr });
           }
         }
-        await flushSafely(flushTimeoutMs);
-        throw error;
       }
+      const budget = invocationFlushBudget(context, flushTimeoutMs);
+      if (budget > 0) await flushSafely(budget);
+      if (typeof callback === "function") {
+        try {
+          if (hasError) {
+            ;
+            callback(caughtError);
+          } else {
+            ;
+            callback(null, result);
+          }
+        } catch {
+        }
+      }
+      if (hasError) {
+        throw caughtError;
+      }
+      return result;
     });
   };
 }
-function executeHandler(handler, event, context, callback) {
-  if (handler.length >= 3) {
+function executeHandler(handler, event, context, completionMode = "auto") {
+  if (completionMode === "callback" || completionMode === "auto" && handler.length >= 3) {
     return new Promise((resolve, reject) => {
       let settled = false;
       const cb = (err, res) => {
         if (settled) return;
         settled = true;
-        if (typeof callback === "function") {
-          try {
-            callback(err, res);
-          } catch {
-          }
-        }
         if (err) reject(err);
         else resolve(res);
       };
@@ -110,7 +126,19 @@ function executeHandler(handler, event, context, callback) {
       }
     });
   }
-  return Promise.resolve(handler(event, context, callback));
+  return Promise.resolve(handler(event, context));
+}
+function invocationFlushBudget(context, requested) {
+  const limit = Number.isFinite(requested) ? Math.max(0, requested) : DEFAULT_FLUSH_TIMEOUT_MS;
+  try {
+    const ctx = context;
+    const remaining = ctx?.getRemainingTimeInMillis?.();
+    if (typeof remaining === "number" && Number.isFinite(remaining)) {
+      return Math.max(0, Math.min(limit, Math.floor(remaining) - 100));
+    }
+  } catch {
+  }
+  return limit;
 }
 async function flushSafely(timeoutMs) {
   let timer;
@@ -119,7 +147,7 @@ async function flushSafely(timeoutMs) {
       timer = setTimeout(resolve, timeoutMs);
       timer.unref?.();
     });
-    await Promise.race([(0, import_lifecycle.flush)(), timeoutPromise]);
+    await Promise.race([(0, import_lifecycle.flush)(timeoutMs), timeoutPromise]);
   } catch (error) {
     (0, import_logger.getLogger)().debug("Serverless flush timed out or failed", { error });
   } finally {
@@ -128,5 +156,6 @@ async function flushSafely(timeoutMs) {
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
+  invocationFlushBudget,
   wrapHandler
 });

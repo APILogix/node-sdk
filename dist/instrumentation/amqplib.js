@@ -34,32 +34,48 @@ export function createAMQPInstrumentation(enabled, _options, _captureConfig) {
                     // 1. Hook publish
                     const origPublish = ch.publish;
                     if (typeof origPublish === 'function') {
-                        ch.publish = function pulsePublish(exchange, routingKey, content, options = {}) {
+                        ch.publish = function pulsePublish(exchange, routingKey, content, options, ...rest) {
                             if (!active)
-                                return origPublish.call(this, exchange, routingKey, content, options);
-                            const tracer = trace.getTracer('@lynktrace/node-amqplib');
-                            const span = tracer.startSpan(`amqp.publish ${exchange || 'default'}`, {
-                                kind: SpanKind.PRODUCER,
-                                attributes: {
-                                    'messaging.system': 'rabbitmq',
-                                    'messaging.destination': exchange || 'default',
-                                    'messaging.rabbitmq.routing_key': routingKey,
-                                    'messaging.message_payload_size_bytes': Buffer.isBuffer(content) ? content.length : 0,
-                                },
-                            });
-                            if (!options.headers)
-                                options.headers = {};
-                            propagation.inject(trace.setSpan(context.active(), span), options.headers);
+                                return origPublish.apply(this, [exchange, routingKey, content, options, ...rest]);
+                            let span;
+                            let nextOptions = options;
                             try {
-                                const res = origPublish.call(this, exchange, routingKey, content, options);
-                                span.setStatus({ code: SpanStatusCode.OK });
-                                span.end();
+                                const tracer = trace.getTracer('@lynktrace/node-amqplib');
+                                span = tracer.startSpan(`amqp.publish ${exchange || 'default'}`, {
+                                    kind: SpanKind.PRODUCER,
+                                    attributes: {
+                                        'messaging.system': 'rabbitmq',
+                                        'messaging.destination': exchange || 'default',
+                                        'messaging.rabbitmq.routing_key': routingKey,
+                                        'messaging.message_payload_size_bytes': Buffer.isBuffer(content) ? content.length : 0,
+                                    },
+                                });
+                                const baseOpts = (options && typeof options === 'object') ? options : {};
+                                const headers = (baseOpts.headers && typeof baseOpts.headers === 'object' && !Object.isFrozen(baseOpts.headers))
+                                    ? baseOpts.headers
+                                    : { ...(baseOpts.headers ?? {}) };
+                                propagation.inject(trace.setSpan(context.active(), span), headers);
+                                nextOptions = Object.isFrozen(baseOpts) ? { ...baseOpts, headers } : (baseOpts.headers = headers, baseOpts);
+                            }
+                            catch { }
+                            if (!span)
+                                return origPublish.apply(this, [exchange, routingKey, content, options, ...rest]);
+                            try {
+                                const res = origPublish.apply(this, [exchange, routingKey, content, nextOptions, ...rest]);
+                                try {
+                                    span.setStatus({ code: SpanStatusCode.OK });
+                                    span.end();
+                                }
+                                catch { }
                                 return res;
                             }
                             catch (err) {
-                                span.recordException(err instanceof Error ? err : new Error(String(err)));
-                                span.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) });
-                                span.end();
+                                try {
+                                    span.recordException(err instanceof Error ? err : new Error(String(err)));
+                                    span.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) });
+                                    span.end();
+                                }
+                                catch { }
                                 throw err;
                             }
                         };
@@ -67,31 +83,47 @@ export function createAMQPInstrumentation(enabled, _options, _captureConfig) {
                     // 2. Hook sendToQueue
                     const origSendToQueue = ch.sendToQueue;
                     if (typeof origSendToQueue === 'function') {
-                        ch.sendToQueue = function pulseSendToQueue(queue, content, options = {}) {
+                        ch.sendToQueue = function pulseSendToQueue(queue, content, options, ...rest) {
                             if (!active)
-                                return origSendToQueue.call(this, queue, content, options);
-                            const tracer = trace.getTracer('@lynktrace/node-amqplib');
-                            const span = tracer.startSpan(`amqp.send ${queue}`, {
-                                kind: SpanKind.PRODUCER,
-                                attributes: {
-                                    'messaging.system': 'rabbitmq',
-                                    'messaging.destination': queue,
-                                    'messaging.message_payload_size_bytes': Buffer.isBuffer(content) ? content.length : 0,
-                                },
-                            });
-                            if (!options.headers)
-                                options.headers = {};
-                            propagation.inject(trace.setSpan(context.active(), span), options.headers);
+                                return origSendToQueue.apply(this, [queue, content, options, ...rest]);
+                            let span;
+                            let nextOptions = options;
                             try {
-                                const res = origSendToQueue.call(this, queue, content, options);
-                                span.setStatus({ code: SpanStatusCode.OK });
-                                span.end();
+                                const tracer = trace.getTracer('@lynktrace/node-amqplib');
+                                span = tracer.startSpan(`amqp.send ${queue}`, {
+                                    kind: SpanKind.PRODUCER,
+                                    attributes: {
+                                        'messaging.system': 'rabbitmq',
+                                        'messaging.destination': queue,
+                                        'messaging.message_payload_size_bytes': Buffer.isBuffer(content) ? content.length : 0,
+                                    },
+                                });
+                                const baseOpts = (options && typeof options === 'object') ? options : {};
+                                const headers = (baseOpts.headers && typeof baseOpts.headers === 'object' && !Object.isFrozen(baseOpts.headers))
+                                    ? baseOpts.headers
+                                    : { ...(baseOpts.headers ?? {}) };
+                                propagation.inject(trace.setSpan(context.active(), span), headers);
+                                nextOptions = Object.isFrozen(baseOpts) ? { ...baseOpts, headers } : (baseOpts.headers = headers, baseOpts);
+                            }
+                            catch { }
+                            if (!span)
+                                return origSendToQueue.apply(this, [queue, content, options, ...rest]);
+                            try {
+                                const res = origSendToQueue.apply(this, [queue, content, nextOptions, ...rest]);
+                                try {
+                                    span.setStatus({ code: SpanStatusCode.OK });
+                                    span.end();
+                                }
+                                catch { }
                                 return res;
                             }
                             catch (err) {
-                                span.recordException(err instanceof Error ? err : new Error(String(err)));
-                                span.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) });
-                                span.end();
+                                try {
+                                    span.recordException(err instanceof Error ? err : new Error(String(err)));
+                                    span.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) });
+                                    span.end();
+                                }
+                                catch { }
                                 throw err;
                             }
                         };
@@ -103,24 +135,30 @@ export function createAMQPInstrumentation(enabled, _options, _captureConfig) {
                             if (!active || typeof onMessage !== 'function') {
                                 return origConsume.call(this, queue, onMessage, options);
                             }
-                            const wrappedOnMessage = function pulseOnMessage(msg) {
+                            const wrappedOnMessage = function pulseOnMessage(msg, ...msgArgs) {
                                 if (!msg)
-                                    return onMessage(msg);
-                                const tracer = trace.getTracer('@lynktrace/node-amqplib');
+                                    return onMessage.apply(this, [msg, ...msgArgs]);
+                                let span;
                                 let extractedContext = context.active();
-                                if (msg.properties?.headers) {
-                                    extractedContext = propagation.extract(extractedContext, msg.properties.headers);
-                                }
-                                const span = tracer.startSpan(`amqp.consume ${queue}`, {
-                                    kind: SpanKind.CONSUMER,
-                                    attributes: {
-                                        'messaging.system': 'rabbitmq',
-                                        'messaging.destination': queue,
-                                        'messaging.message_payload_size_bytes': Buffer.isBuffer(msg.content) ? msg.content.length : 0,
-                                    },
-                                }, extractedContext);
                                 try {
-                                    const res = context.with(trace.setSpan(extractedContext, span), () => onMessage(msg));
+                                    const tracer = trace.getTracer('@lynktrace/node-amqplib');
+                                    if (msg.properties?.headers) {
+                                        extractedContext = propagation.extract(extractedContext, msg.properties.headers);
+                                    }
+                                    span = tracer.startSpan(`amqp.consume ${queue}`, {
+                                        kind: SpanKind.CONSUMER,
+                                        attributes: {
+                                            'messaging.system': 'rabbitmq',
+                                            'messaging.destination': queue,
+                                            'messaging.message_payload_size_bytes': Buffer.isBuffer(msg.content) ? msg.content.length : 0,
+                                        },
+                                    }, extractedContext);
+                                }
+                                catch { }
+                                if (!span)
+                                    return onMessage.apply(this, [msg, ...msgArgs]);
+                                try {
+                                    const res = context.with(trace.setSpan(extractedContext, span), () => onMessage.apply(this, [msg, ...msgArgs]));
                                     if (res && typeof res.then === 'function') {
                                         return res.then((val) => {
                                             span.setStatus({ code: SpanStatusCode.OK });

@@ -34,7 +34,7 @@ export { ProfilingSubsystem } from './subsystems/profiling-subsystem.js';
 export { CronSubsystem } from './subsystems/cron-subsystem.js';
 // ─── Diagnostics & observability of the SDK itself ──────────────────────────
 export { EventLoopLagMonitor } from './utils/event-loop-lag.js';
-export { detectResources, detectOtelResource } from './utils/resource-detector.js';
+export { detectResources, detectResourcesAsync, detectOtelResource } from './utils/resource-detector.js';
 export { QuotaController, quotaController } from './core/quota-controller.js';
 export { LoadShedder, loadShedder } from './transport/load-shedder.js';
 export { AdaptivePressureMonitor, adaptivePressure } from './utils/adaptive-pressure.js';
@@ -53,6 +53,7 @@ export { LynkTraceSpan } from './tracing/span.js';
 export { getLogger, jsonLogger, setLogFormat, getLogFormat, NonBlockingStreamWriter, stdoutDrainer, stderrDrainer, getLoggerWriterStats, } from './utils/logger.js';
 export { LogRateLimiter } from './subsystems/logging-subsystem.js';
 export { createWinstonTransport, LynkTraceWinstonTransport } from './instrumentation/winston.js';
-export { createPinoStream, LynkTracePinoStream, pinoTraceMixin } from './instrumentation/pino.js';
+export { createPinoStream, createPinoHooks, LynkTracePinoStream, pinoTraceMixin } from './instrumentation/pino.js';
+export { getAsyncHookStats } from './utils/observe-async-result.js';
 export { REMOTE_CONFIG_SCHEMA_VERSION } from './types/config.js';
 export { RuntimeMetricsSubsystem, RUNTIME_METRIC_NAMES } from './subsystems/runtime-metrics-subsystem.js';

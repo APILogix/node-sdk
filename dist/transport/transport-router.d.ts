@@ -54,7 +54,7 @@ export declare class TransportRouter {
         batchedEvents: Readonly<Record<EnterpriseRoute, number>>;
         droppedEvents: readonly QueueDropInfo[];
     };
-    flushAll(): Promise<void>;
+    flushAll(timeoutMs?: number): Promise<void>;
     /**
      * Drain every per-route queue and return the residual events.
      *
@@ -70,8 +70,8 @@ export declare class TransportRouter {
      */
     drainAllQueues(): SDKEvent[];
     /** Snapshot queued, retrying, and active batches for a synchronous exit hook. */
-    drainAllForExit(): SDKEvent[];
-    shutdown(): Promise<SDKEvent[]>;
+    drainAllForExit(preserveQueues?: boolean): SDKEvent[];
+    shutdown(budgetMs?: number): Promise<SDKEvent[]>;
     static reset(): Promise<void>;
     private buildRuntime;
     private createConnectionManager;

@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { hostname } from 'node:os';
+import { captureResourceOverrides, removeResourceAuthValue, resolveResourceContext } from '../utils/resource-context.js';
 import { RingBuffer } from './ring-buffer.js';
 import { SDKError } from './errors.js';
 import { ConfigManager } from './config-manager.js';
@@ -17,7 +19,11 @@ class SDKClient {
     optionsValue = null;
     pluginRegistry = [];
     eventProcessorRegistry = [];
-    disabledBeforeSendHooks = new WeakSet();
+    disabledBeforeSendHooksUntil = new WeakMap();
+    beforeSendTimeoutCount = 0;
+    detectedResource = Object.freeze({});
+    localResource = Object.freeze({});
+    resourceValue = null;
     metadataValue = Object.freeze({
         sdkName: SDK_NAME,
         sdkVersion: SDK_VERSION,
@@ -29,6 +35,7 @@ class SDKClient {
         projectId: 'unknown-project',
         environment: 'production',
         release: '0.0.0-unknown',
+        serverName: hostname(),
     });
     breadcrumbBuffer = new RingBuffer(100);
     constructor() { }
@@ -65,6 +72,13 @@ class SDKClient {
     get metadata() {
         return this.metadataValue;
     }
+    get resource() { return this.resourceValue; }
+    setDetectedResource(resource) {
+        this.detectedResource = removeResourceAuthValue(resource, this.apiKeyValue ?? '');
+        const config = this.remoteConfig;
+        if (config)
+            this.applyRemoteIdentity(config);
+    }
     get plugins() {
         return this.pluginRegistry;
     }
@@ -78,6 +92,9 @@ class SDKClient {
         this.optionsValue = options;
         this.apiKeyValue = options.apiKey;
         this.initIdentityValue = createInitIdentity(options);
+        this.localResource = removeResourceAuthValue(captureResourceOverrides(options), options.apiKey);
+        this.detectedResource = Object.freeze({});
+        this.resourceValue = null;
         const applicationPackage = resolveApplicationPackage(options);
         this.metadataValue = Object.freeze({
             sdkName: SDK_NAME,
@@ -90,6 +107,7 @@ class SDKClient {
             projectId: this.metadataValue.projectId,
             environment: 'production',
             release: applicationPackage.version,
+            serverName: hostname(),
         });
     }
     /**
@@ -99,11 +117,20 @@ class SDKClient {
      * package.json, environment variables, or any other fallback.
      */
     applyRemoteIdentity(config) {
+        this.resourceValue = removeResourceAuthValue(resolveResourceContext(this.detectedResource, this.localResource, config.sdk), this.apiKeyValue ?? '');
+        const resource = this.resourceValue;
+        const stringValue = (key) => typeof resource[key] === 'string' ? resource[key] : undefined;
+        const { region: _region, cloudProvider: _provider, serviceName: _service, serviceVersion: _version, ...previous } = this.metadataValue;
         this.metadataValue = Object.freeze({
-            ...this.metadataValue,
+            ...previous,
             projectId: config.sdk.projectId,
-            environment: config.sdk.environment,
+            environment: stringValue('deployment.environment.name') ?? 'unknown',
             release: config.sdk.release,
+            serverName: stringValue('host.name') ?? 'unknown',
+            ...(stringValue('cloud.region') ? { region: stringValue('cloud.region') } : {}),
+            ...(stringValue('cloud.provider') ? { cloudProvider: stringValue('cloud.provider') } : {}),
+            ...(stringValue('service.name') ? { serviceName: stringValue('service.name') } : {}),
+            ...(stringValue('service.version') ? { serviceVersion: stringValue('service.version') } : {}),
         });
     }
     markInitialized() {
@@ -128,10 +155,14 @@ class SDKClient {
         this.initIdentityValue = null;
         this.pendingInitIdentityValue = null;
         this.optionsValue = null;
+        this.detectedResource = Object.freeze({});
+        this.localResource = Object.freeze({});
+        this.resourceValue = null;
         this.singleFlight.reset();
         this.pluginRegistry.length = 0;
         this.eventProcessorRegistry.length = 0;
-        this.disabledBeforeSendHooks = new WeakSet();
+        this.disabledBeforeSendHooksUntil = new WeakMap();
+        this.beforeSendTimeoutCount = 0;
         this.breadcrumbBuffer.clear();
     }
     getApiKey() {
@@ -191,10 +222,24 @@ class SDKClient {
             this.eventProcessorRegistry.splice(index, 1);
     }
     isBeforeSendHookDisabled(hook) {
-        return this.disabledBeforeSendHooks.has(hook);
+        const disabledUntil = this.disabledBeforeSendHooksUntil.get(hook);
+        if (!disabledUntil)
+            return false;
+        if (Date.now() >= disabledUntil) {
+            this.disabledBeforeSendHooksUntil.delete(hook);
+            return false;
+        }
+        return true;
     }
-    disableBeforeSendHook(hook) {
-        this.disabledBeforeSendHooks.add(hook);
+    disableBeforeSendHook(hook, cooldownMs = 30_000) {
+        this.disabledBeforeSendHooksUntil.set(hook, Date.now() + cooldownMs);
+        this.beforeSendTimeoutCount++;
+    }
+    enableBeforeSendHook(hook) {
+        this.disabledBeforeSendHooksUntil.delete(hook);
+    }
+    getBeforeSendTimeoutCount() {
+        return this.beforeSendTimeoutCount;
     }
     initBreadcrumbs(capacity) {
         this.breadcrumbBuffer = new RingBuffer(capacity);
@@ -202,7 +247,15 @@ class SDKClient {
 }
 export const client = SDKClient.getInstance();
 function createInitIdentity(options) {
-    return createHash('sha256').update(options.apiKey).digest('hex');
+    const attributes = options.resourceAttributes
+        ? Object.fromEntries(Object.keys(options.resourceAttributes).sort().map(key => [key, options.resourceAttributes[key]])) : undefined;
+    return createHash('sha256').update(options.apiKey).update(JSON.stringify({
+        environment: options.environment, region: options.region, serverName: options.serverName,
+        resourceAttributes: attributes, resourceDetection: {
+            cloudMetadata: options.resourceDetection?.cloudMetadata !== false,
+            timeoutMs: options.resourceDetection?.timeoutMs ?? 300,
+        },
+    })).digest('hex');
 }
 function deepFreeze(value) {
     if (value && typeof value === 'object') {

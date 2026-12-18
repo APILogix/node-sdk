@@ -19,6 +19,7 @@ import { context } from '@opentelemetry/api';
 import { suppressTracing } from '@opentelemetry/core';
 import { EntitlementGate } from '../core/entitlement-gate.js';
 /** Default timeout for in-flight cron monitors (5 minutes). */
+const MAX_IN_FLIGHT_MONITORS = 1024;
 const DEFAULT_MONITOR_TIMEOUT_MS = 5 * 60 * 1000;
 export class CronSubsystem {
     static instance = null;
@@ -58,7 +59,10 @@ export class CronSubsystem {
         if (this.destroyed || !EntitlementGate.isAllowed('crons'))
             return;
         const logger = getLogger();
-        if (status === 'in_progress') {
+        // Keep forwarding check-ins when the local watchdog budget is full.
+        if (status === 'in_progress' && (this.inFlight.size < MAX_IN_FLIGHT_MONITORS || this.inFlight.has(monitorSlug))) {
+            const timeoutMs = this.monitorTimeoutMs;
+            const environment = options?.environment ?? this.metadata.environment;
             // Track in-flight monitor with timeout
             const existing = this.inFlight.get(monitorSlug);
             if (existing?.timeoutHandle) {
@@ -70,7 +74,7 @@ export class CronSubsystem {
                         this.inFlight.delete(monitorSlug);
                         return;
                     }
-                    logger.warn(`[CronSubsystem] Monitor '${monitorSlug}' timed out after ${this.monitorTimeoutMs}ms`);
+                    logger.warn(`[CronSubsystem] Monitor '${monitorSlug}' timed out after ${timeoutMs}ms`);
                     this.inFlight.delete(monitorSlug);
                     // Emit an error check-in for the timeout. Same environment
                     // fallback as the completion path below — a timed-out monitor
@@ -84,13 +88,16 @@ export class CronSubsystem {
                         timestamp: now,
                         timestampIso: iso,
                         clientTimestamp: iso,
-                        duration: this.monitorTimeoutMs,
-                        environment: options?.environment ?? this.metadata.environment,
+                        duration: timeoutMs,
+                        environment,
                         metadata: this.metadata,
                     };
-                    this.emitter(timeoutEvent);
+                    try {
+                        this.emitter(timeoutEvent);
+                    }
+                    catch { }
                 });
-            }, this.monitorTimeoutMs);
+            }, timeoutMs);
             if (typeof timeoutHandle === 'object' && 'unref' in timeoutHandle) {
                 ;
                 timeoutHandle.unref();
@@ -101,7 +108,7 @@ export class CronSubsystem {
                 timeoutHandle,
             });
         }
-        else {
+        else if (status !== 'in_progress') {
             // Completing a monitor — clear in-flight tracking
             const existing = this.inFlight.get(monitorSlug);
             if (existing) {
@@ -123,7 +130,12 @@ export class CronSubsystem {
             environment: options?.environment ?? this.metadata.environment,
             metadata: this.metadata,
         };
-        this.emitter(event);
+        try {
+            this.emitter(event);
+        }
+        catch {
+            logger.warn('[CronSubsystem] Check-in delivery failed');
+        }
         logger.info(`[CronSubsystem] Check-in: ${monitorSlug} → ${status}`);
     }
     /**
@@ -139,7 +151,7 @@ export class CronSubsystem {
         if (diff.featuresChanged && !newConfig.features.crons) {
             this.stop();
         }
-        if (newConfig.crons?.timeoutMs) {
+        if (typeof newConfig.crons?.timeoutMs === 'number' && Number.isFinite(newConfig.crons.timeoutMs) && newConfig.crons.timeoutMs > 0) {
             this.monitorTimeoutMs = newConfig.crons.timeoutMs;
         }
     }

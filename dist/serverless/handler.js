@@ -5,7 +5,7 @@ import { generateId } from '../utils/uuid.js';
 import { getLogger } from '../utils/logger.js';
 const DEFAULT_FLUSH_TIMEOUT_MS = 1500;
 /**
- * Wrap an AWS Lambda or serverless function handler to guarantee telemetry delivery.
+ * Wrap an AWS Lambda or serverless function handler for best-effort delivery.
  *
  * In serverless environments, background timers cannot flush events after the handler returns
  * because the hypervisor immediately freezes CPU execution.
@@ -22,12 +22,15 @@ export function wrapHandler(handler, options = {}) {
     const captureErrors = options.captureErrors ?? true;
     const setCallbackWaits = options.callbackWaitsForEmptyEventLoop ?? true;
     return async (event, context, callback) => {
-        let requestId = generateId();
+        let requestId;
         if (context && typeof context === 'object') {
             const ctxObj = context;
-            if (typeof ctxObj['awsRequestId'] === 'string' && ctxObj['awsRequestId']) {
-                requestId = ctxObj['awsRequestId'];
+            try {
+                const id = ctxObj['awsRequestId'];
+                if (typeof id === 'string' && id)
+                    requestId = id.slice(0, 256);
             }
+            catch { }
             if (setCallbackWaits) {
                 try {
                     ctxObj.callbackWaitsForEmptyEventLoop = false;
@@ -35,16 +38,19 @@ export function wrapHandler(handler, options = {}) {
                 catch { }
             }
         }
-        const store = createContextStore(requestId, 100, {
+        const store = createContextStore(requestId ?? generateId(), 100, {
             tags: { runtime: 'serverless' },
         });
         return withContext(store, async () => {
+            let hasError = false;
+            let caughtError = null;
+            let result;
             try {
-                const result = await executeHandler(handler, event, context, callback);
-                await flushSafely(flushTimeoutMs);
-                return result;
+                result = await executeHandler(handler, event, context, options.completionMode ?? (typeof callback === 'function' ? 'callback' : 'auto'));
             }
             catch (error) {
+                hasError = true;
+                caughtError = error;
                 if (captureErrors) {
                     try {
                         captureException(error instanceof Error ? error : new Error(String(error)));
@@ -53,26 +59,39 @@ export function wrapHandler(handler, options = {}) {
                         getLogger().debug('Failed to capture serverless handler exception', { error: captureErr });
                     }
                 }
-                await flushSafely(flushTimeoutMs);
-                throw error;
             }
+            // Flush telemetry before invoking callback or returning, so Lambda doesn't freeze the process prematurely
+            const budget = invocationFlushBudget(context, flushTimeoutMs);
+            if (budget > 0)
+                await flushSafely(budget);
+            if (typeof callback === 'function') {
+                try {
+                    if (hasError) {
+                        ;
+                        callback(caughtError);
+                    }
+                    else {
+                        ;
+                        callback(null, result);
+                    }
+                }
+                catch { }
+            }
+            if (hasError) {
+                throw caughtError;
+            }
+            return result;
         });
     };
 }
-function executeHandler(handler, event, context, callback) {
-    if (handler.length >= 3) {
+function executeHandler(handler, event, context, completionMode = 'auto') {
+    if (completionMode === 'callback' || (completionMode === 'auto' && handler.length >= 3)) {
         return new Promise((resolve, reject) => {
             let settled = false;
             const cb = (err, res) => {
                 if (settled)
                     return;
                 settled = true;
-                if (typeof callback === 'function') {
-                    try {
-                        callback(err, res);
-                    }
-                    catch { }
-                }
                 if (err)
                     reject(err);
                 else
@@ -103,7 +122,20 @@ function executeHandler(handler, event, context, callback) {
             }
         });
     }
-    return Promise.resolve(handler(event, context, callback));
+    return Promise.resolve(handler(event, context));
+}
+/** Reserve time for the runtime to serialize and return the handler result. */
+export function invocationFlushBudget(context, requested) {
+    const limit = Number.isFinite(requested) ? Math.max(0, requested) : DEFAULT_FLUSH_TIMEOUT_MS;
+    try {
+        const ctx = context;
+        const remaining = ctx?.getRemainingTimeInMillis?.();
+        if (typeof remaining === 'number' && Number.isFinite(remaining)) {
+            return Math.max(0, Math.min(limit, Math.floor(remaining) - 100));
+        }
+    }
+    catch { /* Non-Lambda contexts can expose unrelated properties. */ }
+    return limit;
 }
 async function flushSafely(timeoutMs) {
     let timer;
@@ -112,7 +144,7 @@ async function flushSafely(timeoutMs) {
             timer = setTimeout(resolve, timeoutMs);
             timer.unref?.();
         });
-        await Promise.race([flush(), timeoutPromise]);
+        await Promise.race([flush(timeoutMs), timeoutPromise]);
     }
     catch (error) {
         getLogger().debug('Serverless flush timed out or failed', { error });

@@ -17,6 +17,11 @@ describe('auto-instrumentation bootstrap', () => {
   it('registers module-load hooks on normal SDK import and rebuilds them from remote config during init', async () => {
     const globalState = globalThis as typeof globalThis & Record<symbol, unknown>
 
+    if (!globalState[instrumentationGuard]) {
+      const { registerBootstrapAutoInstrumentations } = await import('../../src/instrumentation/auto-instrument.js')
+      registerBootstrapAutoInstrumentations()
+    }
+
     assert.equal(globalState[instrumentationGuard], true, 'SDK import should install auto-instrumentation hooks immediately')
     assert.equal(globalState[bootstrapGuard], true, 'pre-init hooks should be marked as bootstrap hooks')
 
@@ -55,7 +60,7 @@ describe('auto-instrumentation bootstrap', () => {
       return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
     }) as any
 
-    const config = await init({ apiKey: 'test-bootstrap-key' })
+    const config = await init({ apiKey: 'test-bootstrap-key', initTimeoutMs: 15_000, offlineQueue: false })
 
     assert.equal(config?.sdk.projectId, 'bootstrap-project')
     assert.equal(globalState[instrumentationGuard], true, 'remote-config registration should remain active after init')

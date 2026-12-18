@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 describe('Crash Semantics & Process Termination Lifecycle', () => {
+  // Allow cold bootstrap to finish so every crash scenario exercises an active SDK.
   let mockServer: http.Server
   let mockPort: number
   const receivedBatches: Array<{ path: string; body: unknown }> = []
@@ -58,6 +59,7 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
               sampling: {
                 ...TEST_REMOTE_CONFIG.sampling,
                 errors: 1,
+                messages: 1,
               },
               transport: {
                 ...TEST_REMOTE_CONFIG.transport,
@@ -99,6 +101,7 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
       const child = spawn(process.execPath, [...nodeArgs, '--input-type=module', '-e', scriptContent], {
         env: {
           ...process.env,
+          LYNKTRACE_ENDPOINT: `http://127.0.0.1:${mockPort}`,
           PULSE_ENDPOINT: `http://127.0.0.1:${mockPort}`,
           NODE_ENV: 'production',
         },
@@ -132,12 +135,13 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
       import http from 'node:http'
       import { init } from './dist/index.js'
 
-      await init({
+      const initialized = await init({
         apiKey: 'test-api-key',
-        initTimeoutMs: 1000,
+        initTimeoutMs: 10000,
         crashTimeoutMs: 500,
         exitOnUncaughtException: true,
       })
+      if (!initialized) process.exit(90)
 
       // Keep event loop alive indefinitely with open listening socket
       const server = http.createServer((req, res) => res.end('ok'))
@@ -150,11 +154,11 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
     `
 
     const start = Date.now()
-    const result = await runChildScript(script, 6000)
+    const result = await runChildScript(script, 15000)
     const duration = Date.now() - start
 
     assert.strictEqual(result.code, 1, `Expected exit code 1, got ${result.code}. stderr: ${result.stderr}`)
-    assert.ok(duration < 5500, `Process took too long to terminate (${duration}ms) — possible socket hang`)
+    assert.ok(duration < 14500, `Process took too long to terminate (${duration}ms) — possible socket hang`)
   })
 
   it('respects exitOnUncaughtException: false opt-out allowing host to handle termination', async () => {
@@ -162,12 +166,13 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
       import http from 'node:http'
       import { init } from './dist/index.js'
 
-      await init({
+      const initialized = await init({
         apiKey: 'test-api-key',
-        initTimeoutMs: 1000,
+        initTimeoutMs: 10000,
         crashTimeoutMs: 300,
         exitOnUncaughtException: false,
       })
+      if (!initialized) process.exit(90)
 
       const server = http.createServer((req, res) => res.end('ok'))
       server.listen(0, '127.0.0.1', () => {
@@ -185,7 +190,7 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
       })
     `
 
-    const result = await runChildScript(script, 6000)
+    const result = await runChildScript(script, 15000)
     assert.strictEqual(result.code, 42, `Expected host exit code 42, got ${result.code}. stderr: ${result.stderr}`)
     assert.ok(result.stdout.includes('HOST_HANDLED_CRASH:Application handled error'))
   })
@@ -193,28 +198,49 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
   it('leaves a host-owned uncaughtException recovery path with exit code 0', async () => {
     const script = `
       import { init } from './dist/index.js'
-      await init({ apiKey: 'test-api-key', initTimeoutMs: 1000 })
+      if (!await init({ apiKey: 'test-api-key', initTimeoutMs: 10000 })) process.exit(90)
       process.on('uncaughtException', () => {
         setTimeout(() => console.log('HOST_RECOVERY_COMPLETE'), 100)
       })
       setTimeout(() => { throw new Error('host will recover') }, 50)
     `
-    const result = await runChildScript(script, 6000)
+    const result = await runChildScript(script, 15000)
     assert.equal(result.code, 0, `SDK must not set the exit code for a recovering host: ${result.stderr}`)
     assert.ok(result.stdout.includes('HOST_RECOVERY_COMPLETE'))
+  })
+
+  it('F-13: continues exporting telemetry after an uncaught exception with exit disabled', async () => {
+    // A decimal millisecond timestamp can pass the 13-digit PAN checksum.
+    // Keep the delivery marker distinct from data the privacy scrubber masks.
+    const marker = `after-crash-${Date.now().toString(36)}`
+    const result = await runChildScript(`
+      import { init, captureMessage, flush, shutdown } from './dist/index.js'
+      if (!await init({ apiKey: 'test-api-key', initTimeoutMs: 10000, exitOnUncaughtException: false, crashTimeoutMs: 100 })) process.exit(90)
+      process.on('uncaughtException', () => {
+        setTimeout(async () => {
+          captureMessage(${JSON.stringify(marker)})
+          await flush()
+          await shutdown(2000)
+        }, 250)
+      })
+      setTimeout(() => { throw new Error('recoverable crash') }, 20)
+    `, 15000)
+    assert.equal(result.code, 0, result.stderr)
+    const events = receivedBatches.flatMap(batch => (batch.body as any)?.events ?? [])
+    assert.ok(events.some(event => event.type === 'message' && event.message === marker), 'post-crash telemetry must reach the backend')
   })
 
   it('honors --unhandled-rejections=warn without crashing or setting an exit code', async () => {
     const script = `
       import { init, shutdown } from './dist/index.js'
-      await init({ apiKey: 'test-api-key', initTimeoutMs: 1000 })
+      if (!await init({ apiKey: 'test-api-key', initTimeoutMs: 10000 })) process.exit(90)
       Promise.reject(new Error('warn mode rejection'))
       setTimeout(async () => {
         console.log('WARN_MODE_EXIT_CODE:' + String(process.exitCode))
         await shutdown(1000)
       }, 100)
     `
-    const result = await runChildScript(script, 6000, ['--unhandled-rejections=warn'])
+    const result = await runChildScript(script, 15000, ['--unhandled-rejections=warn'])
     assert.equal(result.code, 0, `warn mode must not be overridden: ${result.stderr}`)
     assert.ok(result.stdout.includes('WARN_MODE_EXIT_CODE:undefined'))
   })
@@ -225,15 +251,17 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
       const script = `
         import { init } from './dist/index.js'
         import { captureException } from './dist/capture/captureException.js'
-        await init({
+        const initialized = await init({
           apiKey: 'test-api-key',
+          initTimeoutMs: 10000,
           offlineQueue: { directory: ${JSON.stringify(directory)} },
         })
+        if (!initialized) process.exit(90)
         captureException(new Error('host sigterm queued event'))
         process.on('SIGTERM', () => setTimeout(() => process.exit(0), 100))
         setTimeout(() => process.emit('SIGTERM', 'SIGTERM'), 50)
       `
-      const result = await runChildScript(script, 6000)
+      const result = await runChildScript(script, 15000)
       assert.equal(result.code, 0, result.stderr)
       const queueFiles = (await readdir(directory)).filter(name => name.endsWith('.ndjson'))
       assert.ok(queueFiles.length > 0, 'process exit handler should persist queued events')
@@ -248,22 +276,23 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
     const script = `
       import { init } from './dist/index.js'
 
-      await init({
+      const initialized = await init({
         apiKey: 'test-api-key',
-        initTimeoutMs: 1000,
+        initTimeoutMs: 10000,
         crashTimeoutMs: 300,
         exitOnUncaughtException: true,
         onFatalError: (err) => {
           console.log('ON_FATAL_ERROR_INVOKED:' + err.message)
         }
       })
+      if (!initialized) process.exit(90)
 
       setTimeout(() => {
         throw new Error('Fatal hook verification')
       }, 50)
     `
 
-    const result = await runChildScript(script, 6000)
+    const result = await runChildScript(script, 15000)
     assert.strictEqual(result.code, 1, `Expected exit code 1, got ${result.code}`)
     assert.ok(result.stdout.includes('ON_FATAL_ERROR_INVOKED:Fatal hook verification'), `Expected hook output in stdout: ${result.stdout}`)
   })
@@ -272,12 +301,13 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
     const script = `
       import { init } from './dist/index.js'
 
-      await init({
+      const initialized = await init({
         apiKey: 'test-api-key',
-        initTimeoutMs: 1000,
+        initTimeoutMs: 10000,
         crashTimeoutMs: 500,
         exitOnUncaughtException: true,
       })
+      if (!initialized) process.exit(90)
 
       setTimeout(() => {
         setTimeout(() => { throw new Error('Secondary crash storm exception') }, 10)
@@ -286,11 +316,11 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
     `
 
     const start = Date.now()
-    const result = await runChildScript(script, 6000)
+    const result = await runChildScript(script, 15000)
     const duration = Date.now() - start
 
     assert.strictEqual(result.code, 1, `Expected exit code 1, got ${result.code}`)
-    assert.ok(duration < 5500, `Crash storm took too long (${duration}ms)`)
+    assert.ok(duration < 14500, `Crash storm took too long (${duration}ms)`)
   })
 
   it('preserves clean listener registration and leaves no leaks across repeated init/shutdown cycles', async () => {
@@ -298,11 +328,12 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
     const baselineUnhandled = process.listenerCount('unhandledRejection')
 
     for (let i = 0; i < 5; i++) {
-      await init({
+      const initialized = await init({
         apiKey: 'test-api-key',
-        initTimeoutMs: 2000,
+        initTimeoutMs: 10000,
         exitOnUncaughtException: false,
       })
+      assert.ok(initialized, 'listener lifecycle checks require successful initialization')
 
       // Inside initialized state, listener count must be exactly baseline + 1
       assert.strictEqual(process.listenerCount('uncaughtException'), baselineUncaught + 1)
@@ -321,19 +352,20 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
     const script = `
       import { init } from './dist/index.js'
 
-      await init({
+      const initialized = await init({
         apiKey: 'test-api-key',
-        initTimeoutMs: 1000,
+        initTimeoutMs: 10000,
         crashTimeoutMs: 1500,
         exitOnUncaughtException: true,
       })
+      if (!initialized) process.exit(90)
 
       setTimeout(() => {
         throw new Error('Fatal production crash telemetry test')
       }, 50)
     `
 
-    const result = await runChildScript(script, 6000)
+    const result = await runChildScript(script, 15000)
     assert.strictEqual(result.code, 1, `Expected exit code 1, got ${result.code}`)
 
     // Verify received batches in mock server

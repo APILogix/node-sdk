@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import { hostname } from 'node:os'
+import { captureResourceOverrides, removeResourceAuthValue, resolveResourceContext, type ResourceContext } from '../utils/resource-context.js'
 import type { RemoteConfigResponse, SDKInitOptions } from '../types/config.js'
 import type { SDKPlugin, EventProcessor } from '../types/plugin.js'
 import type { EventMetadata } from '../types/event.js'
@@ -25,7 +27,11 @@ class SDKClient {
 
   private readonly pluginRegistry: SDKPlugin[] = []
   private readonly eventProcessorRegistry: EventProcessor[] = []
-  private disabledBeforeSendHooks = new WeakSet<Function>()
+  private disabledBeforeSendHooksUntil = new WeakMap<Function, number>()
+  private beforeSendTimeoutCount = 0
+  private detectedResource: ResourceContext = Object.freeze({})
+  private localResource: ResourceContext = Object.freeze({})
+  private resourceValue: ResourceContext | null = null
 
   private metadataValue: EventMetadata = Object.freeze({
     sdkName: SDK_NAME,
@@ -38,6 +44,7 @@ class SDKClient {
     projectId: 'unknown-project',
     environment: 'production',
     release: '0.0.0-unknown',
+    serverName: hostname(),
   })
 
   private breadcrumbBuffer: RingBuffer<Breadcrumb> = new RingBuffer<Breadcrumb>(100)
@@ -84,6 +91,14 @@ class SDKClient {
     return this.metadataValue
   }
 
+  get resource(): ResourceContext | null { return this.resourceValue }
+
+  setDetectedResource(resource: ResourceContext): void {
+    this.detectedResource = removeResourceAuthValue(resource, this.apiKeyValue ?? '')
+    const config = this.remoteConfig
+    if (config) this.applyRemoteIdentity(config)
+  }
+
   get plugins(): readonly SDKPlugin[] {
     return this.pluginRegistry
   }
@@ -100,6 +115,9 @@ class SDKClient {
     this.optionsValue = options
     this.apiKeyValue = options.apiKey
     this.initIdentityValue = createInitIdentity(options)
+    this.localResource = removeResourceAuthValue(captureResourceOverrides(options), options.apiKey)
+    this.detectedResource = Object.freeze({})
+    this.resourceValue = null
 
     const applicationPackage = resolveApplicationPackage(options)
     this.metadataValue = Object.freeze({
@@ -113,6 +131,7 @@ class SDKClient {
       projectId: this.metadataValue.projectId,
       environment: 'production',
       release: applicationPackage.version,
+      serverName: hostname(),
     })
   }
 
@@ -123,11 +142,20 @@ class SDKClient {
    * package.json, environment variables, or any other fallback.
    */
   applyRemoteIdentity(config: Readonly<RemoteConfigResponse>): void {
+    this.resourceValue = removeResourceAuthValue(resolveResourceContext(this.detectedResource, this.localResource, config.sdk), this.apiKeyValue ?? '')
+    const resource = this.resourceValue
+    const stringValue = (key: string): string | undefined => typeof resource[key] === 'string' ? resource[key] as string : undefined
+    const { region: _region, cloudProvider: _provider, serviceName: _service, serviceVersion: _version, ...previous } = this.metadataValue
     this.metadataValue = Object.freeze({
-      ...this.metadataValue,
+      ...previous,
       projectId: config.sdk.projectId,
-      environment: config.sdk.environment,
+      environment: stringValue('deployment.environment.name') ?? 'unknown',
       release: config.sdk.release,
+      serverName: stringValue('host.name') ?? 'unknown',
+      ...(stringValue('cloud.region') ? { region: stringValue('cloud.region') } : {}),
+      ...(stringValue('cloud.provider') ? { cloudProvider: stringValue('cloud.provider') } : {}),
+      ...(stringValue('service.name') ? { serviceName: stringValue('service.name') } : {}),
+      ...(stringValue('service.version') ? { serviceVersion: stringValue('service.version') } : {}),
     })
   }
 
@@ -156,10 +184,14 @@ class SDKClient {
     this.initIdentityValue = null
     this.pendingInitIdentityValue = null
     this.optionsValue = null
+    this.detectedResource = Object.freeze({})
+    this.localResource = Object.freeze({})
+    this.resourceValue = null
     this.singleFlight.reset()
     this.pluginRegistry.length = 0
     this.eventProcessorRegistry.length = 0
-    this.disabledBeforeSendHooks = new WeakSet<Function>()
+    this.disabledBeforeSendHooksUntil = new WeakMap<Function, number>()
+    this.beforeSendTimeoutCount = 0
     this.breadcrumbBuffer.clear()
   }
 
@@ -230,11 +262,26 @@ class SDKClient {
   }
 
   isBeforeSendHookDisabled(hook: Function): boolean {
-    return this.disabledBeforeSendHooks.has(hook)
+    const disabledUntil = this.disabledBeforeSendHooksUntil.get(hook)
+    if (!disabledUntil) return false
+    if (Date.now() >= disabledUntil) {
+      this.disabledBeforeSendHooksUntil.delete(hook)
+      return false
+    }
+    return true
   }
 
-  disableBeforeSendHook(hook: Function): void {
-    this.disabledBeforeSendHooks.add(hook)
+  disableBeforeSendHook(hook: Function, cooldownMs = 30_000): void {
+    this.disabledBeforeSendHooksUntil.set(hook, Date.now() + cooldownMs)
+    this.beforeSendTimeoutCount++
+  }
+
+  enableBeforeSendHook(hook: Function): void {
+    this.disabledBeforeSendHooksUntil.delete(hook)
+  }
+
+  getBeforeSendTimeoutCount(): number {
+    return this.beforeSendTimeoutCount
   }
 
   initBreadcrumbs(capacity: number): void {
@@ -245,7 +292,15 @@ class SDKClient {
 export const client = SDKClient.getInstance()
 
 function createInitIdentity(options: SDKInitOptions): string {
-  return createHash('sha256').update(options.apiKey).digest('hex')
+  const attributes = options.resourceAttributes
+    ? Object.fromEntries(Object.keys(options.resourceAttributes).sort().map(key => [key, options.resourceAttributes![key]])) : undefined
+  return createHash('sha256').update(options.apiKey).update(JSON.stringify({
+    environment: options.environment, region: options.region, serverName: options.serverName,
+    resourceAttributes: attributes, resourceDetection: {
+      cloudMetadata: options.resourceDetection?.cloudMetadata !== false,
+      timeoutMs: options.resourceDetection?.timeoutMs ?? 300,
+    },
+  })).digest('hex')
 }
 
 function deepFreeze<T>(value: T): Readonly<T> {

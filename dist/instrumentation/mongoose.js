@@ -63,35 +63,29 @@ export class MongooseInstrumentation extends InstrumentationBase {
         if (this._isPatched)
             return;
         // 1. Check globalThis.mongoose (e.g. global.mongoose cache in apps)
-        const g = globalThis;
-        if (g.mongoose) {
-            if (this._patchMongoose(g.mongoose))
+        const cached = Object.getOwnPropertyDescriptor(globalThis, 'mongoose')?.value;
+        if (cached) {
+            if (this._patchMongoose(cached))
                 return;
-            if (g.mongoose.conn && this._patchMongoose(g.mongoose.conn.base || g.mongoose.conn))
+            const conn = Object.getOwnPropertyDescriptor(cached, 'conn')?.value;
+            const connection = Object.getOwnPropertyDescriptor(cached, 'connection')?.value;
+            const promise = Object.getOwnPropertyDescriptor(cached, 'promise')?.value;
+            if (conn && this._patchMongoose(conn.base || conn))
                 return;
-            if (g.mongoose.connection && this._patchMongoose(g.mongoose.connection.base || g.mongoose.connection))
+            if (connection && this._patchMongoose(connection.base || connection))
                 return;
-            if (g.mongoose.promise && typeof g.mongoose.promise.then === 'function') {
-                g.mongoose.promise.then((m) => {
+            if (promise && typeof promise.then === 'function') {
+                promise.then((m) => {
                     if (!this._isPatched && m) {
                         this._patchMongoose(m.base || m);
                     }
                 }).catch(() => { });
             }
         }
-        // 2. Scan globalThis for common Mongoose instances
-        for (const key of Object.keys(g)) {
-            if (key.toLowerCase().includes('mongo') || key.toLowerCase().includes('db')) {
-                const candidate = g[key];
-                if (candidate && typeof candidate === 'object') {
-                    if (this._patchMongoose(candidate))
-                        return;
-                }
-            }
-        }
-        // 3. Check require.cache if available in CJS/mixed contexts
+        // Check known module caches only. Arbitrary global names can be accessors
+        // with side effects and are not evidence that a Mongoose module is loaded.
         try {
-            const nodeRequire = globalThis.require || (typeof require !== 'undefined' ? require : null);
+            const nodeRequire = Object.getOwnPropertyDescriptor(globalThis, 'require')?.value || (typeof require !== 'undefined' ? require : null);
             if (nodeRequire?.cache) {
                 for (const key of Object.keys(nodeRequire.cache)) {
                     if (key.includes('mongoose') && nodeRequire.cache[key]?.exports) {
@@ -160,11 +154,14 @@ export class MongooseInstrumentation extends InstrumentationBase {
         };
     }
     _endSpan(span, err) {
-        if (err) {
-            span.recordException(err);
-            span.setStatus({ code: SpanStatusCode.ERROR, message: err?.message || String(err) });
+        try {
+            if (err) {
+                span.recordException(err instanceof Error ? err : new Error(String(err)));
+                span.setStatus({ code: SpanStatusCode.ERROR, message: err?.message || String(err) });
+            }
+            span.end();
         }
-        span.end();
+        catch { }
     }
     _wrapLastCallback(args, endWithError, endOk) {
         const last = args.length > 0 ? args[args.length - 1] : undefined;

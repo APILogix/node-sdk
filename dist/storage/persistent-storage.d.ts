@@ -96,6 +96,7 @@ declare class PersistentStorage {
     private bufferHead;
     private flushTimer;
     private eventCount;
+    private cachedFileSizeBytes;
     private initialized;
     private writeErrors;
     private totalPersisted;
@@ -110,6 +111,10 @@ declare class PersistentStorage {
     private writeChain;
     private persistedIds;
     private customDirectoryConfigured;
+    private volume;
+    private sweep;
+    private collecting;
+    private generation;
     /** Tracks the whole flush operation, including chunked serialization before disk enqueue. */
     private flushChain;
     private readOnlyWarned;
@@ -120,6 +125,8 @@ declare class PersistentStorage {
     private removeBufferFront;
     private prependBuffer;
     configure(options?: PersistentStorageOptions): void;
+    updateLimits(options: PersistentStorageOptions): void;
+    watchVolume(deliver: (events: Event[]) => Promise<void>): void;
     private createTempFilePath;
     init(): Promise<Event[]>;
     /**
@@ -151,7 +158,7 @@ declare class PersistentStorage {
     persistBatch(events: readonly Event[]): void;
     /**
      * Synchronous flush for crash paths (SIGKILL, uncaughtException).
-     * Appends all buffered and extra events directly to disk using appendFileSync.
+     * Appends buffered and extra events chunk-by-chunk in NDJSON format to avoid memory spikes.
      */
     flushSync(extraEvents?: readonly Event[]): void;
     /**
@@ -190,7 +197,7 @@ declare class PersistentStorage {
      * 4. Exclusively claims candidate files via atomic rename before reading to
      *    prevent multiple workers from racing or duplicating replay batches.
      */
-    replay(deadlineMs?: number, signal?: AbortSignal): Promise<Event[]>;
+    replay(deadlineMs?: number, signal?: AbortSignal, onlyFiles?: Set<string>): Promise<Event[]>;
     /**
      * Get storage statistics for operational dashboards / health endpoints.
      *

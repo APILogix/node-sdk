@@ -33,68 +33,131 @@ __export(dns_exports, {
 module.exports = __toCommonJS(dns_exports);
 var import_node_dns = __toESM(require("node:dns"), 1);
 var import_api = require("@opentelemetry/api");
+var import_core = require("@opentelemetry/core");
+var import_config_manager = require("../core/config-manager.js");
+var import_defaults = require("../constants/defaults.js");
 var import_safe_wrapper = require("./safe-wrapper.js");
 const DNS_GUARD = /* @__PURE__ */ Symbol.for("pulse-sdk.patch.dns");
-function createDNSInstrumentation(enabled) {
-  if (!enabled) return null;
-  const origLookup = import_node_dns.default.lookup;
-  let active = true;
-  (0, import_safe_wrapper.applyIdempotentPatch)(DNS_GUARD, () => {
-    import_node_dns.default.lookup = function pulseDnsLookup(hostname, options, callback) {
-      if (!active) {
-        return origLookup.apply(this, [hostname, options, callback]);
-      }
-      const actualCb = typeof options === "function" ? options : callback;
-      const actualOpts = typeof options === "function" ? {} : options;
-      const tracer = import_api.trace.getTracer("@lynktrace/node-dns");
-      const startHr = process.hrtime.bigint();
-      const span = tracer.startSpan(`dns.lookup ${hostname}`, {
-        kind: import_api.SpanKind.CLIENT,
-        attributes: {
-          "dns.hostname": hostname
-        }
-      });
-      const wrappedCallback = (err, address, family) => {
-        try {
-          const endHr = process.hrtime.bigint();
-          const durationMs = Number(endHr - startHr) / 1e6;
-          span.setAttribute("dns.duration_ms", Math.round(durationMs * 100) / 100);
-          if (err) {
-            span.recordException(err instanceof Error ? err : new Error(String(err)));
-            span.setStatus({ code: import_api.SpanStatusCode.ERROR, message: err.message });
-          } else {
-            if (address) span.setAttribute("dns.address", String(address));
-            if (family) span.setAttribute("dns.family", Number(family));
-            span.setStatus({ code: import_api.SpanStatusCode.OK });
-          }
-          span.end();
-        } catch {
-        }
-        if (typeof actualCb === "function") {
-          actualCb(err, address, family);
-        }
-      };
-      if (typeof options === "function") {
-        return origLookup.call(this, hostname, wrappedCallback);
-      }
-      return origLookup.call(this, hostname, actualOpts, wrappedCallback);
-    };
-    return () => {
-      import_node_dns.default.lookup = origLookup;
-    };
-  });
-  return {
-    enable: () => {
-      active = true;
-    },
-    disable: () => {
-      active = false;
-    },
-    teardown: () => {
-      active = false;
-      import_node_dns.default.lookup = origLookup;
+function internalHostname(hostname) {
+  const host = String(hostname).toLowerCase().replace(/\.$/, "");
+  const matches = (value) => {
+    try {
+      return Boolean(value && new URL(value).hostname.toLowerCase() === host);
+    } catch {
+      return false;
     }
   };
+  if ([import_defaults.BACKEND_BASE_URL, process.env.SDK_BASE_URL, process.env.LYNKTRACE_ENDPOINT, process.env.LYNKTRACE_BASE_URL].some(matches)) return true;
+  const routes = import_config_manager.ConfigManager.getCurrent()?.getConfigOrNull()?.transport.routes;
+  return routes ? Object.values(routes).some((route) => matches(route.url)) : false;
+}
+function finish(span, error, value, family) {
+  try {
+    if (error) {
+      span.recordException(error instanceof Error ? error : new Error(String(error)));
+      span.setStatus({ code: import_api.SpanStatusCode.ERROR, message: error?.message ?? String(error) });
+    } else {
+      const values = Array.isArray(value) ? value : [value];
+      const addresses = values.slice(0, 100).map((item) => typeof item === "object" && item !== null ? item.address ?? item.exchange ?? "" : item).filter((item) => item != null && item !== "");
+      if (addresses.length) span.setAttribute("dns.address", addresses.map((item) => String(item).slice(0, 256)).join(","));
+      if (family != null) span.setAttribute("dns.family", Number(family));
+      else if (Array.isArray(value)) {
+        const families = [...new Set(value.map((item) => item?.family).filter((item) => typeof item === "number"))];
+        if (families.length) span.setAttribute("dns.family", families);
+      }
+      span.setStatus({ code: import_api.SpanStatusCode.OK });
+    }
+    span.end();
+  } catch {
+  }
+}
+function createDNSInstrumentation(enabled) {
+  if (!enabled) return null;
+  let active = true;
+  let unpatch = () => {
+  };
+  const applied = (0, import_safe_wrapper.applyIdempotentPatch)(DNS_GUARD, () => {
+    const unpatches = [];
+    const bypass = (hostname) => !active || (0, import_core.isTracingSuppressed)(import_api.context.active()) || internalHostname(hostname);
+    const start = (method, hostname) => import_api.trace.getTracer("@lynktrace/node-dns").startSpan(`dns.${method} ${hostname}`, {
+      kind: import_api.SpanKind.CLIENT,
+      attributes: { "dns.hostname": hostname, "dns.operation": method }
+    });
+    for (const method of ["lookup", "resolve", "resolve4", "resolve6"]) {
+      const original = import_node_dns.default[method];
+      const wrapped = function(hostname, ...args) {
+        const callback = args[args.length - 1];
+        if (bypass(hostname) || typeof callback !== "function") return original.apply(this, [hostname, ...args]);
+        const span = start(method, hostname);
+        const started = process.hrtime.bigint();
+        args[args.length - 1] = function(...results) {
+          const [error, value, family] = results;
+          try {
+            span.setAttribute("dns.duration_ms", Number(process.hrtime.bigint() - started) / 1e6);
+          } catch {
+          }
+          finish(span, error, value, family);
+          return callback.apply(this, results);
+        };
+        try {
+          return original.apply(this, [hostname, ...args]);
+        } catch (error) {
+          finish(span, error);
+          throw error;
+        }
+      };
+      import_node_dns.default[method] = wrapped;
+      unpatches.push(() => {
+        if (import_node_dns.default[method] === wrapped) import_node_dns.default[method] = original;
+      });
+      const promises = import_node_dns.default.promises;
+      const promiseOriginal = promises[method];
+      if (typeof promiseOriginal === "function") {
+        const promiseWrapped = function(hostname, ...args) {
+          if (bypass(hostname)) return promiseOriginal.apply(this, [hostname, ...args]);
+          const span = start(method, hostname);
+          const started = process.hrtime.bigint();
+          try {
+            return Promise.resolve(promiseOriginal.apply(this, [hostname, ...args])).then((value) => {
+              try {
+                span.setAttribute("dns.duration_ms", Number(process.hrtime.bigint() - started) / 1e6);
+              } catch {
+              }
+              finish(span, null, value?.address ?? value, value?.family);
+              return value;
+            }, (error) => {
+              finish(span, error);
+              throw error;
+            });
+          } catch (error) {
+            finish(span, error);
+            throw error;
+          }
+        };
+        promises[method] = promiseWrapped;
+        unpatches.push(() => {
+          if (promises[method] === promiseWrapped) promises[method] = promiseOriginal;
+        });
+      }
+    }
+    let removed = false;
+    unpatch = () => {
+      if (removed) return;
+      removed = true;
+      for (const restore of unpatches) restore();
+      delete globalThis[DNS_GUARD];
+    };
+    return unpatch;
+  });
+  if (!applied) return null;
+  return { enable: () => {
+    active = true;
+  }, disable: () => {
+    active = false;
+  }, teardown: () => {
+    active = false;
+    unpatch();
+  } };
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {

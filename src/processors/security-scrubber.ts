@@ -1,3 +1,4 @@
+import { mapSpanTree } from '../utils/span-tree.js'
 /**
  * SecurityScrubber — enforces privacy.scrubbing and privacy.piiDetection config.
  *
@@ -23,6 +24,17 @@ const TRUNCATED = '[Truncated]'
 const MAX_SCRUB_NODES_PER_EVENT = 2_000
 const MAX_SCRUB_COLLECTION_ITEMS = 500
 const MAX_SCRUB_TOTAL_STRING_CHARS = 512 * 1024
+
+function safeSlice(str: string, maxLen: number): string {
+  let len = Math.min(str.length, maxLen)
+  if (len > 0 && len < str.length) {
+    const code = str.charCodeAt(len - 1)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      len -= 1
+    }
+  }
+  return str.slice(0, len)
+}
 
 interface ScrubBudget {
   remainingNodes: number
@@ -75,6 +87,8 @@ export class SecurityScrubber {
   private scrubbingConfig: ScrubbingConfig
   private piiConfig: PiiDetectionConfig
   private destroyed: boolean = false
+  private revision = 0
+  get policyRevision(): number { return this.revision }
 
   // Pre-compiled sets for O(1) lookups. Headers and the unified `fields`
   // list each get their own lowercased Set so callers can avoid recomputing
@@ -141,6 +155,11 @@ export class SecurityScrubber {
     this.normalizedFields = new Set([...this.sensitiveFields].map(f => f.replace(/[-_]/g, '')))
   }
 
+  /** Independent scrubber for resource snapshots; does not replace the event policy. */
+  static createIsolated(config: PrivacyConfig): SecurityScrubber {
+    return new SecurityScrubber(config)
+  }
+
   getPrivacyConfig(): PrivacyConfig {
     return {
       capture: { ...this.captureConfig },
@@ -176,7 +195,7 @@ export class SecurityScrubber {
     try {
       const clone = { ...event } as Record<string, unknown>
       const budget: ScrubBudget = {
-        remainingNodes: MAX_SCRUB_NODES_PER_EVENT,
+        remainingNodes: (event as SDKEvent).type === 'trace' ? 50_000 : MAX_SCRUB_NODES_PER_EVENT,
         remainingStringChars: MAX_SCRUB_TOTAL_STRING_CHARS,
       }
 
@@ -204,7 +223,8 @@ export class SecurityScrubber {
       // `extra`, `contexts`, `rootSpan`, and embedded `spans`. This prevents sensitive keys from escaping
       // merely because a new event field was added, and preserves caller
       // immutability for nested objects/arrays.
-      for (const [key, value] of Object.entries(clone)) {
+      for (const key of Object.keys(clone)) {
+        const value = clone[key]
         if (
           key === 'metadata' ||
           (key === 'headers' && hasHeaderRules) ||
@@ -217,7 +237,14 @@ export class SecurityScrubber {
           continue
         }
         try {
-          clone[key] = this.scrubValueWithBudget(value, 0, new WeakSet<object>(), budget, true)
+          if (clone['type'] === 'trace' && key === 'rootSpan') {
+            clone[key] = mapSpanTree(value as Record<string, unknown>, node => {
+              const { children: _children, ...fields } = node
+              return this.scrubValueWithBudget(fields, 0, new WeakSet<object>(), budget, true) as Record<string, unknown>
+            })
+          } else {
+            clone[key] = this.scrubValueWithBudget(value, 0, undefined, budget, true)
+          }
         } catch (err) {
           // Fail closed: drop an unreadable section rather than emit a placeholder
           // that could stand in for a partially scrubbed payload.
@@ -319,7 +346,7 @@ export class SecurityScrubber {
   private scrubValueWithBudget(
     value: unknown,
     depth: number,
-    seen: WeakSet<object>,
+    seen: WeakSet<object> | undefined,
     budget: ScrubBudget,
     failClosed: boolean = false,
   ): unknown {
@@ -332,7 +359,7 @@ export class SecurityScrubber {
       if (typeof value === 'string') {
         const allowedChars = Math.min(MAX_SCRUB_STRING_LENGTH, budget.remainingStringChars)
         const truncated = value.length > allowedChars
-        let str = truncated ? value.slice(0, allowedChars) : value
+        let str = truncated ? safeSlice(value, allowedChars) : value
         budget.remainingStringChars -= str.length
 
         if (
@@ -405,6 +432,7 @@ export class SecurityScrubber {
         return `[Binary:${value.byteLength}b]`
       }
 
+      seen ??= new WeakSet<object>()
       if (seen.has(value)) return '[Circular]'
       seen.add(value)
       try {
@@ -432,7 +460,7 @@ export class SecurityScrubber {
           if (SYSTEM_ID_KEYS.has(key)) {
             if (typeof v === 'string') {
               const allowedChars = Math.min(MAX_SCRUB_STRING_LENGTH, budget.remainingStringChars)
-              result[key] = v.length > allowedChars ? `${v.slice(0, allowedChars)}…[truncated]` : v
+              result[key] = v.length > allowedChars ? `${safeSlice(v, allowedChars)}…[truncated]` : v
               budget.remainingStringChars -= Math.min(v.length, allowedChars)
             } else if (typeof v === 'bigint') {
               result[key] = v.toString().slice(0, MAX_SCRUB_STRING_LENGTH)
@@ -465,6 +493,7 @@ export class SecurityScrubber {
     if (this.destroyed) return
 
     const newPrivacy = newConfig.privacy
+    this.revision++
     this.captureConfig = { ...(newPrivacy?.capture ?? {}) }
     this.scrubbingConfig = { ...(newPrivacy?.scrubbing ?? {}) }
     this.piiConfig = { ...(newPrivacy?.piiDetection ?? {}) }

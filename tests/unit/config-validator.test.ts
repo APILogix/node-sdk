@@ -7,7 +7,6 @@ import {
   isNormalizedRemoteConfig,
   deepFreeze,
   normalizeRemoteConfig,
-  validateOrFallback,
 } from '../../src/core/config-validator.js'
 import { SAFETY_CEILINGS } from '../../src/constants/limits.js'
 import { DEFAULT_REMOTE_CONFIG } from '../../src/constants/defaults.js'
@@ -371,7 +370,7 @@ describe('ConfigValidator Unit Test Suite', () => {
 
     it('accepts localhost plain HTTP transport URLs', () => {
       const config = cloneConfig()
-      config.transport.routes.traces.url = 'http://127.0.0.1:8080/v1/traces'
+      config.transport.routes.traces.url = 'http://127.0.0.1:8132/v1/traces'
       const result = validateRemoteConfig(config)
       assert.equal(result.valid, true)
     })
@@ -462,20 +461,12 @@ describe('ConfigValidator Unit Test Suite', () => {
       assert.equal(Object.isFrozen(normalized), true)
     })
 
-    it('validateOrFallback returns fallback config with usedFallback true for malformed payload', () => {
-      const { config, valid, errors, usedFallback } = validateOrFallback({ invalidPayload: true })
-      assert.equal(valid, false)
-      assert.equal(usedFallback, true)
-      assert.ok(errors.length > 0)
-      assert.equal(config.schemaVersion, DEFAULT_REMOTE_CONFIG.schemaVersion)
-      assert.equal(Object.isFrozen(config), true)
+    it('normalization rejects malformed payloads instead of installing fallback defaults', () => {
+      assert.throws(() => normalizeRemoteConfig({ invalidPayload: true }), /Remote config validation failed/)
     })
 
-    it('validateOrFallback returns normalized config with usedFallback false for valid payload', () => {
-      const { config, valid, errors, usedFallback } = validateOrFallback(TEST_REMOTE_CONFIG)
-      assert.equal(valid, true)
-      assert.equal(usedFallback, false)
-      assert.equal(errors.length, 0)
+    it('normalization returns an immutable complete config for a valid payload', () => {
+      const config = normalizeRemoteConfig(TEST_REMOTE_CONFIG)
       assert.equal(config.sdk.projectId, TEST_REMOTE_CONFIG.sdk.projectId)
       assert.equal(Object.isFrozen(config), true)
     })

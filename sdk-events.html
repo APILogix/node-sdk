@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LynkTrace · Event inspector</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#182338;font:15px/1.55 system-ui}header{background:#13223b;color:white;padding:18px 5%;display:flex;align-items:center;gap:16px}header b{font-size:20px;letter-spacing:-.6px}header b:first-letter{color:#6fe1c2}header span{color:#b5c6de}button,label{font:inherit;cursor:pointer;border:1px solid #dbe2eb;border-radius:8px;background:white;color:#23456b;padding:8px 13px}header label{margin-left:auto}button:hover,label:hover{background:#e7f4f3}main{width:min(1160px,94%);margin:32px auto}h1,h2{letter-spacing:-.04em;line-height:1.2;overflow-wrap:anywhere}h1{font-size:32px;margin-bottom:8px}h2{margin:12px 0 20px;font-size:25px}small,h3,#source{color:#57677e}h3,strong{font-size:12px;letter-spacing:.1em;text-transform:uppercase}section{display:grid;grid-template-columns:230px minmax(0,1fr);gap:22px;margin-top:22px}nav button{display:flex;width:100%;justify-content:space-between;margin-bottom:5px;text-transform:capitalize;border-color:transparent;background:transparent}nav button.active{background:#164f52;color:white}article{background:white;padding:26px;border:1px solid #dfe5ed;border-radius:14px;min-width:0}strong{color:#10726a}aside{display:flex;gap:8px;flex-wrap:wrap}aside div{background:#f1f6fa;border-radius:9px;flex:1;padding:14px;min-width:125px;overflow-wrap:anywhere}aside b{display:block;font-size:18px}pre{padding:18px;border-radius:10px;background:#15233b;color:#bbefdf;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.65 Consolas,monospace;max-height:460px;overflow:auto}#related button{margin:3px;font-size:13px}#plot div{font:14px/2 monospace;overflow-wrap:anywhere}i{display:block;height:8px;background:#169483;border-radius:5px}i.bad{background:#d85a47}select{padding:7px;max-width:100%}#pick{position:absolute;width:1px;height:1px;opacity:0}label:focus-within{outline:3px solid orange}@media(max-width:700px){section{grid-template-columns:1fr}nav{display:flex;overflow:auto}nav button{gap:10px;white-space:nowrap}header span{display:none}article{padding:16px}header{gap:6px}header b{font-size:16px}}
+#plot{overflow-wrap:anywhere}#plot div{line-height:1.6;margin-top:8px}
+#plot small{font:13px system-ui}#plot code{white-space:pre-wrap}
+#plot h3{margin:22px 0 6px}#plot button{font:inherit;padding:3px 9px}
+aside{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));margin-bottom:18px}
+aside:has(>div:nth-child(6)){grid-template-columns:repeat(3,minmax(0,1fr))}
+aside div{min-width:0}
+@media(max-width:820px){aside:has(>div:nth-child(6)){grid-template-columns:repeat(2,minmax(0,1fr))}}
+select{display:block;margin-bottom:12px}select[hidden]{display:none}
+</style>
+<header><b>LynkTrace</b><span>Node SDK</span><label>Open JSON<input id="pick" type="file" accept=".json"></label><button id="demo">Reset</button></header>
+<main><h1>Event inspector</h1><div id="source" role="status"></div>
+<section><nav aria-label="Event types"></nav><article>
+<select aria-label="Record"></select>
+<strong></strong><h2></h2><aside></aside><div id="plot"></div>
+<h3>Related events</h3><div id="related"></div>
+<h3>Event JSON</h3><pre></pre><details hidden><summary>Batch fields</summary><pre id="batch"></pre></details>
+</article></section></main>
+<script id="samples" type="application/json">[
+  {
+    "type": "trace",
+    "traceId": "723d8a02b4984206ac752676151a98cd",
+    "requestId": "req-8317",
+    "rootSpan": {
+      "spanId": "51bc60e346731abc",
+      "name": "POST /orders",
+      "kind": "server",
+      "startTime": 1797411600000,
+      "endTime": 1797411600248,
+      "duration": 248,
+      "status": "error",
+      "children": [
+        {
+          "spanId": "718ed8430559aaf4",
+          "parentSpanId": "51bc60e346731abc",
+          "name": "inventory.reserve",
+          "kind": "client",
+          "startTime": 1797411600021,
+          "endTime": 1797411600239,
+          "duration": 218,
+          "status": "error",
+          "attributes": {
+            "server.address": "inventory.internal"
+          },
+          "children": []
+        }
+      ]
+    },
+    "spanCount": 2,
+    "totalDuration": 248,
+    "isPartial": false,
+    "timestamp": 1797411600000,
+    "eventId": "01a27e14-7680-7000-8ef4-1d47026bf700",
+    "metadata": {
+      "sdkName": "@lynktrace/node",
+      "sdkVersion": "3.3.4",
+      "applicationName": "checkout",
+      "applicationVersion": "2.8.0",
+      "projectId": "proj_store",
+      "environment": "production",
+      "release": "2.8.0"
+    },
+    "tailSampled": false,
+    "hasError": true,
+    "isSlow": false
+  },
+  {
+    "type": "request",
+    "traceId": "723d8a02b4984206ac752676151a98cd",
+    "spanId": "51bc60e346731abc",
+    "requestId": "req-8317",
+    "url": "/orders",
+    "method": "POST",
+    "statusCode": 503,
+    "latency": 248,
+    "timestamp": 1797411600000,
+    "route": "/orders",
+    "responseSize": 126,
+    "eventId": "01a27e14-7680-7001-8ef4-1d47026bf701",
+    "metadata": {
+      "sdkName": "@lynktrace/node",
+      "sdkVersion": "3.3.4",
+      "applicationName": "checkout",
+      "applicationVersion": "2.8.0",
+      "projectId": "proj_store",
+      "environment": "production",
+      "release": "2.8.0"
+    }
+  },
+  {
+    "type": "span",
+    "traceId": "723d8a02b4984206ac752676151a98cd",
+    "spanId": "718ed8430559aaf4",
+    "requestId": "req-8317",
+    "parentSpanId": "51bc60e346731abc",
+    "name": "inventory.reserve",
+    "kind": "client",
+    "startTime": 1797411600021,
+    "endTime": 1797411600239,
+    "duration": 218,
+    "status": "error",
+    "attributes": {
+      "server.address": "inventory.internal"
+    },
+    "eventId": "01a27e14-776f-7002-8ef4-1d47026bf702",
+    "timestamp": 1797411600239,
+    "metadata": {
+      "sdkName": "@lynktrace/node",
+      "sdkVersion": "3.3.4",
+      "applicationName": "checkout",
+      "applicationVersion": "2.8.0",
+      "projectId": "proj_store",
+      "environment": "production",
+      "release": "2.8.0"
+    }
+  },
+  {
+    "type": "error",
+    "traceId": "723d8a02b4984206ac752676151a98cd",
+    "spanId": "51bc60e346731abc",
+    "requestId": "req-8317",
+    "message": "Inventory service unavailable",
+    "name": "UpstreamError",
+    "stack": [
+      {
+        "filename": "src/orders.ts",
+        "function": "reserveStock",
+        "lineno": 87,
+        "colno": 11,
+        "inApp": true
+      }
+    ],
+    "fingerprint": "f5472cfe81138e78",
+    "timestamp": 1797411600242,
+    "severity": "error",
+    "context": {
+      "region": "ap-south-1"
+    },
+    "handled": true,
+    "eventId": "01a27e14-7772-7003-8ef4-1d47026bf703",
+    "metadata": {
+      "sdkName": "@lynktrace/node",
+      "sdkVersion": "3.3.4",
+      "applicationName": "checkout",
+      "applicationVersion": "2.8.0",
+      "projectId": "proj_store",
+      "environment": "production",
+      "release": "2.8.0"
+    }
+  },
+  {
+    "type": "log",
+    "traceId": "723d8a02b4984206ac752676151a98cd",
+    "spanId": "51bc60e346731abc",
+    "requestId": "req-8317",
+    "level": "warning",
+    "message": "Reservation deadline exceeded",
+    "timestamp": 1797411600241,
+    "logger": "orders",
+    "eventId": "01a27e14-7771-7004-8ef4-1d47026bf704",
+    "metadata": {
+      "sdkName": "@lynktrace/node",
+      "sdkVersion": "3.3.4",
+      "applicationName": "checkout",
+      "applicationVersion": "2.8.0",
+      "projectId": "proj_store",
+      "environment": "production",
+      "release": "2.8.0"
+    },
+    "severityNumber": 13
+  },
+  {
+    "type": "message",
+    "traceId": "723d8a02b4984206ac752676151a98cd",
+    "spanId": "51bc60e346731abc",
+    "message": "Checkout paused for retry",
+    "severity": "warning",
+    "timestamp": 1797411600247,
+    "eventId": "01a27e14-7777-7005-8ef4-1d47026bf705",
+    "metadata": {
+      "sdkName": "@lynktrace/node",
+      "sdkVersion": "3.3.4",
+      "applicationName": "checkout",
+      "applicationVersion": "2.8.0",
+      "projectId": "proj_store",
+      "environment": "production",
+      "release": "2.8.0"
+    }
+  },
+  {
+    "type": "metric",
+    "metricName": "checkout.duration",
+    "metricType": "gauge",
+    "value": 248,
+    "unit": "ms",
+    "tags": {
+      "route": "/orders"
+    },
+    "timestamp": 1797411600248,
+    "eventId": "01a27e14-7778-7006-8ef4-1d47026bf706",
+    "metadata": {
+      "sdkName": "@lynktrace/node",
+      "sdkVersion": "3.3.4",
+      "applicationName": "checkout",
+      "applicationVersion": "2.8.0",
+      "projectId": "proj_store",
+      "environment": "production",
+      "release": "2.8.0"
+    }
+  },
+  {
+    "type": "profile",
+    "traceId": "723d8a02b4984206ac752676151a98cd",
+    "spanId": "51bc60e346731abc",
+    "requestId": "req-8317",
+    "profileType": "cpu",
+    "startTime": 1797411600000,
+    "endTime": 1797411600248,
+    "duration": 248,
+    "timestamp": 1797411600248,
+    "profile": {
+      "nodes": [
+        {
+          "id": 1,
+          "callFrame": {
+            "functionName": "(root)",
+            "scriptId": "0",
+            "url": "",
+            "lineNumber": -1,
+            "columnNumber": -1
+          },
+          "children": [
+            2
+          ]
+        },
+        {
+          "id": 2,
+          "callFrame": {
+            "functionName": "reserveStock",
+            "scriptId": "15",
+            "url": "file:///app/orders.js",
+            "lineNumber": 86,
+            "columnNumber": 10
+          },
+          "hitCount": 2
+        }
+      ],
+      "samples": [
+        2,
+        2
+      ],
+      "timeDeltas": [
+        1000,
+        1000
+      ],
+      "startTime": 4520000,
+      "endTime": 4768000
+    },
+    "eventId": "01a27e14-7778-7007-8ef4-1d47026bf707",
+    "metadata": {
+      "sdkName": "@lynktrace/node",
+      "sdkVersion": "3.3.4",
+      "applicationName": "checkout",
+      "applicationVersion": "2.8.0",
+      "projectId": "proj_store",
+      "environment": "production",
+      "release": "2.8.0"
+    }
+  },
+  {
+    "type": "cron_checkin",
+    "monitorSlug": "stock-reconcile",
+    "status": "ok",
+    "timestamp": 1797411600000,
+    "timestampIso": "2026-12-16T09:00:00.000Z",
+    "clientTimestamp": "2026-12-16T09:00:00.000Z",
+    "duration": 1831,
+    "environment": "production",
+    "eventId": "01a27e14-7680-7008-8ef4-1d47026bf708",
+    "metadata": {
+      "sdkName": "@lynktrace/node",
+      "sdkVersion": "3.3.4",
+      "applicationName": "checkout",
+      "applicationVersion": "2.8.0",
+      "projectId": "proj_store",
+      "environment": "production",
+      "release": "2.8.0"
+    }
+  }
+]</script>
+<script>
+const $=s=>document.querySelector(s), samples=JSON.parse($('#samples').textContent)
+const views={
+ trace:e=>[e.rootSpan.name,'spanCount','totalDuration','isPartial','hasError','isSlow','tailSampled'],
+ request:e=>[e.method+' '+e.url,'statusCode','latency','responseSize'],
+ span:e=>[e.name,'kind','duration','status'],
+ error:e=>[e.message,'name','severity','handled'],
+ log:e=>[e.message,'level','logger','severityNumber'],
+ message:e=>[e.message,'severity','timestamp'],
+ metric:e=>[e.metricName,'value','unit','metricType','count','sum','min','avg','max','p50','p95','p99','temporality'],
+ profile:e=>[e.profileType+' profile','duration','sampleRateHz','isContinuous'],
+ cron_checkin:e=>[e.monitorSlug,'status','duration','environment']
+}
+let events
+function add(parent,tag,value){
+ const el=document.createElement(tag)
+ if(value!==undefined) el.textContent=String(value)
+ parent.append(el)
+ return el
+}
+function show(e){
+ const nav=$('nav'), select=$('select'), related=$('#related'), plot=$('#plot')
+ for(const el of [nav,select,related,plot,$('aside')]) el.replaceChildren()
+ for(const type of Object.keys(views)){
+   const group=events.filter(x=>x.type===type)
+   if(!group.length)continue
+   const b=add(nav,'button',type.replace('_',' '))
+   add(b,'span',group.length)
+   b.onclick=()=>show(group[0])
+   if(type===e.type){
+     b.className='active'
+     b.setAttribute('aria-current','true')
+     select.hidden=group.length===1
+     group.forEach((x,i)=>add(select,'option',(i+1)+' · '+views[type](x)[0]).selected=x===e)
+     select.onchange=()=>show(group[select.selectedIndex])
+   }
+ }
+ const [title,...fields]=views[e.type](e)
+ $('strong').textContent=e.type+'  /  '+new Date(e.timestamp??e.startTime??e.rootSpan?.startTime).toUTCString()
+ $('h2').textContent=title
+ for(const k of fields)if(e[k]!=null){
+   const tile=add($('aside'),'div')
+   add(tile,'small',k)
+   add(tile,'b',e[k])
+ }
+ if(e.type==='trace'){
+   const stack=[e.rootSpan]
+   const scale=100/Math.max(1,e.totalDuration)
+   for(let i=0;stack.length&&i<200;i++){
+     const x=stack.pop(), left=Math.min(100,Math.max(0,(x.startTime-e.rootSpan.startTime)*scale))
+     const span=events.find(s=>s.type==='span'&&s.traceId===e.traceId&&s.spanId===x.spanId)
+     const row=add(plot,'div')
+     const label=x.name+' · '+x.duration+' ms · '+x.status
+     if(span)add(row,'button',label).onclick=()=>show(span)
+     else row.textContent=label
+     const bar=add(plot,'i')
+     bar.style.marginLeft=left+'%'
+     bar.style.width=Math.min(100-left,x.duration*scale)+'%'
+     if(x.status==='error')bar.className='bad'
+     if(Array.isArray(x.children))for(let j=Math.min(200,x.children.length)-1;j>=0;j--)stack.push(x.children[j])
+   }
+   if(stack.length||e.spanCount>200)add(plot,'small','Showing up to 200 spans. See the full event below.')
+ }
+ if(e.type==='error'){
+   add(plot,'h3','Stack frames')
+   for(const f of e.stack.slice(0,12)){
+     add(plot,'div',f.function+' · '+f.filename+':'+(f.lineno??'?'))
+     if(f.sourceContext?.line)add(plot,'code',f.sourceContext.line)
+   }
+ }
+ if(e.type==='profile'&&Array.isArray(e.profile?.nodes)){
+   add(plot,'h3','CPU samples by function')
+   const nodes=e.profile.nodes.filter(n=>n?.hitCount>0).sort((a,b)=>b.hitCount-a.hitCount)
+   for(const n of nodes.slice(0,8)){
+     add(plot,'div',(n.callFrame?.functionName||'(anonymous)')+' · '+n.hitCount)
+     add(plot,'i').style.width=(100*n.hitCount/nodes[0].hitCount)+'%'
+   }
+   if(!nodes.length)add(plot,'small','No positive hit counts in this profile.')
+ }
+ const sections={
+   request:['route','requestId','userAgent','bodySize','headers','query'],
+   span:['spanId','parentSpanId','attributes','events','links'],
+   error:['fingerprint','context','breadcrumbs'],log:['requestId','attributes','args'],
+   message:['context','breadcrumbs'],metric:['tags','buckets'],profile:['activeTraceIds'],
+   cron_checkin:['timestampIso','clientTimestamp'],trace:['traceId','requestId']
+ }
+ for(const field of sections[e.type]){
+   if(e[field]==null)continue
+   const line=add(plot,'div')
+   add(line,'small',field+'  ')
+   const value=typeof e[field]==='string'?e[field]:JSON.stringify(e[field])
+   add(line,'code',value.length>300?value.slice(0,300)+'…':value)
+ }
+ for(const x of events){
+   if(x===e)continue
+   let key=['spanId','traceId','requestId'].find(k=>typeof e[k]==='string'&&e[k]&&x[k]===e[k])
+   if(!key&&((x.traceId&&Array.isArray(e.activeTraceIds)&&e.activeTraceIds.includes(x.traceId))||
+            (e.traceId&&Array.isArray(x.activeTraceIds)&&x.activeTraceIds.includes(e.traceId))))key='activeTraceIds'
+   if(key)add(related,'button',x.type+' · '+key).onclick=()=>show(x)
+ }
+ if(!related.children.length)add(related,'small','No matching spanId, traceId or requestId in this selection.')
+ $('pre').textContent=JSON.stringify(e,null,2)
+}
+function load(data,name){
+ // A standalone span can itself contain timestamped events.
+ const batch=!data?.type&&Array.isArray(data?.events)
+ const list=batch?data.events:Array.isArray(data)?data:[data]
+ if(!list.length||list.length>1000||list.some(x=>!Object.hasOwn(views,x?.type)))throw Error('Choose 1-1,000 SDK events.')
+ if(list.some(x=>(x.type==='trace'&&!x.rootSpan)||(x.type==='error'&&!Array.isArray(x.stack))))throw Error('Missing rootSpan or stack.')
+ if(batch){
+   const {events,...rest}=data
+   $('#batch').textContent=JSON.stringify(rest,null,2)
+ }else $('#batch').textContent=''
+ $('details').hidden=!batch
+ events=list
+ show(events[0])
+ $('#source').textContent=name+' · '+events.length+' events · Local preview'
+}
+$('#demo').onclick=()=>load(samples,'Checkout example')
+$('#pick').onchange=async ev=>{
+ const f=ev.target.files[0]
+ if(!f)return
+ try{
+   if(f.size>4000000)throw Error('File exceeds 4 MB.')
+   load(JSON.parse(await f.text()),f.name)
+ }catch(err){$('#demo').click();$('#source').textContent='Cannot open file. '+err.message+' Showing example.'}
+ ev.target.value=''
+}
+$('#demo').click()
+</script></html>

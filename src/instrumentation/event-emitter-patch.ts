@@ -94,16 +94,16 @@ export function patchEventEmitter(): void {
       contextListenerCache.set(activeCtx, perContextCache)
     }
 
-    let contextBound: EventListener | null = otelContext.bind(activeCtx, listener)
+    let bound: Context | undefined = activeCtx
     let spanRef: unknown = activeSpan
 
-    const wrapper: RemovableListener = function contextBoundListener(this: unknown, ...args: any[]): void {
-      if (!contextBound || isSpanEnded(spanRef)) {
-        contextBound = null
+    const wrapper: RemovableListener = function contextBoundListener(this: unknown, ...args: any[]): unknown {
+      if (!bound || isSpanEnded(spanRef)) {
+        bound = undefined
         spanRef = null
-        listener.apply(this, args)
+        return listener.apply(this, args)
       } else {
-        contextBound.apply(this, args)
+        return bound === otelContext.active() ? listener.apply(this, args) : otelContext.with(bound, listener, this, ...args)
       }
     }
 
@@ -127,16 +127,15 @@ export function patchEventEmitter(): void {
       return (prepend ? originalPrependOnceListener! : originalOnce!).call(emitter, event, listener)
     }
 
-    const activeCtx = otelContext.active()
-    let contextBound: EventListener | null = otelContext.bind(activeCtx, listener)
+    let bound: Context | undefined = otelContext.active()
     let spanRef: unknown = activeSpan
 
-    const wrapper: RemovableListener = function contextBoundOnceListener(this: EventEmitter, ...args: any[]): void {
+    const wrapper: RemovableListener = function contextBoundOnceListener(this: EventEmitter, ...args: any[]): unknown {
       this.removeListener(event, wrapper)
-      const fn = contextBound && !isSpanEnded(spanRef) ? contextBound : listener
-      contextBound = null
+      const ctx = bound && !isSpanEnded(spanRef) ? bound : undefined
+      bound = undefined
       spanRef = null
-      fn.apply(this, args)
+      return ctx && ctx !== otelContext.active() ? otelContext.with(ctx, listener, this, ...args) : listener.apply(this, args)
     }
     Object.defineProperty(wrapper, 'listener', { value: listener, configurable: true })
     return (prepend ? originalPrependListener! : originalOn!).call(emitter, event, wrapper)

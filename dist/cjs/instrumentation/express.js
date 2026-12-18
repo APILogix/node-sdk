@@ -25,6 +25,7 @@ __export(express_exports, {
   lynktraceMiddleware: () => lynktraceMiddleware
 });
 module.exports = __toCommonJS(express_exports);
+var import_node_events = require("node:events");
 var import_captureException = require("../capture/captureException.js");
 var import_captureRequest = require("../capture/captureRequest.js");
 var import_api = require("@opentelemetry/api");
@@ -32,7 +33,6 @@ var import_client = require("../core/client.js");
 var import_context = require("../core/context.js");
 var import_feature_controller = require("../core/feature-controller.js");
 var import_killswitch_engine = require("../core/killswitch-engine.js");
-var import_config_manager = require("../core/config-manager.js");
 var import_version = require("../constants/version.js");
 var import_logger = require("../utils/logger.js");
 var import_uuid = require("../utils/uuid.js");
@@ -135,6 +135,17 @@ function ensureExpressLayersInstrumented(app, minDurationMs = 2, ignoreMiddlewar
     };
     globalState[LAYER_PATCH_GUARD] = true;
     globalState[LEGACY_LAYER_PATCH_GUARD] = true;
+    const unpatch = () => {
+      try {
+        layerProto[handleMethod] = originalHandle;
+      } catch {
+      }
+      delete globalState[LAYER_PATCH_GUARD];
+      delete globalState[LEGACY_LAYER_PATCH_GUARD];
+    };
+    const reg = /* @__PURE__ */ Symbol.for("lynktrace.auto-instrumentation.teardowns");
+    if (!Array.isArray(globalState[reg])) globalState[reg] = [];
+    globalState[reg].push(unpatch);
   } catch {
   }
 }
@@ -233,14 +244,6 @@ function lynktraceMiddleware(options = {}) {
       const captureHeaders = decision.allowHeaders;
       const captureQuery = decision.allowQuery;
       const captureBody = decision.allowBody;
-      const configManager = import_config_manager.ConfigManager.getInstance();
-      let httpInstrumentationEnabled = false;
-      try {
-        const config = configManager.getConfigOrNull();
-        const instr = config?.instrumentation;
-        httpInstrumentationEnabled = typeof instr === "boolean" ? instr : Boolean(instr?.http ?? instr?.enabled ?? true);
-      } catch {
-      }
       let activeSpan = import_api.trace.getActiveSpan() ?? req?.__lynktraceServerSpan ?? req?.__pulseServerSpan;
       let createdServerSpan = false;
       let isTracingActive = false;
@@ -282,10 +285,6 @@ function lynktraceMiddleware(options = {}) {
       const runInScope = () => {
         try {
           (0, import_context.withContext)(store, () => {
-            try {
-              (0, import_context.attachRequestContextToActiveSpan)(store);
-            } catch {
-            }
             let captured = false;
             const captureCompletion = () => {
               if (captured) return;
@@ -309,7 +308,7 @@ function lynktraceMiddleware(options = {}) {
               } catch {
               }
               const currentActiveSpan = import_api.trace.getActiveSpan() ?? activeSpan;
-              if (currentActiveSpan) {
+              if (currentActiveSpan && currentActiveSpan.isRecording?.() !== false) {
                 try {
                   if (typeof currentActiveSpan.updateName === "function") {
                     ;
@@ -352,37 +351,19 @@ function lynktraceMiddleware(options = {}) {
               }
               if (createdServerSpan && activeSpan) {
                 try {
-                  const serverSpan = activeSpan;
-                  const traceId = serverSpan.spanContext().traceId;
-                  let ended = false;
-                  const endServerSpan = () => {
-                    if (ended) return;
-                    ended = true;
-                    try {
-                      serverSpan.end();
-                    } catch (endErr) {
-                      (0, import_logger.getLogger)().error("Failed to end server span", { error: endErr });
-                    }
-                  };
-                  const aggregator = (0, import_trace_aggregator.getTraceAggregator)();
-                  if (aggregator.getActiveSpanCount(traceId) > 1) {
-                    aggregator.waitForActiveChildren(traceId, endServerSpan, 1e4);
-                  } else {
-                    endServerSpan();
-                  }
-                } catch {
+                  activeSpan.end();
+                } catch (endErr) {
+                  (0, import_logger.getLogger)().error("Failed to end server span", { error: endErr });
                 }
               }
               setImmediate(() => {
                 (0, import_context.withContext)(store, () => {
                   try {
                     const bodySnapshot = (0, import_request_capture_utils.captureBodySnapshot)(rawBody, captureBody);
-                    if (currentActiveSpan && bodySnapshot.bodySize !== void 0) {
-                      try {
-                        currentActiveSpan.setAttribute("http.request.body.size", bodySnapshot.bodySize);
-                      } catch {
-                      }
-                    }
+                    const ids = import_api.trace.getActiveSpan()?.spanContext();
+                    const fallback = !ids?.traceId && !store.traceId || !ids?.spanId && !store.spanId ? activeSpan?.spanContext() : void 0;
+                    if (ids?.traceId && !store.traceId) store.traceId = ids.traceId;
+                    if (ids?.spanId && !store.spanId) store.spanId = ids.spanId;
                     (0, import_captureRequest.captureRequest)({
                       type: "request",
                       requestId,
@@ -391,8 +372,8 @@ function lynktraceMiddleware(options = {}) {
                       statusCode,
                       latency: latencyMs,
                       timestamp: startTime,
-                      traceId: (0, import_context.getTraceId)() ?? store.traceId ?? activeSpan?.spanContext()?.traceId,
-                      spanId: (0, import_context.getSpanId)() ?? store.spanId ?? activeSpan?.spanContext()?.spanId,
+                      traceId: ids?.traceId || store.traceId || fallback?.traceId,
+                      spanId: ids?.spanId || store.spanId || fallback?.spanId,
                       ...userId ? { userId } : {},
                       ...tenantId ? { tenantId } : {},
                       ...sessionId ? { sessionId } : {},
@@ -416,7 +397,8 @@ function lynktraceMiddleware(options = {}) {
               try {
                 res.once("finish", captureCompletion);
                 res.once("close", captureCompletion);
-                res.once("error", (error) => {
+                res.once(import_node_events.errorMonitor, (error) => {
+                  const errObj = error instanceof Error ? error : new Error(String(error));
                   (0, import_context.withContext)(store, () => {
                     try {
                       if (store.extra) {
@@ -424,12 +406,12 @@ function lynktraceMiddleware(options = {}) {
                         store.extra.mechanism = "express.res.error";
                         store.extra.handled = true;
                       }
-                      (0, import_captureException.captureException)(error);
+                      (0, import_captureException.captureException)(errObj);
                       const currentActiveSpan = import_api.trace.getActiveSpan() ?? activeSpan;
                       if (currentActiveSpan) {
                         try {
-                          currentActiveSpan.recordException(error);
-                          currentActiveSpan.setStatus({ code: import_api.SpanStatusCode.ERROR, message: error.message });
+                          currentActiveSpan.recordException(errObj);
+                          currentActiveSpan.setStatus({ code: import_api.SpanStatusCode.ERROR, message: errObj.message });
                         } catch {
                         }
                       }
@@ -441,39 +423,14 @@ function lynktraceMiddleware(options = {}) {
               } catch {
               }
             }
-            const wrappedNext = (err) => {
-              if (err) {
-                const error = err instanceof Error ? err : new Error(String(err));
-                (0, import_context.withContext)(store, () => {
-                  try {
-                    if (store.extra) {
-                      ;
-                      store.extra.mechanism = "express.next";
-                      store.extra.handled = true;
-                    }
-                    (0, import_captureException.captureException)(error);
-                    const currentActiveSpan = import_api.trace.getActiveSpan() ?? activeSpan;
-                    if (currentActiveSpan) {
-                      try {
-                        currentActiveSpan.recordException(error);
-                        currentActiveSpan.setStatus({ code: import_api.SpanStatusCode.ERROR, message: error.message });
-                      } catch {
-                      }
-                    }
-                  } catch (captureErr) {
-                    (0, import_logger.getLogger)().error("lynktraceMiddleware next(err) capture failed", { error: captureErr });
-                  }
-                });
-              }
-              safeNext(err);
-            };
-            wrappedNext();
+            safeNext();
           });
         } catch {
           safeNext();
         }
       };
-      if (activeSpan) {
+      const current = import_api.context.active();
+      if (activeSpan && (parentContext && parentContext !== current || import_api.trace.getSpan(current) !== activeSpan)) {
         try {
           import_api.context.with(import_api.trace.setSpan(parentContext ?? import_api.context.active(), activeSpan), runInScope);
         } catch {

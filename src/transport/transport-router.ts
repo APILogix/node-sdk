@@ -188,9 +188,12 @@ export class TransportRouter {
       const candidate = this.buildRuntime(transport, limits, this.healthMonitor)
       const oldManagers = this.batchManagers
       const oldQueues = this.queues
+      const oldConnections = this.connectionManager
 
       const queued: SDKEvent[] = []
-      for (const queue of oldQueues.values()) queued.push(...queue.drain(queue.size()))
+      for (const queue of oldQueues.values()) {
+        for (const item of queue.drain(queue.size())) queued.push(item)
+      }
 
       // One synchronous commit point: send() observes the new runtime immediately,
       // ensuring any concurrent sends during the quiesce window are enqueued to the new managers.
@@ -206,22 +209,38 @@ export class TransportRouter {
       const shutdownResults = await Promise.allSettled(
         [...oldManagers.values()].map(manager => manager.shutdown()),
       )
+      await oldConnections.shutdown()
       const residual: SDKEvent[] = []
       for (const result of shutdownResults) {
-        if (result.status === 'fulfilled') residual.push(...result.value)
-        else getLogger().warn('[TransportRouter] Detached manager shutdown failed', { error: result.reason })
+        if (result.status === 'fulfilled') {
+          for (const item of result.value) residual.push(item)
+        } else {
+          getLogger().warn('[TransportRouter] Detached manager shutdown failed', { error: result.reason })
+        }
       }
-      for (const queue of oldQueues.values()) residual.push(...queue.drain(queue.size()))
+      for (const queue of oldQueues.values()) {
+        for (const item of queue.drain(queue.size())) residual.push(item)
+      }
 
       // Chronological order: older residual/in-flight events migrate first, followed by queued
       if (residual.length > 0) {
+        const byRoute = new Map<EnterpriseRoute, SDKEvent[]>()
         for (const event of residual) {
           const def = this.registry.resolve(event)
-          const q = this.queues.get(def.route)
-          if (q) {
-            q.requeueFront([event])
+          if (this.queues.has(def.route)) {
+            const list = byRoute.get(def.route)
+            if (list) list.push(event)
+            else byRoute.set(def.route, [event])
           } else {
             this.send(event)
+          }
+        }
+        for (const [route, routeEvents] of byRoute) {
+          const q = this.queues.get(route)
+          const manager = this.batchManagers.get(route)
+          if (q) {
+            q.requeueFront(routeEvents)
+            manager?.schedulePump()
           }
         }
       }
@@ -273,9 +292,9 @@ export class TransportRouter {
     }
   }
 
-  async flushAll(): Promise<void> {
+  async flushAll(timeoutMs = 4_000): Promise<void> {
     await this.reconfiguration
-    await Promise.allSettled([...this.batchManagers.values()].map(manager => manager.flush()))
+    await Promise.allSettled([...this.batchManagers.values()].map(manager => manager.flush(timeoutMs)))
   }
 
   /**
@@ -296,17 +315,17 @@ export class TransportRouter {
     for (const queue of this.queues.values()) {
       const size = queue.size()
       if (size === 0) continue
-      residual.push(...queue.drain(size))
+      for (const item of queue.drain(size)) residual.push(item)
     }
     return residual
   }
 
   /** Snapshot queued, retrying, and active batches for a synchronous exit hook. */
-  drainAllForExit(): SDKEvent[] {
+  drainAllForExit(preserveQueues = false): SDKEvent[] {
     const residual: SDKEvent[] = []
     const seen = new Set<string>()
     for (const manager of this.batchManagers.values()) {
-      for (const event of manager.drainForExit()) {
+      for (const event of manager.drainForExit(preserveQueues)) {
         const id = event.eventId ?? ''
         if (id && seen.has(id)) continue
         if (id) seen.add(id)
@@ -316,7 +335,8 @@ export class TransportRouter {
     return residual
   }
 
-  async shutdown(): Promise<SDKEvent[]> {
+  async shutdown(budgetMs = 4_000): Promise<SDKEvent[]> {
+    const deadline = Date.now() + Math.max(0, budgetMs)
     if (this.destroyed) return this.drainAllQueues()
     this.destroyed = true
     const residual: SDKEvent[] = []
@@ -324,21 +344,23 @@ export class TransportRouter {
 
     // Phase 1: shut down each batch manager so in-flight HTTP sends complete.
     // We use shutdown (not flush) so the manager rejects new enqueues during
-    // its own drain.
+    // its own drain, bounded by the allocated budget.
+    const routeBudget = Math.max(0, deadline - Date.now())
     const shutdownResults = await Promise.allSettled(
-      [...this.batchManagers.values()].map(manager => manager.shutdown())
+      [...this.batchManagers.values()].map(manager => manager.shutdown(routeBudget))
     )
     for (const result of shutdownResults) {
       if (result.status === 'rejected') {
         getLogger().warn('[TransportRouter] BatchManager shutdown failed', { error: result.reason })
       } else {
-        residual.push(...result.value)
+        for (const item of result.value) residual.push(item)
       }
     }
 
     // Phase 2: collect every undelivered item after active sends/retries have
     // quiesced. Callers persist or migrate this residual before references clear.
-    residual.push(...this.drainAllQueues())
+    for (const item of this.drainAllQueues()) residual.push(item)
+    await this.connectionManager.shutdown(Math.max(0, deadline - Date.now()))
     this.batchManagers.clear()
     this.queues.clear()
     this.dropped.length = 0

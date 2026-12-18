@@ -78,11 +78,18 @@ export class EventLoopLagMonitor extends EventEmitter {
   start(): void {
     if (this.histogram) return
 
-    this.histogram = monitorEventLoopDelay({ resolution: this.resolutionMs })
-    this.histogram.enable()
+    try {
+      this.histogram = monitorEventLoopDelay({ resolution: this.resolutionMs })
+      this.histogram.enable()
+    } catch {
+      this.histogram = null
+      return
+    }
 
     this.timer = setInterval(() => {
-      this.emitStats()
+      try {
+        this.emitStats()
+      } catch {}
     }, this.emitIntervalMs)
 
     // Don't hold the process open for monitoring

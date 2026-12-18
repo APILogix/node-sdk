@@ -49,10 +49,10 @@ function extractCallSites(error) {
     const originalPrepare = Error.prepareStackTrace;
     let callSites = null;
     try {
-        Error.prepareStackTrace = (_err, sites) => {
+        Error.prepareStackTrace = (err, sites) => {
             callSites = sites;
-            // Return a dummy string — we don't need the formatted output
-            return '';
+            // Return a real formatted stack trace to prevent V8 from memoizing '' into error.stack
+            return `${err?.name || 'Error'}: ${err?.message || ''}\n` + sites.map(s => `    at ${s}`).join('\n');
         };
         // Access .stack to trigger V8's prepareStackTrace
         // This is the documented V8 API — it's not a hack

@@ -23,14 +23,13 @@ __export(config_validator_exports, {
   isNormalizedRemoteConfig: () => isNormalizedRemoteConfig,
   isRemoteConfigResponse: () => isRemoteConfigResponse,
   normalizeRemoteConfig: () => normalizeRemoteConfig,
-  validateOrFallback: () => validateOrFallback,
   validateRemoteConfig: () => validateRemoteConfig
 });
 module.exports = __toCommonJS(config_validator_exports);
 var import_node_crypto = require("node:crypto");
+var import_failover = require("../transport/failover.js");
 var import_config = require("../types/config.js");
 var import_limits = require("../constants/limits.js");
-var import_defaults = require("../constants/defaults.js");
 const FEATURE_KEYS = [
   "tracing",
   "requestCapture",
@@ -146,20 +145,9 @@ function deepFreeze(value, visited = /* @__PURE__ */ new WeakSet()) {
   }
   return value;
 }
-function normalizeRemoteConfig(payload, fallback = import_defaults.DEFAULT_REMOTE_CONFIG) {
-  const result = validateRemoteConfig(payload);
-  if (!result.valid || !isRecord(payload)) {
-    return deepFreeze(structuredClone(fallback));
-  }
+function normalizeRemoteConfig(payload) {
+  assertRemoteConfig(payload);
   const clone = structuredClone(payload);
-  const hashSource = structuredClone(clone);
-  if (isRecord(hashSource["meta"])) {
-    const metaObj = { ...hashSource["meta"] };
-    delete metaObj["configHash"];
-    hashSource["meta"] = metaObj;
-  }
-  const hash = (0, import_node_crypto.createHash)("sha256").update(stableStringify(hashSource)).digest("hex");
-  const canonicalHash = `sha256:${hash}`;
   const rawRev = clone.meta.configRevision ?? clone.sdk.configRevision ?? clone.sdk.configversion ?? clone.sdk.configVersion;
   const configRevision = typeof rawRev === "number" && Number.isFinite(rawRev) || rawRev === null ? rawRev : typeof rawRev === "string" && !isNaN(Number(rawRev)) ? Number(rawRev) : void 0;
   const normalized = {
@@ -172,28 +160,13 @@ function normalizeRemoteConfig(payload, fallback = import_defaults.DEFAULT_REMOT
     },
     meta: {
       ...clone.meta,
-      configHash: clone.meta.configHash ?? canonicalHash,
       ...configRevision !== void 0 ? { configRevision } : {}
     }
   };
-  return deepFreeze(normalized);
-}
-function validateOrFallback(payload, fallback = import_defaults.DEFAULT_REMOTE_CONFIG) {
-  const result = validateRemoteConfig(payload);
-  if (!result.valid) {
-    return {
-      config: deepFreeze(structuredClone(fallback)),
-      valid: false,
-      errors: result.errors,
-      usedFallback: true
-    };
-  }
-  return {
-    config: normalizeRemoteConfig(payload, fallback),
-    valid: true,
-    errors: [],
-    usedFallback: false
-  };
+  const hashSource = { ...normalized, meta: { ...normalized.meta } };
+  delete hashSource.meta.configHash;
+  const hash = (0, import_node_crypto.createHash)("sha256").update(stableStringify(hashSource)).digest("hex");
+  return deepFreeze({ ...normalized, meta: { ...normalized.meta, configHash: `sha256:${hash}` } });
 }
 function validateIdentity(value, errors) {
   if (!isConfigSection(value, "sdk", errors)) return;
@@ -413,6 +386,9 @@ function validateTransport(value, errors) {
     }
     if (typeof route["url"] !== "string" || !isAllowedTransportUrl(route["url"])) {
       errors.push(`transport.routes.${name}.url is missing or not an allowed HTTP(S) URL`);
+    }
+    if (route["fallbackUrl"] !== void 0 && (typeof route["url"] !== "string" || typeof route["fallbackUrl"] !== "string" || !(0, import_failover.validFallback)(route["url"], route["fallbackUrl"]))) {
+      errors.push(`transport.routes.${name}.fallbackUrl must use a distinct secure origin and the same route`);
     }
     validateInteger(route, "batchSize", errors, import_limits.SAFETY_CEILINGS.minBatchSize, import_limits.SAFETY_CEILINGS.batchSize, `transport.routes.${name}`);
     validateInteger(route, "flushIntervalMs", errors, import_limits.SAFETY_CEILINGS.minFlushIntervalMs, import_limits.SAFETY_CEILINGS.flushIntervalMs, `transport.routes.${name}`);
@@ -646,6 +622,5 @@ function stableStringify(obj) {
   isNormalizedRemoteConfig,
   isRemoteConfigResponse,
   normalizeRemoteConfig,
-  validateOrFallback,
   validateRemoteConfig
 });

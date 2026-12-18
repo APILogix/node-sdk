@@ -42,7 +42,6 @@ describe('SDK initialization option boundary', () => {
     baseUrl: 'https://api.example.test',
     timeoutMs: 5_000,
     service: 'orders',
-    environment: 'production',
     release: '1.2.3',
     configUrl: 'https://api.example.test/v1/sdk-config',
     enableErrors: true,

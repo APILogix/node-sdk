@@ -22,60 +22,85 @@ export function createSequelizeInstrumentation(
 
   const origQuery = Sequelize.prototype.query
   let active = true
+  let unpatch = () => {}
 
-  applyIdempotentPatch(SEQUELIZE_GUARD, () => {
-    Sequelize.prototype.query = function pulseSequelizeQuery(this: any, sql: any, options: any, ...rest: any[]) {
-      if (!active) return origQuery.apply(this, [sql, options, ...rest])
+  const applied = applyIdempotentPatch(SEQUELIZE_GUARD, () => {
+    const wrapped = function pulseSequelizeQuery(this: any, ...args: any[]) {
+      if (!active) return origQuery.apply(this, args)
 
-      const tracer = trace.getTracer('@lynktrace/node-sequelize')
-      const rawSql = typeof sql === 'string' ? sql : sql?.query ?? ''
-      const statement = sanitizeQueryStatement(rawSql, 2048)
+      let span: ReturnType<ReturnType<typeof trace.getTracer>['startSpan']> | undefined
+      try {
+        const sql = args[0]
+        const tracer = trace.getTracer('@lynktrace/node-sequelize')
+        const rawSql = typeof sql === 'string' ? sql : sql?.query ?? ''
+        const statement = sanitizeQueryStatement(rawSql, 2048)
 
-      const span = tracer.startSpan('sequelize.query', {
-        kind: SpanKind.CLIENT,
-        attributes: {
-          'db.system': 'sequelize',
-          'db.statement': statement,
-          'db.sequelize.dialect': this.getDialect?.() ?? 'unknown',
-        },
-      })
+        span = tracer.startSpan('sequelize.query', {
+          kind: SpanKind.CLIENT,
+          attributes: {
+            'db.system': 'sequelize',
+            'db.statement': statement,
+            'db.sequelize.dialect': this?.getDialect?.() ?? 'unknown',
+          },
+        })
+      } catch {}
 
-      const promise = origQuery.apply(this, [sql, options, ...rest])
+      let promise: any
+      try {
+        promise = origQuery.apply(this, args)
+      } catch (syncErr: any) {
+        try {
+          span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)))
+          span?.setStatus({ code: SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) })
+          span?.end()
+        } catch {}
+        throw syncErr
+      }
+
+      if (!span) return promise
       if (promise && typeof promise.then === 'function') {
         return promise.then(
           (res: any) => {
             try {
-              span.setStatus({ code: SpanStatusCode.OK })
-              span.end()
+              span!.setStatus({ code: SpanStatusCode.OK })
+              span!.end()
             } catch {}
             return res
           },
           (err: any) => {
             try {
-              span.recordException(err instanceof Error ? err : new Error(String(err)))
-              span.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) })
-              span.end()
+              span!.recordException(err instanceof Error ? err : new Error(String(err)))
+              span!.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) })
+              span!.end()
             } catch {}
             throw err
           },
         )
       }
 
-      span.end()
+      try { span.end() } catch {}
       return promise
     }
+    Sequelize.prototype.query = wrapped
 
-    return () => {
-      Sequelize.prototype.query = origQuery
+    let removed = false
+    unpatch = () => {
+      if (removed) return
+      removed = true
+      if (Sequelize.prototype.query === wrapped) Sequelize.prototype.query = origQuery
+      delete (globalThis as Record<symbol, unknown>)[SEQUELIZE_GUARD]
     }
+    return unpatch
   })
+
+  if (!applied) return null
 
   return {
     enable: () => { active = true },
     disable: () => { active = false },
     teardown: () => {
       active = false
-      Sequelize.prototype.query = origQuery
+      unpatch()
     },
   }
 }

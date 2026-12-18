@@ -28,7 +28,7 @@
 import { eventQueue } from '../transport/queue.js'
 import { TransportRouter } from '../transport/transport-router.js'
 import { client } from './client.js'
-import { getLogger } from '../utils/logger.js'
+import { getLogger, stdoutDrainer, stderrDrainer } from '../utils/logger.js'
 import { teardownPlugins } from '../plugins/index.js'
 import { shutdownTracer, flushTracer } from '../tracing/tracer.js'
 import { resetSessionManager } from '../session/session-manager.js'
@@ -58,12 +58,14 @@ import { tenantGovernor } from './tenant-isolation.js'
 import { cardinalityGovernor } from '../utils/cardinality-governor.js'
 import { adaptivePressure } from '../utils/adaptive-pressure.js'
 import { SerializationPool } from '../transport/serialization-pool.js'
+import { resetProxyDispatcher } from '../utils/proxy.js'
+import { resetResourceCache } from '../utils/resource-detector.js'
 import { QuotaController } from './quota-controller.js'
 import { costGovernor } from '../utils/cost-governor.js'
 import { persistenceGovernor } from '../storage/persistence-governor.js'
 import { resetFingerprintCache } from '../processors/fingerprint.js'
 import { BackgroundRecoveryWorker } from './recovery-worker.js'
-import { canInvokeAsyncHook, observeAsyncResult } from '../utils/observe-async-result.js'
+import { invokeAsyncHook, resetAsyncHooks } from '../utils/observe-async-result.js'
 
 // ─── Module State ───────────────────────────────────────────────────────────
 
@@ -123,15 +125,19 @@ export function onBeforeShutdown(hook: () => Promise<void>): void {
  * calls process.exit() without awaiting SDK shutdown.
  */
 export function registerExitPersistenceHandler(): void {
-  if (exitPersistenceHandler || !persistentStorage.isInitialized) return
+  if (exitPersistenceHandler) return
   exitPersistenceHandler = () => {
-    if (!persistentStorage.isInitialized) return
     try {
-      const transport = TransportRouter.getInstance()?.drainAllForExit() ?? []
-      const legacy = eventQueue.drainAll()
-      persistentStorage.flushSync([...transport, ...legacy] as unknown as readonly import('../types/event.js').Event[])
+      if (persistentStorage.isInitialized) {
+        const transport = TransportRouter.getInstance()?.drainAllForExit() ?? []
+        const legacy = eventQueue.snapshot()
+        persistentStorage.flushSync([...transport, ...legacy] as unknown as readonly import('../types/event.js').Event[])
+      }
     } catch {
       // Process exit callbacks must stay synchronous and non-throwing.
+    } finally {
+      stdoutDrainer.flushSync()
+      stderrDrainer.flushSync()
     }
   }
   process.on('exit', exitPersistenceHandler)
@@ -198,27 +204,46 @@ export async function waitForShutdownCompletion(): Promise<void> {
  * Force-flush pending telemetry without tearing down the SDK.
  * Safe to call concurrently with regular event capture.
  */
-export async function flush(): Promise<void> {
+export async function flush(timeoutMs = 4_000): Promise<void> {
+  const deadline = Date.now() + Math.max(0, timeoutMs)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      flushWithinDeadline(deadline),
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, Math.max(0, timeoutMs))
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+async function flushWithinDeadline(deadline: number): Promise<void> {
+  if (Date.now() >= deadline) return
   for (const plugin of client.plugins) {
     if (typeof plugin.beforeFlush === 'function') {
       try {
         const hookId = `plugin:${plugin.meta.name}:beforeFlush`
-        if (!canInvokeAsyncHook(hookId)) continue
-        observeAsyncResult(plugin.beforeFlush(), 'Plugin beforeFlush', {
+        invokeAsyncHook(hookId, () => plugin.beforeFlush!(), 'Plugin beforeFlush', {
           pluginName: plugin.meta.name,
-        }, hookId)
+        })
       } catch (err) {
         getLogger().error('Plugin beforeFlush failed', { plugin: plugin.meta.name, error: err })
       }
     }
   }
   try { await flushTracer() } catch {}
+  if (Date.now() >= deadline) return
   try { await metricsRegistry.flush() } catch {}
+  if (Date.now() >= deadline) return
 
   await drainPendingEventProcessing(false)
+  if (Date.now() >= deadline) return
   const router = TransportRouter.getInstance()
   if (router) {
-    await router.flushAll()
+    await router.flushAll(Math.max(0, deadline - Date.now()))
   }
   await persistentStorage.flush()
 }
@@ -238,6 +263,7 @@ export async function flush(): Promise<void> {
  * @param timeoutMs Maximum time to wait for transport drain. Default: 2000ms.
  */
 export async function emergencyFlush(timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + Math.max(0, timeoutMs)
   try {
     let timer: NodeJS.Timeout | undefined
     const timeoutPromise = new Promise<void>(resolve => {
@@ -253,11 +279,8 @@ export async function emergencyFlush(timeoutMs = 2_000): Promise<void> {
       }
       const router = TransportRouter.getInstance()
       if (router) {
-        await router.flushAll()
+        await router.flushAll(Math.max(0, deadline - Date.now()))
       }
-      try {
-        await SerializationPool.reset()
-      } catch {}
     })()
 
     await Promise.race([drainPromise, timeoutPromise])
@@ -268,15 +291,8 @@ export async function emergencyFlush(timeoutMs = 2_000): Promise<void> {
     try {
       if (persistentStorage.isInitialized) {
         const router = TransportRouter.getInstance()
-        let residual: import('../types/event.js').SDKEvent[] = []
-        if (router) {
-          try {
-            residual = await withTimeout(router.shutdown(), 600, 'emergency router shutdown')
-          } catch {
-            residual = router.drainAllForExit()
-          }
-        }
-        const legacy = eventQueue.drainAll()
+        const residual = router ? router.drainAllForExit(true) : []
+        const legacy = eventQueue.snapshot()
         const undelivered = [...residual, ...legacy] as unknown as readonly import('../types/event.js').Event[]
         persistentStorage.flushSync(undelivered)
       }
@@ -319,19 +335,20 @@ export function registerSignalHandlers(): void {
     logger.info(`Received ${signal} — initiating graceful shutdown`)
 
     // Enforce a hard maximum shutdown watchdog so deployments never hang
+    const signalBudget = resolveTimeout(undefined)
     const watchdogTimer = setTimeout(() => {
       logger.error(`Shutdown watchdog timed out after ${signal} — forcing exit`)
       resetSignalHandlers()
       if (typeof process.exit === 'function') {
         process.exit(exitCode)
       }
-    }, 5000)
+    }, signalBudget + 1_000)
     if (typeof watchdogTimer.unref === 'function') {
       watchdogTimer.unref()
     }
 
     try {
-      await shutdown(4000)
+      await shutdown(signalBudget)
     } catch (err) {
       logger.error('Shutdown failed after signal', { signal, error: err })
     } finally {
@@ -385,6 +402,7 @@ async function runShutdown(timeoutMs?: number): Promise<ShutdownResult> {
   const logger = getLogger()
   const startedAt = Date.now()
   const timeout = resolveTimeout(timeoutMs)
+  const deadline = startedAt + timeout
   const stepErrors: ShutdownStepError[] = []
 
   logger.info('Telemetry shutdown started', {
@@ -404,14 +422,14 @@ async function runShutdown(timeoutMs?: number): Promise<ShutdownResult> {
   // active (init waits through waitForShutdownCompletion()).
   const completion = (async () => {
     try {
-      await runOrchestratedShutdown(stepErrors)
+      await runOrchestratedShutdown(stepErrors, deadline)
     } catch (err) {
       stepErrors.push({ step: 'orchestrator', error: err })
     }
     if (client.getState() === 'stopping') {
       try { client.setState('stopped') } catch {}
     }
-    await runUnconditionalCleanup(stepErrors)
+    await runUnconditionalCleanup(stepErrors, deadline)
   })()
   shutdownCompletionPromise = completion
   void completion.finally(() => {
@@ -457,6 +475,8 @@ async function runShutdown(timeoutMs?: number): Promise<ShutdownResult> {
     deadLetterCount: result.deadLetterCount,
     stepErrorCount: result.stepErrors.length,
   })
+  stdoutDrainer.flushSync()
+  stderrDrainer.flushSync()
 
   return result
 }
@@ -466,7 +486,7 @@ async function runShutdown(timeoutMs?: number): Promise<ShutdownResult> {
  * dependency order. Each step is bounded; failures are recorded but do not
  * short-circuit the sequence.
  */
-async function runOrchestratedShutdown(stepErrors: ShutdownStepError[]): Promise<void> {
+async function runOrchestratedShutdown(stepErrors: ShutdownStepError[], deadline: number): Promise<void> {
   // 1. Run user/subsystem beforeShutdown hooks (snapshot first to avoid
   //    races with concurrent registrations during shutdown).
   const hooks = [...beforeShutdownHooks]
@@ -528,7 +548,7 @@ async function runOrchestratedShutdown(stepErrors: ShutdownStepError[]): Promise
   // 7. Flush transport queues — must run after pipeline drain so all
   //    deferred events have reached the transport router.
   await runStep('transport.flush', () =>
-    withTimeout(flush(), SUBSYSTEM_STEP_TIMEOUT_MS, 'transport flush timed out'),
+    flush(Math.max(0, deadline - Date.now())),
     stepErrors
   )
 
@@ -576,7 +596,7 @@ async function runOrchestratedShutdown(stepErrors: ShutdownStepError[]): Promise
     if (router) {
       // Quiesce active sends and retry timers before taking the residual
       // snapshot; queue-only draining can miss batches currently in fetch().
-      const residual = await router.shutdown()
+      const residual = await router.shutdown(Math.max(0, deadline - Date.now()))
       if (residual.length > 0) {
         getLogger().warn('Persisting undelivered events from transport queues for replay on next start', {
           count: residual.length,
@@ -606,12 +626,12 @@ async function runOrchestratedShutdown(stepErrors: ShutdownStepError[]): Promise
  * or threw. This is the line of defence that guarantees clean reinit:
  * every singleton is destroyed and every global hook is removed here.
  */
-async function runUnconditionalCleanup(stepErrors: ShutdownStepError[]): Promise<void> {
+async function runUnconditionalCleanup(stepErrors: ShutdownStepError[], deadline: number): Promise<void> {
   // Transport shutdown must complete before we null its singleton.
   await runStep('transport-router.shutdown', async () => {
     const router = TransportRouter.getInstance()
     if (router) {
-      await withTimeout(router.shutdown(), SUBSYSTEM_STEP_TIMEOUT_MS, 'transport router shutdown timed out')
+      await router.shutdown(Math.max(0, deadline - Date.now()))
     }
   }, stepErrors)
 
@@ -620,6 +640,7 @@ async function runUnconditionalCleanup(stepErrors: ShutdownStepError[]): Promise
   runSync('event-queue.clear', () => eventQueue.clear(), stepErrors)
   runSync('event-queue.shutdown-flag', () => eventQueue.setShuttingDown(false), stepErrors)
   runSync('event-pipeline.reset', () => resetEventPipeline(), stepErrors)
+  runSync('async-hooks.reset', () => resetAsyncHooks(), stepErrors)
   runSync('client.clear', () => client.clear(), stepErrors)
   runSync('config-manager.reset', () => ConfigManager.reset(), stepErrors)
   runSync('feature-controller.reset', () => FeatureController.reset(), stepErrors)
@@ -653,6 +674,8 @@ async function runUnconditionalCleanup(stepErrors: ShutdownStepError[]): Promise
   runSync('source-map-resolver.reset', () => sourceMapResolver.reset(), stepErrors)
   runSync('span-duration.reset', () => spanDurationTracker.reset(), stepErrors)
   runSync('source-context.reset', () => resetSourceContextCache(), stepErrors)
+  runSync('resource-cache.reset', () => resetResourceCache(), stepErrors)
+  runSync('proxy.reset', () => resetProxyDispatcher(), stepErrors)
   runSync('scope.clear', () => clearScope(), stepErrors)
   // Terminate serialization worker threads — awaited so they can't outlive
   // the SDK and hold the host process open across shutdown/reinit cycles.

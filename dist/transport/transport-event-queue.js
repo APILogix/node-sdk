@@ -1,4 +1,5 @@
-const MAX_BUFFERED_BYTES_PER_ROUTE = 16 * 1024 * 1024;
+import { packForQueue, packedBytes, restoreEvent, snapshotBytes, snapshotEventForExit } from './wire-snapshot.js';
+export const MAX_BUFFERED_BYTES_PER_ROUTE = 16 * 1024 * 1024;
 const MAX_SINGLE_EVENT_BUFFER_BYTES = 1024 * 1024;
 const EVENT_SIZE_ESTIMATE_NODE_LIMIT = 2_000;
 /** O(1) circular ring buffer with zero element shifting. */
@@ -41,9 +42,18 @@ class InternalRing {
         this.head = 0;
         this.len = 0;
     }
+    values() {
+        const events = [];
+        for (let i = 0; i < this.len; i++)
+            events.push(this.buf[(this.head + i) % this.cap].event);
+        return events;
+    }
 }
 /** Bounded O(1) dual-ring queue with backend-controlled critical capacity. */
 export class TransportEventQueue {
+    snapshot() {
+        return [...this.criticalRing.values(), ...this.ordinaryRing.values()].map(snapshotEventForExit);
+    }
     route;
     maxSize;
     priority;
@@ -77,6 +87,7 @@ export class TransportEventQueue {
         this.ordinaryRing = new InternalRing(this.capacity);
     }
     enqueue(event) {
+        event = packForQueue(event);
         const incomingCritical = isCritical(event);
         const eventBytes = estimateEventBytes(event);
         if (eventBytes > MAX_SINGLE_EVENT_BUFFER_BYTES) {
@@ -143,7 +154,11 @@ export class TransportEventQueue {
         this.bufferedBytes += eventBytes;
         return true;
     }
-    drain(maxEvents) {
+    /** Internal wire path. Use drain() when returning events to other consumers. */
+    drainForSend(maxEvents) {
+        return this.drain(maxEvents, true);
+    }
+    drain(maxEvents, forSend = false) {
         const totalCount = this.criticalRing.length + this.ordinaryRing.length;
         const amount = Math.min(maxEvents, totalCount);
         if (amount <= 0)
@@ -163,6 +178,9 @@ export class TransportEventQueue {
                 this.bufferedBytes -= item.bytes;
             }
         }
+        if (!forSend)
+            for (const event of events)
+                restoreEvent(event);
         return events;
     }
     /**
@@ -230,14 +248,17 @@ export class TransportEventQueue {
     }
     notifyDrop(event, reason = 'queue_full') {
         this.dropped++;
-        this.onDrop?.({
-            route: this.route,
-            reason,
-            count: 1,
-            eventType: event.type,
-            eventId: event.eventId,
-            critical: isCritical(event),
-        });
+        try {
+            this.onDrop?.({
+                route: this.route,
+                reason,
+                count: 1,
+                eventType: event.type,
+                eventId: event.eventId,
+                critical: isCritical(event),
+            });
+        }
+        catch { /* A diagnostic callback must not interrupt ring accounting. */ }
     }
     getSize() {
         return this.criticalRing.length + this.ordinaryRing.length;
@@ -268,12 +289,21 @@ function isCritical(event) {
     return event.type === 'cron_checkin' && event.status === 'error';
 }
 /** Conservative, traversal-bounded estimate used only for retained queue memory. */
-function estimateEventBytes(event) {
+export function estimateEventBytes(event) {
+    try {
+        return packedBytes(event) || measureEvent(event);
+    }
+    catch {
+        return MAX_SINGLE_EVENT_BUFFER_BYTES + 1;
+    }
+}
+function measureEvent(event) {
+    const nodeLimit = event.type === 'trace' ? 50_000 : EVENT_SIZE_ESTIMATE_NODE_LIMIT;
     const stack = [event];
     const seen = new WeakSet();
-    let bytes = 64;
+    let bytes = 64 + snapshotBytes(event);
     let visited = 0;
-    while (stack.length > 0 && visited < EVENT_SIZE_ESTIMATE_NODE_LIMIT && bytes <= MAX_SINGLE_EVENT_BUFFER_BYTES) {
+    while (stack.length > 0 && visited < nodeLimit && bytes <= MAX_SINGLE_EVENT_BUFFER_BYTES) {
         const value = stack.pop();
         visited++;
         bytes += 32;
@@ -294,8 +324,17 @@ function estimateEventBytes(event) {
         if (seen.has(value))
             continue;
         seen.add(value);
+        // A small view can keep its entire backing allocation alive.
+        if (ArrayBuffer.isView(value)) {
+            bytes += value.buffer.byteLength;
+            continue;
+        }
+        if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) {
+            bytes += value.byteLength;
+            continue;
+        }
         if (Array.isArray(value)) {
-            const limit = Math.min(value.length, 100);
+            const limit = Math.min(value.length, event.type === 'trace' ? 10_000 : 100);
             bytes += 24 + limit * 8;
             if (value.length > limit)
                 bytes += MAX_SINGLE_EVENT_BUFFER_BYTES;
@@ -313,10 +352,15 @@ function estimateEventBytes(event) {
             }
             keyCount++;
             bytes += key.length * 2 + 16;
-            stack.push(value[key]);
+            try {
+                stack.push(value[key]);
+            }
+            catch {
+                bytes += 64;
+            }
         }
     }
-    if (stack.length > 0 || visited >= EVENT_SIZE_ESTIMATE_NODE_LIMIT) {
+    if (stack.length > 0 || visited >= nodeLimit) {
         return MAX_SINGLE_EVENT_BUFFER_BYTES + 1;
     }
     return Math.ceil(bytes);

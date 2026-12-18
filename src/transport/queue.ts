@@ -132,7 +132,9 @@ class FifoQueue<T> {
     private ensureCapacity(): void {
         if (this.count < this.items.length) return
         const capacity = Math.max(4, this.items.length * 2, this.count + 1)
-        this.items = [...this.toArray(), ...new Array<T | undefined>(capacity - this.count)]
+        const next = new Array<T | undefined>(capacity)
+        for (let i = 0; i < this.count; i++) next[i] = this.items[(this.head + i) % this.items.length]
+        this.items = next
         this.head = 0
     }
 }
@@ -157,11 +159,12 @@ export class EventQueue {
     private dropHandler: ((info: { reason: string; count: number }) => void) | null = null
 
     constructor(maxSize = 1000) {
+        if (!Number.isInteger(maxSize) || maxSize < 1) throw new RangeError('Invalid queue capacity')
         this.maxSize = maxSize
         this.tiers = {
-            critical: { events: new FifoQueue<Event>(), maxSize: Math.floor(maxSize * 0.4), droppedCount: 0 },
-            high: { events: new FifoQueue<Event>(), maxSize: Math.floor(maxSize * 0.4), droppedCount: 0 },
-            normal: { events: new FifoQueue<Event>(), maxSize: Math.floor(maxSize * 0.2), droppedCount: 0 },
+            critical: { events: new FifoQueue<Event>(), maxSize: Math.max(1, Math.floor(maxSize * 0.4)), droppedCount: 0 },
+            high: { events: new FifoQueue<Event>(), maxSize: Math.max(1, Math.floor(maxSize * 0.4)), droppedCount: 0 },
+            normal: { events: new FifoQueue<Event>(), maxSize: Math.max(1, maxSize - 2 * Math.floor(maxSize * 0.4)), droppedCount: 0 },
         }
     }
 
@@ -170,8 +173,8 @@ export class EventQueue {
             throw new RangeError('Bootstrap queue maxSize must be a positive integer')
         }
         this.maxSize = maxSize
-        this.tiers.critical.maxSize = Math.floor(this.maxSize * 0.4)
-        this.tiers.high.maxSize = Math.floor(this.maxSize * 0.4)
+        this.tiers.critical.maxSize = Math.max(1, Math.floor(this.maxSize * 0.4))
+        this.tiers.high.maxSize = Math.max(1, Math.floor(this.maxSize * 0.4))
         this.tiers.normal.maxSize = Math.max(1, this.maxSize - this.tiers.critical.maxSize - this.tiers.high.maxSize)
 
         // Trim any tier that now exceeds its new limit
@@ -182,6 +185,11 @@ export class EventQueue {
                 tier.events.splice(0, overflow)
                 tier.droppedCount += overflow
             }
+        }
+        this.trimRetries()
+        // Tiny capacities still allow each tier to accept the first event.
+        while (this.size() > this.maxSize) {
+            if (!this.shedLowerPriority('normal') && !this.shedLowerPriority('high')) break
         }
     }
 
@@ -222,20 +230,14 @@ export class EventQueue {
     }
 
     addRetry(event: Event): boolean {
-        if (this.retryQueue.length >= Math.floor(this.maxSize * 0.5)) {
-            // Shed normal queue to make room for retry
-            const normalTier = this.tiers.normal
-            if (normalTier.events.length > 0) {
-                const shed = Math.min(normalTier.events.length, 10)
-                normalTier.events.splice(0, shed)
-                normalTier.droppedCount += shed
-                this.notifyDrop('retry_pressure_shed_normal', shed)
-            } else {
-                this.notifyDrop('retry_queue_full', 1)
-                return false
-            }
+        if (this.shuttingDown || this.retryQueue.length >= Math.floor(this.maxSize / 2)) {
+            this.notifyDrop(this.shuttingDown ? 'shutdown_rejected' : 'retry_queue_full', 1)
+            return false
         }
-
+        if (this.size() >= this.maxSize && !this.shedLowerPriority('normal')) {
+            this.notifyDrop('queue_full', 1)
+            return false
+        }
         this.retryQueue.push(event)
         return true
     }
@@ -330,13 +332,17 @@ export class EventQueue {
         }
     }
 
+    snapshot(): Event[] {
+        return [...this.retryQueue.toArray(), ...this.tiers.critical.events.toArray(),
+            ...this.tiers.high.events.toArray(), ...this.tiers.normal.events.toArray()]
+    }
+
     clear() {
         this.retryQueue.clear()
         for (const priority of ['critical', 'high', 'normal'] as const) {
             this.tiers[priority].events.clear()
             this.tiers[priority].droppedCount = 0
         }
-        this.configure(1000)
     }
 
     onDrop(handler: ((info: { reason: string; count: number }) => void) | null) {
@@ -355,15 +361,19 @@ export class EventQueue {
             ])
         }
 
-        // Bound retry queue
-        const maxRetry = Math.floor(this.maxSize * 0.5)
+        this.trimRetries()
+    }
+
+    private trimRetries(): void {
+        const available = this.maxSize - (this.size() - this.retryQueue.length)
+        const maxRetry = Math.max(0, Math.min(available, Math.floor(this.maxSize / 2)))
         if (this.retryQueue.length > maxRetry) {
             const spilled = this.retryQueue.length - maxRetry
             const spilledEvents = this.retryQueue.splice(maxRetry, spilled)
             if (persistentStorage.isInitialized) {
                 persistentStorage.persistBatch(spilledEvents)
             } else {
-                this.notifyDrop('retry_spilled_to_disk', spilled)
+                this.notifyDrop('retry_queue_full', spilled)
             }
         }
     }
@@ -420,7 +430,7 @@ export class EventQueue {
 
     private notifyDrop(reason: string, count: number) {
         if (count <= 0) return
-        this.dropHandler?.({ reason, count })
+        try { this.dropHandler?.({ reason, count }) } catch { /* diagnostics are best effort */ }
     }
 }
 

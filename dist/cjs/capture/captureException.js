@@ -34,6 +34,8 @@ var import_internal_defaults = require("../constants/internal-defaults.js");
 var import_api = require("@opentelemetry/api");
 var import_security_scrubber = require("../processors/security-scrubber.js");
 var import_error_classifier = require("../core/error-classifier.js");
+var import_sampling_engine = require("../core/sampling-engine.js");
+var import_client = require("../core/client.js");
 function captureException(error, severity) {
   const logger = (0, import_logger.getLogger)();
   try {
@@ -42,14 +44,6 @@ function captureException(error, severity) {
       return;
     }
     const normalized = (0, import_errors.toError)(error);
-    const activeSpan = import_api.trace.getActiveSpan();
-    if (activeSpan) {
-      try {
-        activeSpan.recordException(normalized);
-        activeSpan.setStatus({ code: import_api.SpanStatusCode.ERROR, message: normalized.message });
-      } catch {
-      }
-    }
     let severityInput = severity;
     let mechanismOverride = void 0;
     let handledOverride = void 0;
@@ -66,7 +60,6 @@ function captureException(error, severity) {
     }
     const resolvedSeverity = severityInput ? (0, import_severity.severityFromString)(severityInput, import_severity.Severity.Error) : import_severity.Severity.Error;
     let statusCode = void 0;
-    const statusText = void 0;
     let method = void 0;
     let route = void 0;
     let url = void 0;
@@ -112,7 +105,18 @@ function captureException(error, severity) {
     } else if (!statusCode && typeof normalized["status"] === "number") {
       statusCode = normalized["status"];
     }
+    const activeSpan = import_api.trace.getActiveSpan();
+    if (activeSpan) {
+      try {
+        activeSpan.recordException(normalized);
+        if (handled === false) {
+          activeSpan.setStatus({ code: import_api.SpanStatusCode.ERROR, message: normalized.message });
+        }
+      } catch {
+      }
+    }
     const classification = (0, import_error_classifier.classifyError)(handled, mechanism, resolvedSeverity);
+    if (import_client.client.initialized && resolvedSeverity !== import_severity.Severity.Fatal && mechanism !== "uncaughtException" && import_sampling_engine.SamplingEngine.getInstance()?.shouldSampleError("").rate === 0) return;
     const stackFrames = (0, import_stack_parser.parseStack)(void 0, normalized);
     let normalizedFrames = stackFrames;
     try {
@@ -150,7 +154,6 @@ function captureException(error, severity) {
       traceId: (0, import_context.getTraceId)(),
       spanId: (0, import_context.getSpanId)(),
       ...statusCode !== void 0 ? { statusCode } : {},
-      ...statusText !== void 0 ? { statusText } : {},
       ...method !== void 0 ? { method } : {},
       ...route !== void 0 ? { route } : {},
       ...url !== void 0 ? { url } : {}

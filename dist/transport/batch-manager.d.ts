@@ -43,6 +43,8 @@ export declare class BatchManager {
     private readonly activeBatches;
     private readonly activeAbortControllers;
     private readonly handedOffEvents;
+    private delayedEventCount;
+    private delayedBytes;
     private readonly pendingRetryPromises;
     private readonly pendingRetryTimers;
     private readonly retryAttempts;
@@ -57,11 +59,12 @@ export declare class BatchManager {
     private totalBatchEvents;
     private destroyed;
     private firstQueuedAt;
+    private serializationBatchSizeLimit;
     private readonly fetchImpl;
     constructor(options: BatchManagerOptions);
     enqueue(event: SDKEvent): boolean;
     /** Drain without event-loop polling; waits only on tracked work promises. */
-    flush(): Promise<void>;
+    flush(timeoutMs?: number): Promise<void>;
     /**
      * Stop new work, cancel delayed retries, abort active requests, and return
      * any batches that could not be quiesced within the bounded wait.
@@ -69,9 +72,11 @@ export declare class BatchManager {
     shutdown(timeoutMs?: number): Promise<SDKEvent[]>;
     getStats(): BatchManagerStats;
     /** Snapshot all unsent work synchronously for the process `exit` hook. */
-    drainForExit(): SDKEvent[];
+    drainForExit(preserveQueue?: boolean): SDKEvent[];
     /** Backward-compatible alias */
     stats(): BatchManagerStats;
+    /** Trigger a non-forced pump for externally requeued items (e.g. during transport reconfiguration). */
+    schedulePump(): void;
     private pump;
     private nextSerializableBatch;
     private sendBatch;

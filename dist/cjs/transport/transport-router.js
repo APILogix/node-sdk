@@ -171,8 +171,11 @@ class TransportRouter {
       const candidate = this.buildRuntime(transport, limits, this.healthMonitor);
       const oldManagers = this.batchManagers;
       const oldQueues = this.queues;
+      const oldConnections = this.connectionManager;
       const queued = [];
-      for (const queue of oldQueues.values()) queued.push(...queue.drain(queue.size()));
+      for (const queue of oldQueues.values()) {
+        for (const item of queue.drain(queue.size())) queued.push(item);
+      }
       this.transportConfig = transport;
       this.registry = candidate.registry;
       this.connectionManager = candidate.connectionManager;
@@ -182,20 +185,36 @@ class TransportRouter {
       const shutdownResults = await Promise.allSettled(
         [...oldManagers.values()].map((manager) => manager.shutdown())
       );
+      await oldConnections.shutdown();
       const residual = [];
       for (const result of shutdownResults) {
-        if (result.status === "fulfilled") residual.push(...result.value);
-        else (0, import_logger.getLogger)().warn("[TransportRouter] Detached manager shutdown failed", { error: result.reason });
+        if (result.status === "fulfilled") {
+          for (const item of result.value) residual.push(item);
+        } else {
+          (0, import_logger.getLogger)().warn("[TransportRouter] Detached manager shutdown failed", { error: result.reason });
+        }
       }
-      for (const queue of oldQueues.values()) residual.push(...queue.drain(queue.size()));
+      for (const queue of oldQueues.values()) {
+        for (const item of queue.drain(queue.size())) residual.push(item);
+      }
       if (residual.length > 0) {
+        const byRoute = /* @__PURE__ */ new Map();
         for (const event of residual) {
           const def = this.registry.resolve(event);
-          const q = this.queues.get(def.route);
-          if (q) {
-            q.requeueFront([event]);
+          if (this.queues.has(def.route)) {
+            const list = byRoute.get(def.route);
+            if (list) list.push(event);
+            else byRoute.set(def.route, [event]);
           } else {
             this.send(event);
+          }
+        }
+        for (const [route, routeEvents] of byRoute) {
+          const q = this.queues.get(route);
+          const manager = this.batchManagers.get(route);
+          if (q) {
+            q.requeueFront(routeEvents);
+            manager?.schedulePump();
           }
         }
       }
@@ -236,9 +255,9 @@ class TransportRouter {
       droppedEvents: [...this.dropped]
     };
   }
-  async flushAll() {
+  async flushAll(timeoutMs = 4e3) {
     await this.reconfiguration;
-    await Promise.allSettled([...this.batchManagers.values()].map((manager) => manager.flush()));
+    await Promise.allSettled([...this.batchManagers.values()].map((manager) => manager.flush(timeoutMs)));
   }
   /**
    * Drain every per-route queue and return the residual events.
@@ -258,16 +277,16 @@ class TransportRouter {
     for (const queue of this.queues.values()) {
       const size = queue.size();
       if (size === 0) continue;
-      residual.push(...queue.drain(size));
+      for (const item of queue.drain(size)) residual.push(item);
     }
     return residual;
   }
   /** Snapshot queued, retrying, and active batches for a synchronous exit hook. */
-  drainAllForExit() {
+  drainAllForExit(preserveQueues = false) {
     const residual = [];
     const seen = /* @__PURE__ */ new Set();
     for (const manager of this.batchManagers.values()) {
-      for (const event of manager.drainForExit()) {
+      for (const event of manager.drainForExit(preserveQueues)) {
         const id = event.eventId ?? "";
         if (id && seen.has(id)) continue;
         if (id) seen.add(id);
@@ -276,22 +295,25 @@ class TransportRouter {
     }
     return residual;
   }
-  async shutdown() {
+  async shutdown(budgetMs = 4e3) {
+    const deadline = Date.now() + Math.max(0, budgetMs);
     if (this.destroyed) return this.drainAllQueues();
     this.destroyed = true;
     const residual = [];
     await this.reconfiguration.catch(() => void 0);
+    const routeBudget = Math.max(0, deadline - Date.now());
     const shutdownResults = await Promise.allSettled(
-      [...this.batchManagers.values()].map((manager) => manager.shutdown())
+      [...this.batchManagers.values()].map((manager) => manager.shutdown(routeBudget))
     );
     for (const result of shutdownResults) {
       if (result.status === "rejected") {
         (0, import_logger.getLogger)().warn("[TransportRouter] BatchManager shutdown failed", { error: result.reason });
       } else {
-        residual.push(...result.value);
+        for (const item of result.value) residual.push(item);
       }
     }
-    residual.push(...this.drainAllQueues());
+    for (const item of this.drainAllQueues()) residual.push(item);
+    await this.connectionManager.shutdown(Math.max(0, deadline - Date.now()));
     this.batchManagers.clear();
     this.queues.clear();
     this.dropped.length = 0;

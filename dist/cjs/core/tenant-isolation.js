@@ -60,6 +60,10 @@ class TenantGovernor {
     const id = tenantId?.trim() || DEFAULT_TENANT;
     const now = (0, import_time.epochMs)();
     const window = this.getOrCreateWindow(id, now);
+    if (!window) {
+      this.totalThrottled++;
+      return false;
+    }
     if (now - window.windowStart >= this.windowDurationMs) {
       window.eventCount = 0;
       window.criticalCount = 0;
@@ -122,7 +126,12 @@ class TenantGovernor {
   getOrCreateWindow(id, now) {
     const existing = this.windows.get(id);
     if (existing) return existing;
-    if (this.windows.size >= this.maxTenantsTracked) this.evictOldest();
+    if (this.windows.size >= this.maxTenantsTracked) {
+      this.evictExpired(now);
+    }
+    if (this.windows.size >= this.maxTenantsTracked) {
+      return null;
+    }
     const created = {
       eventCount: 0,
       criticalCount: 0,
@@ -137,9 +146,16 @@ class TenantGovernor {
     this.windows.delete(id);
     this.windows.set(id, window);
   }
-  evictOldest() {
-    const oldest = this.windows.keys().next().value;
-    if (oldest !== void 0) this.windows.delete(oldest);
+  evictExpired(now) {
+    let evicted = false;
+    for (const [tenantId, window] of this.windows.entries()) {
+      if (now - window.lastSeen >= this.windowDurationMs || now - window.windowStart >= this.windowDurationMs) {
+        this.windows.delete(tenantId);
+        evicted = true;
+        if (this.windows.size < this.maxTenantsTracked) break;
+      }
+    }
+    return evicted;
   }
   cleanup() {
     const now = (0, import_time.epochMs)();

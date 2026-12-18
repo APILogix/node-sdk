@@ -79,15 +79,15 @@ function patchEventEmitter() {
       perContextCache = /* @__PURE__ */ new WeakMap();
       contextListenerCache.set(activeCtx, perContextCache);
     }
-    let contextBound = import_api.context.bind(activeCtx, listener);
+    let bound = activeCtx;
     let spanRef = activeSpan;
     const wrapper = function contextBoundListener(...args) {
-      if (!contextBound || isSpanEnded(spanRef)) {
-        contextBound = null;
+      if (!bound || isSpanEnded(spanRef)) {
+        bound = void 0;
         spanRef = null;
-        listener.apply(this, args);
+        return listener.apply(this, args);
       } else {
-        contextBound.apply(this, args);
+        return bound === import_api.context.active() ? listener.apply(this, args) : import_api.context.with(bound, listener, this, ...args);
       }
     };
     Object.defineProperty(wrapper, "listener", { value: listener, configurable: true });
@@ -102,15 +102,14 @@ function patchEventEmitter() {
     if (!activeSpan || isSpanEnded(activeSpan)) {
       return (prepend ? originalPrependOnceListener : originalOnce).call(emitter, event, listener);
     }
-    const activeCtx = import_api.context.active();
-    let contextBound = import_api.context.bind(activeCtx, listener);
+    let bound = import_api.context.active();
     let spanRef = activeSpan;
     const wrapper = function contextBoundOnceListener(...args) {
       this.removeListener(event, wrapper);
-      const fn = contextBound && !isSpanEnded(spanRef) ? contextBound : listener;
-      contextBound = null;
+      const ctx = bound && !isSpanEnded(spanRef) ? bound : void 0;
+      bound = void 0;
       spanRef = null;
-      fn.apply(this, args);
+      return ctx && ctx !== import_api.context.active() ? import_api.context.with(ctx, listener, this, ...args) : listener.apply(this, args);
     };
     Object.defineProperty(wrapper, "listener", { value: listener, configurable: true });
     return (prepend ? originalPrependListener : originalOn).call(emitter, event, wrapper);

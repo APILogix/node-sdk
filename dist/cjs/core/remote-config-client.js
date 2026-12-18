@@ -30,6 +30,8 @@ var import_api_key = require("./api-key.js");
 var import_hash = require("../utils/hash.js");
 var import_logger = require("../utils/logger.js");
 var import_retry_classifier = require("./retry-classifier.js");
+var import_proxy = require("../utils/proxy.js");
+var import_failover = require("../transport/failover.js");
 const CONTROL_PLANE_TIMEOUT_MS = 5e3;
 const INIT_TIMEOUT_MS = 1e4;
 const DEFAULT_INIT_RETRIES = 2;
@@ -40,6 +42,7 @@ const CONTROL_PLANE_PATH_PREFIX = "";
 class RemoteConfigClient {
   apiKey;
   baseUrl;
+  secondary;
   timeoutMs;
   initTimeoutMs;
   initRetries;
@@ -48,6 +51,8 @@ class RemoteConfigClient {
     (0, import_api_key.validateApiKey)(options.apiKey);
     this.apiKey = options.apiKey;
     this.baseUrl = normalizeBaseUrl(options.baseUrl ?? (0, import_defaults.resolveApiBaseUrl)());
+    const alternate = process.env.LYNKTRACE_FALLBACK_ENDPOINT?.trim().replace(/\/+$/, "");
+    if (alternate && (0, import_failover.validFallback)(this.baseUrl, alternate)) this.secondary = alternate;
     this.timeoutMs = options.timeoutMs ?? CONTROL_PLANE_TIMEOUT_MS;
     this.initTimeoutMs = options.initTimeoutMs ?? options.timeoutMs ?? INIT_TIMEOUT_MS;
     this.initRetries = Math.floor(Math.min(MAX_INIT_RETRIES, Math.max(0, options.initRetries ?? DEFAULT_INIT_RETRIES)));
@@ -194,9 +199,9 @@ class RemoteConfigClient {
         url,
         method: "POST"
       });
-      const response = await Promise.race([deadline, import_api.context.with(
-        (0, import_core.suppressTracing)(import_api.context.active()),
-        () => this.fetchImpl(url, {
+      const dispatcher = (0, import_proxy.getProxyDispatcher)(url);
+      const response = await Promise.race([deadline, import_api.context.with((0, import_core.suppressTracing)(import_api.context.active()), () => {
+        const request = {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -210,9 +215,11 @@ class RemoteConfigClient {
           },
           body: requestBody,
           signal: controller.signal,
-          redirect: "manual"
-        })
-      )]);
+          redirect: "manual",
+          ...dispatcher ? { dispatcher } : {}
+        };
+        return this.secondary ? (0, import_failover.sendWithFallback)(this.fetchImpl, url, this.secondary + CONTROL_PLANE_PATH_PREFIX + path, request, controller.signal, timeoutMs) : this.fetchImpl(url, request);
+      })]);
       if (response.status === 304) {
         return { same: true };
       }
@@ -288,15 +295,13 @@ function normalizeBaseUrl(value) {
     if (url.protocol !== "https:" && url.protocol !== "http:") {
       throw new Error("unsupported protocol");
     }
-    if (url.username || url.password || url.search || url.hash || url.pathname && url.pathname !== "/") {
-      throw new Error("base URL must be an origin");
+    if (url.username || url.password || url.search || url.hash) {
+      throw new Error("base URL cannot contain credentials, search, or hash");
     }
-    if (url.hostname === "localhost") {
-      url.hostname = "127.0.0.1";
-    }
-    return url.origin;
+    const cleanPath = url.pathname.replace(/\/+$/, "");
+    return `${url.origin}${cleanPath}`;
   } catch (error) {
-    throw new import_errors.SDKError("baseUrl must be an HTTP(S) origin", "INVALID_URL", { baseUrl: value }, error);
+    throw new import_errors.SDKError("baseUrl must be a valid HTTP(S) URL", "INVALID_URL", { baseUrl: value }, error);
   }
 }
 function isRecord(value) {
@@ -316,7 +321,10 @@ function retryAfterMs(value) {
   return void 0;
 }
 function delay(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    if (typeof timer.unref === "function") timer.unref();
+  });
 }
 function normalizeInitResponse(payload) {
   if (!isRecord(payload)) return null;

@@ -26,6 +26,7 @@ export { SUPPRESS_INNER_HTTP_LYNKTRACE, SUPPRESS_INNER_HTTP } from './axios.js';
  * to complete before application code executes.
  */
 export declare function waitForPendingInstrumentations(): Promise<void>;
+export declare function prepareBootstrap(cancelled: () => boolean): Promise<boolean>;
 /**
  * Register all configured auto-instrumentations.
  * Idempotent: a second call without an intervening reset is a no-op.

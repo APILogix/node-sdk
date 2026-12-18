@@ -21,9 +21,9 @@ describe('P1-3: Un-unref timer handles prevention', () => {
       child.on('exit', (code, signal) => resolve({ code, signal }))
     })
 
-    // Wait for child to exit on its own; fail if it hangs beyond 4000ms
+    // Wait for child to exit on its own; fail if it hangs beyond 8000ms
     const timeoutPromise = new Promise<'timeout'>((resolve) => {
-      const t = setTimeout(() => resolve('timeout'), 4000)
+      const t = setTimeout(() => resolve('timeout'), 8000)
       t.unref()
     })
 

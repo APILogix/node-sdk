@@ -13,6 +13,9 @@ export interface AggregatedHistogramPoint {
     unit?: string | undefined;
     labels: Record<string, string>;
     timestamp: number;
+    temporality?: 'delta' | 'cumulative' | undefined;
+    isMonotonic?: boolean | undefined;
+    resource?: Record<string, unknown> | undefined;
     count: number;
     sum: number;
     min: number;
@@ -23,7 +26,10 @@ export interface AggregatedHistogramPoint {
         offset: number;
         positiveCounts: number[];
         negativeCounts?: number[];
+        negativeOffset?: number;
+        zeroThreshold?: number;
         zeroCount: number;
+        boundaries?: number[];
     } | undefined;
 }
 /**

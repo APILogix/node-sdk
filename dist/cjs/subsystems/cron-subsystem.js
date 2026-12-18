@@ -25,6 +25,7 @@ var import_logger = require("../utils/logger.js");
 var import_api = require("@opentelemetry/api");
 var import_core = require("@opentelemetry/core");
 var import_entitlement_gate = require("../core/entitlement-gate.js");
+const MAX_IN_FLIGHT_MONITORS = 1024;
 const DEFAULT_MONITOR_TIMEOUT_MS = 5 * 60 * 1e3;
 class CronSubsystem {
   static instance = null;
@@ -63,7 +64,9 @@ class CronSubsystem {
   checkIn(monitorSlug, status, options) {
     if (this.destroyed || !import_entitlement_gate.EntitlementGate.isAllowed("crons")) return;
     const logger = (0, import_logger.getLogger)();
-    if (status === "in_progress") {
+    if (status === "in_progress" && (this.inFlight.size < MAX_IN_FLIGHT_MONITORS || this.inFlight.has(monitorSlug))) {
+      const timeoutMs = this.monitorTimeoutMs;
+      const environment = options?.environment ?? this.metadata.environment;
       const existing = this.inFlight.get(monitorSlug);
       if (existing?.timeoutHandle) {
         clearTimeout(existing.timeoutHandle);
@@ -74,7 +77,7 @@ class CronSubsystem {
             this.inFlight.delete(monitorSlug);
             return;
           }
-          logger.warn(`[CronSubsystem] Monitor '${monitorSlug}' timed out after ${this.monitorTimeoutMs}ms`);
+          logger.warn(`[CronSubsystem] Monitor '${monitorSlug}' timed out after ${timeoutMs}ms`);
           this.inFlight.delete(monitorSlug);
           const now2 = Date.now();
           const iso2 = new Date(now2).toISOString();
@@ -85,13 +88,16 @@ class CronSubsystem {
             timestamp: now2,
             timestampIso: iso2,
             clientTimestamp: iso2,
-            duration: this.monitorTimeoutMs,
-            environment: options?.environment ?? this.metadata.environment,
+            duration: timeoutMs,
+            environment,
             metadata: this.metadata
           };
-          this.emitter(timeoutEvent);
+          try {
+            this.emitter(timeoutEvent);
+          } catch {
+          }
         });
-      }, this.monitorTimeoutMs);
+      }, timeoutMs);
       if (typeof timeoutHandle === "object" && "unref" in timeoutHandle) {
         ;
         timeoutHandle.unref();
@@ -101,7 +107,7 @@ class CronSubsystem {
         startedAt: Date.now(),
         timeoutHandle
       });
-    } else {
+    } else if (status !== "in_progress") {
       const existing = this.inFlight.get(monitorSlug);
       if (existing) {
         if (existing.timeoutHandle) clearTimeout(existing.timeoutHandle);
@@ -121,7 +127,11 @@ class CronSubsystem {
       environment: options?.environment ?? this.metadata.environment,
       metadata: this.metadata
     };
-    this.emitter(event);
+    try {
+      this.emitter(event);
+    } catch {
+      logger.warn("[CronSubsystem] Check-in delivery failed");
+    }
     logger.info(`[CronSubsystem] Check-in: ${monitorSlug} \u2192 ${status}`);
   }
   /**
@@ -137,7 +147,7 @@ class CronSubsystem {
     if (diff.featuresChanged && !newConfig.features.crons) {
       this.stop();
     }
-    if (newConfig.crons?.timeoutMs) {
+    if (typeof newConfig.crons?.timeoutMs === "number" && Number.isFinite(newConfig.crons.timeoutMs) && newConfig.crons.timeoutMs > 0) {
       this.monitorTimeoutMs = newConfig.crons.timeoutMs;
     }
   }

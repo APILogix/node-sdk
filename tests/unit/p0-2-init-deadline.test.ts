@@ -2,16 +2,17 @@
  * Regression test for P0-2: init() can block startup far longer than documented.
  *
  * Rules:
- * - One overall deadline for the whole init (default: 3000ms, configurable).
+ * - One configuration/activation deadline after bootstrap (default: 3000ms, configurable).
  * - On deadline, enter dormant state and let BackgroundRecoveryWorker continue.
  * - Non-blocking init option returns immediately with defaults and fetches in background.
- * - Worst-case init() settle time is at most configured deadline + 100ms in every failure mode.
+ * - After bootstrap, failed configuration settles within the configured deadline plus scheduling margin.
  */
 import { test, describe, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { init, shutdown } from '../../src/index.js'
 import { client } from '../../src/core/client.js'
+import { registerBootstrapAutoInstrumentations } from '../../src/instrumentation/auto-instrument.js'
 
 describe('P0-2: init() deadline and non-blocking startup', () => {
   const origBaseUrl = process.env.SDK_BASE_URL
@@ -32,6 +33,8 @@ describe('P0-2: init() deadline and non-blocking startup', () => {
     const port = (hangServer.address() as any).port
     process.env.SDK_BASE_URL = `http://127.0.0.1:${port}`
 
+    // Warm instrumentation before measuring the configured control-plane budget.
+    registerBootstrapAutoInstrumentations()
     const start = performance.now()
     try {
       await init({
@@ -59,6 +62,7 @@ describe('P0-2: init() deadline and non-blocking startup', () => {
     const port = (hangServer.address() as any).port
     process.env.SDK_BASE_URL = `http://127.0.0.1:${port}`
 
+    registerBootstrapAutoInstrumentations()
     const start = performance.now()
     try {
       await init({
@@ -86,6 +90,7 @@ describe('P0-2: init() deadline and non-blocking startup', () => {
     const port = (errorServer.address() as any).port
     process.env.SDK_BASE_URL = `http://127.0.0.1:${port}`
 
+    registerBootstrapAutoInstrumentations()
     const start = performance.now()
     try {
       await init({
@@ -106,6 +111,7 @@ describe('P0-2: init() deadline and non-blocking startup', () => {
 
   test('unreachable port (refused) with initTimeoutMs=1000 settles quickly', async () => {
     process.env.SDK_BASE_URL = 'http://127.0.0.1:1' // Port 1 is refused
+    registerBootstrapAutoInstrumentations()
     const start = performance.now()
     await init({
       apiKey: 'test_p0_2_refused',

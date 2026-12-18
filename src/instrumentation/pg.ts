@@ -115,7 +115,9 @@ export function patchPgPoolConnectOnce(force = true): void {
       }
 
       // 2. Promise form
-      return origConnect.call(this).then(
+      const connectResult = origConnect.call(this)
+      if (!connectResult || typeof connectResult.then !== 'function') return connectResult
+      return connectResult.then(
         (client: any) => {
           const endHr = process.hrtime.bigint()
           const durationMs = Number(endHr - startHr) / 1e6

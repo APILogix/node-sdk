@@ -44,7 +44,7 @@ import type { RemoteConfigResponse } from '../types/config.js'
 import { client } from './client.js'
 import { getRequestContext, getSpanId, getTraceId } from './context.js'
 import { eventQueue } from '../transport/queue.js'
-import { normalizeEvent, snapshotEvent } from '../processors/normalizer.js'
+import { normalizeEvent, normalizeOwnedSpan, snapshotEvent } from '../processors/normalizer.js'
 import { sanitizeEvent } from '../processors/sanitizer.js'
 import { getLogger } from '../utils/logger.js'
 import { generateId } from '../utils/uuid.js'
@@ -52,6 +52,8 @@ import { epochMs } from '../utils/time.js'
 import { errorDeduplicator, traceDeduplicator } from '../processors/deduplicator.js'
 import { sourceMapResolver } from '../processors/source-map-resolver.js'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
+import { receiveWorkerEvent, rememberScrubbed } from '../transport/wire-snapshot.js'
+import { dispatchPipeline, closePipelineWorker, pipelineStats } from '../processors/pipeline-dispatch.js'
 import { attachSourceContext } from '../processors/source-context.js'
 import { applyScopeToEvent } from './scope.js'
 import { loadShedder } from '../transport/load-shedder.js'
@@ -75,6 +77,7 @@ import { ERROR_DEFAULTS } from '../constants/internal-defaults.js'
 import { peekSessionManager } from '../session/session-manager.js'
 import { tenantGovernor } from './tenant-isolation.js'
 import { sdkConsoleDebug } from '../utils/console-debug.js'
+import { sanitizeResourceAttributes } from '../utils/resource-context.js'
 
 const PLUGIN_TIMEOUT_MS = 50
 const EVENT_PROCESSOR_TIMEOUT_MS = 50
@@ -126,6 +129,37 @@ let pipelineDraining = false
  * `setImmediate()` to avoid blocking the caller's request lifecycle.
  */
 export function enqueueEvent(rawEvent: SDKEvent | Event): EventReceipt {
+  return admitEvent(rawEvent, false)
+}
+
+// The assembler owns the document and has already bounded its tree. Normalize
+// it once for both capture and processing. Public input always takes a snapshot.
+export function processTraceDocument(document: SDKEvent): boolean {
+  return admitEvent(document, document.type === 'trace' && client.initialized).accepted
+}
+
+// Only called by the OTel processor with a new span object. Linked spans
+// and event attributes can carry external references, so keep the public
+// bounded snapshot path for those. Never trust a marker from captureEvent.
+export function processFinishedSpan(span: Record<string, unknown>): boolean {
+  if (client.initialized && span.type === 'span' &&
+      Array.isArray(span.events) && !span.events.length &&
+      Array.isArray(span.links) && !span.links.length &&
+      span.resource && typeof span.resource === 'object' && Object.isFrozen(span.resource)) {
+    return admitEvent(span, true, span.resource).accepted
+  }
+  return enqueueEvent(span).accepted
+}
+
+function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, labels?: object): EventReceipt {
+  if (!rawEvent || typeof rawEvent !== 'object') {
+    return {
+      accepted: false,
+      eventId: generateId(),
+      reason: 'invalid_event',
+      processed: Promise.resolve(false),
+    }
+  }
   const logger = getLogger()
   const rawRecord = rawEvent as Record<string, unknown>
   const rawEventType = rawRecord['type']
@@ -172,7 +206,7 @@ export function enqueueEvent(rawEvent: SDKEvent | Event): EventReceipt {
   }
 
   // Reject saturated work before traversing caller-owned event payloads.
-  if (client.initialized && pendingPipelines.size >= MAX_PENDING_PIPELINES) {
+  if (client.initialized && pendingPipelines.size >= MAX_PENDING_PIPELINES + pipelineStats().pending) {
     pendingPipelineDrops++
     if (pendingPipelineDrops === 1 || pendingPipelineDrops % 1000 === 0) {
       logger.warn('Event rejected — pipeline overloaded', {
@@ -195,15 +229,19 @@ export function enqueueEvent(rawEvent: SDKEvent | Event): EventReceipt {
   const requestId = boundedCorrelationId(rawRecord['requestId'])
     ?? boundedCorrelationId(ctx?.requestId)
 
-  const candidateEvent: Record<string, unknown> = {
-    ...snapshotEvent(rawEvent as SDKEvent),
+  // Fast shallow candidate for early gate decisions (quota + load shedder)
+  // Avoids expensive deep-cloning of payloads that will be shed or dropped.
+  const shallowCandidate: Record<string, unknown> = normalizedAtCapture &&
+    rawRecord.eventId === eventId && rawRecord.traceId === traceId &&
+    rawRecord.spanId === spanId && rawRecord.requestId === requestId ? rawRecord : {
+    ...(rawRecord as Record<string, unknown>),
     eventId,
     ...(traceId ? { traceId } : {}),
     ...(spanId ? { spanId } : {}),
     ...(requestId ? { requestId } : {}),
   }
 
-  const priority = loadShedder.classifyEvent(candidateEvent)
+  const priority = loadShedder.classifyEvent(shallowCandidate)
 
   // Gate 1.8: Quota Controller check
   if (!quotaController.shouldAdmit(priority)) {
@@ -212,10 +250,22 @@ export function enqueueEvent(rawEvent: SDKEvent | Event): EventReceipt {
   }
 
   // Gate 2: Load shedding under adaptive pressure with correlation groups
-  if (loadShedder.shouldShed(candidateEvent)) {
+  if (loadShedder.shouldShed(shallowCandidate)) {
     logger.debug('Event shed by load shedder', { eventType, priority })
     return rejectedReceipt(eventId, 'load_shed')
   }
+
+  // Deep snapshot caller-owned payloads ONLY after passing shed & quota gates
+  const deferOwned = normalizedAtCapture && canDispatch() &&
+    (labels ? boundedSpan(rawRecord, true) : boundedTrace(rawRecord.rootSpan))
+  const candidateEvent = (deferOwned ? captureOwned(rawRecord) :
+    labels ? normalizeOwnedSpan(rawRecord, client.metadata) : normalizedAtCapture
+    ? normalizeEvent(rawEvent as SDKEvent, client.metadata)
+    : snapshotEvent(rawEvent as SDKEvent)) as unknown as Record<string, unknown>
+  candidateEvent.eventId = eventId
+  if (traceId) candidateEvent.traceId = traceId
+  if (spanId) candidateEvent.spanId = spanId
+  if (requestId) candidateEvent.requestId = requestId
 
   // Gate 4: Pre-init buffering — buffer without async processing
   if (!client.initialized) {
@@ -246,8 +296,9 @@ export function enqueueEvent(rawEvent: SDKEvent | Event): EventReceipt {
 
   pendingPipelines.add(pending)
 
-  setImmediate(() => {
-    processEventAsync(candidateEvent as unknown as SDKEvent, eventId).then(
+  const schedule = internalTelemetry && eventType === 'span' ? queueMicrotask : setImmediate
+  schedule(() => {
+    processAdmitted(candidateEvent as unknown as SDKEvent, eventId, normalizedAtCapture && !deferOwned, labels, deferOwned).then(
       result => {
         pendingPipelines.delete(pending)
         resolveProcessed(result)
@@ -303,6 +354,7 @@ export async function drainPendingEventProcessing(rejectNew = false): Promise<vo
  * Reset the pipeline-draining flag.
  */
 export function resetEventPipeline(): void {
+  closePipelineWorker()
   pipelineDraining = false
   pendingPipelines.clear()
   pendingPipelineDrops = 0
@@ -314,6 +366,16 @@ export function resetEventPipeline(): void {
  * Async pipeline — processes a single event through all pipeline stages.
  */
 export async function processEventAsync(rawEvent: SDKEvent | Event, assignedEventId?: string): Promise<boolean> {
+  return processAdmitted(rawEvent, assignedEventId, false)
+}
+
+function captureOwned(raw: Record<string, unknown>): Record<string, unknown> {
+  const { __pulseInternal, __lynktraceInternal, metadata, resource, ...fields } = raw
+  fields.timestamp = epochMs()
+  return fields
+}
+
+async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: string | undefined, normalizedAtCapture: boolean, labels?: object, capturedOwned = false): Promise<boolean> {
   const logger = getLogger()
 
   try {
@@ -322,7 +384,8 @@ export async function processEventAsync(rawEvent: SDKEvent | Event, assignedEven
       return false
     }
 
-    let event = ensureBaseFields(rawEvent, assignedEventId)
+    let event = normalizedAtCapture || capturedOwned ? rawEvent as SDKEvent : ensureBaseFields(rawEvent, assignedEventId)
+    if (labels && !client.initialized) event = { ...event, resource: labels } as SDKEvent
 
     if (!client.initialized) {
       logger.debug('Event buffered pre-init', {
@@ -372,7 +435,8 @@ export async function processEventAsync(rawEvent: SDKEvent | Event, assignedEven
       event = limitsEngineAsync.enforceAttributeLimits(event)
     }
 
-    event = normalizeEvent(event, client.metadata)
+    const deferred = canDispatch() && (event.type === 'request' || event.type === 'trace' || !!labels)
+    if (!normalizedAtCapture && !deferred) event = normalizeEvent(event, client.metadata)
     event = enrichFromContext(event)
 
     let errorDedupKey: string | null = null
@@ -401,13 +465,17 @@ export async function processEventAsync(rawEvent: SDKEvent | Event, assignedEven
       const compositeKey = `${event.fingerprint}:${projectId}:${release}:${tenantId}:${route}:${statusCode}`
       errorDedupKey = compositeKey
 
-      if (!isFatal && errorDeduplicator.isDuplicate(compositeKey)) {
+      const dedupResult = errorDeduplicator.checkDuplicate(compositeKey)
+      if (!isFatal && dedupResult.isDuplicate) {
         logger.debug('Event dropped — duplicate error within suppression window', {
           fingerprint: event.fingerprint,
           eventType: event.type,
           eventId: event.eventId,
         })
         return false
+      }
+      if (dedupResult.occurrenceCount > 1) {
+        ;(event as any).occurrenceCount = dedupResult.occurrenceCount
       }
     }
 
@@ -423,7 +491,7 @@ export async function processEventAsync(rawEvent: SDKEvent | Event, assignedEven
       }
     }
 
-    event = applyScopeToEvent(event as unknown as Record<string, unknown>) as unknown as SDKEvent
+    event = applyScopeToEvent(event as unknown as Record<string, unknown>, true) as unknown as SDKEvent
 
     // Step 7: Resolve source maps (if configured) and attach source context to error stack frames
     if (
@@ -461,7 +529,31 @@ export async function processEventAsync(rawEvent: SDKEvent | Event, assignedEven
     }
 
     // Step 7.5: Sanitize & scrub PII before plugin/user processors observe the event
-    const activeScrubber = SecurityScrubber.getInstance()
+    let activeScrubber = SecurityScrubber.getInstance()
+    if (deferred && activeScrubber && canDispatch() && !('extra' in event || 'contexts' in event) &&
+        (labels || !('resource' in event))) {
+      const revision = activeScrubber.policyRevision
+      const metadata = client.metadata
+      const base = client.resource
+      const work = dispatchPipeline({ event, labels: labels ? providerLabels(labels, activeScrubber) : undefined },
+        metadata, activeScrubber, capturedOwned && !!labels && smallSpanScope(event))
+      if (work) {
+        const json = await work
+        if (KillswitchEngine.getInstance()?.isSDKDisabled() || client.getState() === 'disabled' || !client.initialized) return false
+        const current = SecurityScrubber.getInstance()
+        if (json && current === activeScrubber && current.policyRevision === revision &&
+            client.metadata === metadata && base === client.resource && canDispatch()) {
+          return routeProcessed(event, current, json)
+        }
+        activeScrubber = current
+      }
+    }
+    if (deferred && !normalizedAtCapture) event = normalizeEvent(event, client.metadata)
+    const policyRevision = activeScrubber?.policyRevision
+    // Extensions must see the same normalized and scrubbed labels as before.
+    const shared = labels && activeScrubber && !client.options?.beforeSend &&
+      !client.eventProcessors.length && !client.plugins.length
+    if (labels && !shared) event = { ...event, resource: labels } as SDKEvent
     event = activeScrubber ? activeScrubber.scrub(event) : sanitizeEvent(event)
     let extensionResultApplied = false
 
@@ -484,7 +576,7 @@ export async function processEventAsync(rawEvent: SDKEvent | Event, assignedEven
             })
             return false
           }
-          event = normalizeEvent(snapshotEvent(result), client.metadata)
+          event = normalizeEvent(result, client.metadata)
           extensionResultApplied = true
         } catch (pluginError) {
           if (pluginError instanceof AsyncWorkTimeoutError) {
@@ -526,7 +618,7 @@ export async function processEventAsync(rawEvent: SDKEvent | Event, assignedEven
           })
           return false
         }
-        event = normalizeEvent(snapshotEvent(result), client.metadata)
+        event = normalizeEvent(result, client.metadata)
         extensionResultApplied = true
       } catch (processorError) {
         if (processorError instanceof AsyncWorkTimeoutError) {
@@ -540,7 +632,12 @@ export async function processEventAsync(rawEvent: SDKEvent | Event, assignedEven
     // beforeSend hook (user-provided)
     const beforeSendTimeoutMs = client.options?.beforeSendTimeoutMs ?? DEFAULT_BEFORE_SEND_TIMEOUT_MS
     const beforeSend = client.options?.beforeSend
-    if (beforeSend && !client.isBeforeSendHookDisabled(beforeSend)) {
+    if (beforeSend && client.isBeforeSendHookDisabled(beforeSend)) {
+      // The hook may enforce customer-specific privacy rules. Never bypass it.
+      if (errorDedupKey) errorDeduplicator.delete(errorDedupKey)
+      return false
+    }
+    if (beforeSend) {
       let beforeSendPromise: Promise<Record<string, unknown> | null> | undefined
       try {
         beforeSendPromise = Promise.resolve(beforeSend(snapshotEvent(event) as unknown as Record<string, unknown>))
@@ -559,14 +656,20 @@ export async function processEventAsync(rawEvent: SDKEvent | Event, assignedEven
           }
           return false
         }
-        event = normalizeEvent(snapshotEvent(result as unknown as SDKEvent), client.metadata)
+        event = normalizeEvent(result as unknown as SDKEvent, client.metadata)
         extensionResultApplied = true
       } catch (beforeSendError) {
         if (beforeSendError instanceof AsyncWorkTimeoutError) {
-          client.disableBeforeSendHook(beforeSend)
+          client.disableBeforeSendHook(beforeSend, 30_000)
+          logger.error('beforeSend timed out — placed on 30s cooldown before re-enabling (fail-closed for this event)', {
+            error: beforeSendError,
+            cooldownMs: 30_000,
+            timeoutCount: client.getBeforeSendTimeoutCount(),
+          })
           if (beforeSendPromise) void beforeSendPromise.then(() => undefined, () => undefined)
+        } else {
+          logger.error('beforeSend threw an unhandled error — dropping event (fail-closed)', { error: beforeSendError })
         }
-        logger.warn('beforeSend threw or timed out — dropping event (fail-closed)', { error: beforeSendError })
         if (errorDedupKey) {
           errorDeduplicator.delete(errorDedupKey)
         }
@@ -595,7 +698,7 @@ export async function processEventAsync(rawEvent: SDKEvent | Event, assignedEven
             }
             return false
           }
-          event = normalizeEvent(snapshotEvent(result), client.metadata)
+          event = normalizeEvent(result, client.metadata)
           extensionResultApplied = true
         } catch (pluginError) {
           if (pluginError instanceof AsyncWorkTimeoutError) {
@@ -625,45 +728,19 @@ export async function processEventAsync(rawEvent: SDKEvent | Event, assignedEven
     }
 
     if (extensionResultApplied) {
-      const boundedEvent = normalizeEvent(snapshotEvent(event), client.metadata)
+      const boundedEvent = normalizeEvent(event, client.metadata)
       event = activeScrubber ? activeScrubber.scrub(boundedEvent) : sanitizeEvent(boundedEvent)
     }
-    event = { ...event, metadata: client.metadata } as SDKEvent
-
-    // Step 12.5: Quota check before routing
-    const priority = loadShedder.classifyEvent(event as unknown as Record<string, unknown>)
-    if (!quotaController.shouldAdmit(priority)) {
-      logger.debug('Event dropped — quota exhausted', {
-        eventType: event.type,
-        eventId: event.eventId,
-      })
-      return false
+    if (event.metadata !== client.metadata) event = { ...event, metadata: client.metadata } as SDKEvent
+    if (shared && labels && activeScrubber) {
+      event = { ...event, resource: providerLabels(labels, activeScrubber) } as SDKEvent
+    } else if ('resource' in event) {
+      event = { ...event, resource: mergedLabels(event.resource, activeScrubber) } as SDKEvent
     }
 
-    // Step 13: Route to the unified transport owner
-    const transportRouter = TransportRouter.getInstance()
-    if (!transportRouter || !transportRouter.send(event)) {
-      logger.warn('Event rejected by transport router', {
-        eventType: event.type,
-        eventId: event.eventId,
-      })
-      return false
-    }
-
-    logger.debug('Event routed', {
-      eventType: event.type,
-      eventId: event.eventId,
-    })
-    sdkConsoleDebug('event routed', {
-      eventType: event.type,
-      eventId: event.eventId,
-      metadata: event.metadata,
-      traceId: 'traceId' in event ? event.traceId : undefined,
-      spanId: 'spanId' in event ? event.spanId : undefined,
-      requestId: 'requestId' in event ? event.requestId : undefined,
-    })
-
-    return true
+    const reusable = activeScrubber && !extensionResultApplied && activeScrubber.policyRevision === policyRevision
+      ? activeScrubber : null
+    return routeProcessed(event, reusable)
   } catch (error) {
     logger.error('Event pipeline failed', { error })
     return false
@@ -671,6 +748,153 @@ export async function processEventAsync(rawEvent: SDKEvent | Event, assignedEven
 }
 
 // ─── Internal Helpers ───────────────────────────────────────────────────────
+
+// Worker defaults bypass extension processing only after rechecking that no hooks
+// are registered. Only classification reads the source before packing.
+function routeProcessed(event: SDKEvent, activeScrubber: SecurityScrubber | null, serialized?: string): boolean {
+  const logger = getLogger()
+  // Step 12.5: Quota check before routing
+  const priority = loadShedder.classifyEvent(event as unknown as Record<string, unknown>)
+  if (!quotaController.shouldAdmit(priority)) {
+    logger.debug('Event dropped — quota exhausted', {
+      eventType: event.type,
+      eventId: event.eventId,
+    })
+    return false
+  }
+
+  // Step 13: Route to the unified transport owner
+  // Never give the router the unsanitized input. Successful worker output
+  // is already canonical and can enter the queue without a JSON round trip.
+  if (serialized) {
+    if (!activeScrubber) return false
+    event = receiveWorkerEvent(event, activeScrubber, serialized)
+  } else if (activeScrubber) {
+    rememberScrubbed(event, activeScrubber)
+  }
+  const transportRouter = TransportRouter.getInstance()
+  if (!transportRouter || !transportRouter.send(event)) {
+    logger.warn('Event rejected by transport router', {
+      eventType: event.type,
+      eventId: event.eventId,
+    })
+    return false
+  }
+
+  logger.debug('Event routed', {
+    eventType: event.type,
+    eventId: event.eventId,
+  })
+  sdkConsoleDebug('event routed', {
+    eventType: event.type,
+    eventId: event.eventId,
+    metadata: event.metadata,
+    traceId: 'traceId' in event ? event.traceId : undefined,
+    spanId: 'spanId' in event ? event.spanId : undefined,
+    requestId: 'requestId' in event ? event.requestId : undefined,
+  })
+
+  return true
+}
+
+// Share only SDK-owned immutable scalar resources. Policy and project
+// switches must invalidate both redaction and the merged deployment labels.
+const providerCache = new WeakMap<object, {
+  policy: SecurityScrubber; revision: number; base: typeof client.resource
+  result: ReturnType<typeof sanitizeResourceAttributes>
+}>()
+
+function providerLabels(labels: object, policy: SecurityScrubber) {
+  const cached = providerCache.get(labels)
+  if (cached && cached.policy === policy && cached.revision === policy.policyRevision &&
+      cached.base === client.resource) return cached.result
+  const result = mergedLabels(policy.scrubValue(labels), policy)
+  providerCache.set(labels, { policy, revision: policy.policyRevision, base: client.resource, result })
+  return result
+}
+
+// One entry per active policy. Compare actual scalar labels rather than
+// assuming that every span comes from the same resource/provider.
+const labelCache = new WeakMap<SecurityScrubber, {
+  revision: number; base: typeof client.resource; keys: string[]
+  input: Record<string, unknown>; result: ReturnType<typeof sanitizeResourceAttributes>
+}>()
+
+function mergedLabels(resource: unknown, policy: SecurityScrubber | null) {
+  const base = client.resource
+  if (!policy || !resource || typeof resource !== 'object') {
+    return sanitizeResourceAttributes({ ...(resource as object), ...base }, policy)
+  }
+  const input = resource as Record<string, unknown>
+  const keys = Object.keys(input)
+  const cached = labelCache.get(policy)
+  if (cached && cached.base === base && cached.revision === policy.policyRevision &&
+      cached.keys.length === keys.length && keys.every((k, i) => cached.keys[i] === k && cached.input[k] === input[k])) {
+    return cached.result
+  }
+  const result = Object.freeze(sanitizeResourceAttributes({ ...input, ...base }, policy))
+  if (keys.length <= 64 && keys.every(k => typeof input[k] === 'boolean' || typeof input[k] === 'number' ||
+    (typeof input[k] === 'string' && input[k].length <= 1024))) {
+    labelCache.set(policy, { revision: policy.policyRevision, base, keys, input: { ...input }, result })
+  }
+  return result
+}
+
+function canDispatch(): boolean {
+  return !client.options?.beforeSend && !client.plugins.length && !client.eventProcessors.length
+}
+
+// Middleware normally adds a framework tag. Count bounded scalar tags in
+// the small-span allowance without admitting arbitrary user context.
+function smallSpanScope(event: SDKEvent): boolean {
+  if ('user' in event) return false
+  if (!('tags' in event) || !event.tags) return true
+  const tags = event.tags as Record<string, unknown>
+  let remaining = 512
+  for (const key in tags) {
+    const value = tags[key]
+    if (typeof value !== 'string') return false
+    remaining -= key.length + value.length
+    if (remaining < 0) return false
+  }
+  return true
+}
+
+// Only the aggregator creates this tree. Limit the synchronous inspection
+// and keep complex, externally referenced values on the snapshot path.
+function boundedTrace(root: unknown): boolean {
+  const stack = [root]
+  let count = 0
+  while (stack.length) {
+    const node = stack.pop() as Record<string, unknown>
+    if (!node || ++count > 8 || !Array.isArray(node.children) || node.children.length > 8 ||
+        !Array.isArray(node.events) || node.events.length || !Array.isArray(node.links) ||
+        node.links.length || !boundedSpan(node)) return false
+    stack.push(...node.children)
+  }
+  return true
+}
+
+// Only cache dictionaries from the SDK-owned standalone span. The aggregate
+// can reuse the same check by identity, never by a caller-controlled span ID.
+const validatedAttributes = new WeakSet<object>()
+function boundedSpan(span: Record<string, unknown>, owned = false): boolean {
+  const attrs = span.attributes as Record<string, unknown>
+  if (typeof span.name !== 'string' || span.name.length > 256 ||
+      (span.statusMessage !== undefined && (typeof span.statusMessage !== 'string' || span.statusMessage.length > 8192))) return false
+  if (!attrs || Object.getPrototypeOf(attrs) !== null) return false
+  if (validatedAttributes.has(attrs)) return true
+  let size = 0
+  let count = 0
+  for (const key in attrs) {
+    const value = attrs[key]
+    if (++count > 100 || (typeof value !== 'number' && typeof value !== 'string' && typeof value !== 'boolean')) return false
+    size += key.length + (typeof value === 'string' ? value.length : 8)
+    if (size > 8192) return false
+  }
+  if (owned) validatedAttributes.add(Object.freeze(attrs))
+  return true
+}
 
 function ensureBaseFields(raw: SDKEvent | Event, assignedEventId?: string): SDKEvent {
   const { __lynktraceInternal: _lynkInternal, __pulseInternal: _internal, ...payload } = raw as SDKEvent & {
@@ -786,10 +1010,12 @@ function isFeatureEnabled(event: SDKEvent, config: Readonly<RemoteConfigResponse
 
 function enrichFromContext(event: SDKEvent): SDKEvent {
   const ctx = getRequestContext()
-  const traceId = getTraceId()
-  const spanId = getSpanId()
+  const traceId = 'traceId' in event && event.traceId ? undefined : getTraceId()
+  const spanId = 'spanId' in event && event.spanId ? undefined : getSpanId()
 
-  const enrichment: Record<string, unknown> = {}
+  // All callers pass the pipeline's fresh top-level snapshot. Mutating that
+  // private copy avoids another full event spread for every request and span.
+  const enrichment = event as unknown as Record<string, unknown>
 
   if (traceId && !('traceId' in event && event.traceId)) {
     enrichment['traceId'] = traceId
@@ -812,7 +1038,7 @@ function enrichFromContext(event: SDKEvent): SDKEvent {
   try {
     const sessionMgr = peekSessionManager()
     if (sessionMgr) {
-      const sessionId = sessionMgr.getSessionId() ?? sessionMgr.getSession().id
+      const sessionId = sessionMgr.getSession().id
       enrichment['sessionId'] = sessionId
 
       if (event.type === 'error') {
@@ -825,9 +1051,7 @@ function enrichFromContext(event: SDKEvent): SDKEvent {
     // Session tracking is best-effort
   }
 
-  if (Object.keys(enrichment).length === 0) return event
-
-  return { ...event, ...enrichment } as SDKEvent
+  return event
 }
 
 function extractTenantId(event: SDKEvent): string | undefined {

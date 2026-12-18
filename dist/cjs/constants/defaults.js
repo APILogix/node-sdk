@@ -47,11 +47,10 @@ __export(defaults_exports, {
 });
 module.exports = __toCommonJS(defaults_exports);
 var import_limits = require("./limits.js");
-const BACKEND_BASE_URL = "http://127.0.0.1:5000";
-const DEFAULT_API_BASE_URL = BACKEND_BASE_URL;
+const BACKEND_BASE_URL = "http://localhost:8000";
 function resolveApiBaseUrl() {
   if (typeof process !== "undefined" && process.env) {
-    const customUrl = process.env["LYNKTRACE_ENDPOINT"] || process.env["LYNKTRACE_API_URL"] || process.env["LYNKTRACE_BASE_URL"] || process.env["PULSE_ENDPOINT"] || process.env["PULSE_API_URL"] || process.env["PULSE_BASE_URL"] || // Legacy SDK integration tests and deployed applications use this
+    const customUrl = process.env["LYNKTRACE_ENDPOINT"] || process.env["LYNKTRACE_API_URL"] || process.env["LYNKTRACE_BASE_URL"] || process.env["PULSE_ENDPOINT"] || process.env["PULSE_API_URL"] || process.env["PULSE_BASE_URL"] || process.env["SDK_ENDPOINT"] || process.env["API_BASE_URL"] || // Legacy SDK integration tests and deployed applications use this
     // scoped alias. Keep generic BACKEND_URL intentionally unsupported to
     // avoid accidentally routing telemetry through a host application's
     // unrelated backend.
@@ -59,14 +58,13 @@ function resolveApiBaseUrl() {
     if (customUrl && typeof customUrl === "string" && customUrl.trim().length > 0) {
       let resolved = customUrl.trim();
       if (resolved.endsWith("/")) resolved = resolved.slice(0, -1);
-      resolved = resolved.replace(/^http:\/\/localhost(?::(\d+))?/i, (_match, port) => {
-        return port ? `http://127.0.0.1:${port}` : "http://127.0.0.1";
-      });
+      resolved = resolved.replace(/\/api$/i, "");
       return resolved;
     }
   }
   return BACKEND_BASE_URL;
 }
+const DEFAULT_API_BASE_URL = resolveApiBaseUrl();
 const DEFAULT_SDK_IDENTITY = Object.freeze({
   projectId: "default-project",
   service: "default-service",
@@ -101,15 +99,15 @@ const DEFAULT_SAMPLING = Object.freeze({
   adaptive: false
 });
 const DEFAULT_TRANSPORT_ROUTES = Object.freeze({
-  traces: Object.freeze({ url: "https://127.0.0.1:0/v1/traces", batchSize: 500, flushIntervalMs: 5e3, timeoutMs: 5e3, compression: "gzip", priority: "high" }),
-  requests: Object.freeze({ url: "https://127.0.0.1:0/v1/requests", batchSize: 500, flushIntervalMs: 5e3, timeoutMs: 3e3, compression: "gzip", priority: "high" }),
-  spans: Object.freeze({ url: "https://127.0.0.1:0/v1/spans", batchSize: 500, flushIntervalMs: 5e3, timeoutMs: 5e3, compression: "gzip", priority: "high" }),
-  errors: Object.freeze({ url: "https://127.0.0.1:0/v1/errors", batchSize: 100, flushIntervalMs: 1e3, timeoutMs: 3e3, compression: "gzip", priority: "critical" }),
-  metrics: Object.freeze({ url: "https://127.0.0.1:0/v1/metrics", batchSize: 1e3, flushIntervalMs: 1e4, timeoutMs: 5e3, compression: "gzip", priority: "normal" }),
-  logs: Object.freeze({ url: "https://127.0.0.1:0/v1/logs", batchSize: 200, flushIntervalMs: 1e4, timeoutMs: 5e3, compression: "gzip", priority: "normal" }),
-  profiles: Object.freeze({ url: "https://127.0.0.1:0/v1/profiles", batchSize: 5, flushIntervalMs: 3e4, timeoutMs: 15e3, compression: "gzip", priority: "low" }),
-  events: Object.freeze({ url: "https://127.0.0.1:0/v1/events", batchSize: 50, flushIntervalMs: 5e3, timeoutMs: 5e3, compression: "gzip", priority: "normal" }),
-  crons: Object.freeze({ url: "https://127.0.0.1:0/v1/crons", batchSize: 1, flushIntervalMs: 0, timeoutMs: 5e3, compression: "none", priority: "high" })
+  traces: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/traces`, batchSize: 500, flushIntervalMs: 5e3, timeoutMs: 5e3, compression: "gzip", priority: "high" }),
+  requests: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/requests`, batchSize: 500, flushIntervalMs: 5e3, timeoutMs: 3e3, compression: "gzip", priority: "high" }),
+  spans: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/spans`, batchSize: 500, flushIntervalMs: 5e3, timeoutMs: 5e3, compression: "gzip", priority: "high" }),
+  errors: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/errors`, batchSize: 100, flushIntervalMs: 1e3, timeoutMs: 3e3, compression: "gzip", priority: "critical" }),
+  metrics: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/metrics`, batchSize: 1e3, flushIntervalMs: 1e4, timeoutMs: 5e3, compression: "gzip", priority: "normal" }),
+  logs: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/logs`, batchSize: 200, flushIntervalMs: 1e4, timeoutMs: 5e3, compression: "gzip", priority: "normal" }),
+  profiles: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/profiles`, batchSize: 5, flushIntervalMs: 3e4, timeoutMs: 15e3, compression: "gzip", priority: "low" }),
+  events: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/events`, batchSize: 50, flushIntervalMs: 5e3, timeoutMs: 5e3, compression: "gzip", priority: "normal" }),
+  crons: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/checkins`, batchSize: 1, flushIntervalMs: 0, timeoutMs: 5e3, compression: "none", priority: "high" })
 });
 const DEFAULT_TRANSPORT = Object.freeze({
   retry: Object.freeze({ enabled: true, maxRetries: 3, backoff: "exponential", baseDelayMs: 500 }),
@@ -274,7 +272,7 @@ const DEFAULT_PRIVACY = Object.freeze({
     enabled: true,
     maskEmails: true,
     maskPhones: true,
-    maskIPs: false,
+    maskIPs: true,
     maskCreditCards: true,
     maskSSNs: true
   })

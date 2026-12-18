@@ -81,16 +81,16 @@ export function patchEventEmitter() {
             perContextCache = new WeakMap();
             contextListenerCache.set(activeCtx, perContextCache);
         }
-        let contextBound = otelContext.bind(activeCtx, listener);
+        let bound = activeCtx;
         let spanRef = activeSpan;
         const wrapper = function contextBoundListener(...args) {
-            if (!contextBound || isSpanEnded(spanRef)) {
-                contextBound = null;
+            if (!bound || isSpanEnded(spanRef)) {
+                bound = undefined;
                 spanRef = null;
-                listener.apply(this, args);
+                return listener.apply(this, args);
             }
             else {
-                contextBound.apply(this, args);
+                return bound === otelContext.active() ? listener.apply(this, args) : otelContext.with(bound, listener, this, ...args);
             }
         };
         Object.defineProperty(wrapper, 'listener', { value: listener, configurable: true });
@@ -105,15 +105,14 @@ export function patchEventEmitter() {
         if (!activeSpan || isSpanEnded(activeSpan)) {
             return (prepend ? originalPrependOnceListener : originalOnce).call(emitter, event, listener);
         }
-        const activeCtx = otelContext.active();
-        let contextBound = otelContext.bind(activeCtx, listener);
+        let bound = otelContext.active();
         let spanRef = activeSpan;
         const wrapper = function contextBoundOnceListener(...args) {
             this.removeListener(event, wrapper);
-            const fn = contextBound && !isSpanEnded(spanRef) ? contextBound : listener;
-            contextBound = null;
+            const ctx = bound && !isSpanEnded(spanRef) ? bound : undefined;
+            bound = undefined;
             spanRef = null;
-            fn.apply(this, args);
+            return ctx && ctx !== otelContext.active() ? otelContext.with(ctx, listener, this, ...args) : listener.apply(this, args);
         };
         Object.defineProperty(wrapper, 'listener', { value: listener, configurable: true });
         return (prepend ? originalPrependListener : originalOn).call(emitter, event, wrapper);

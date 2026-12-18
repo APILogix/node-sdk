@@ -58,5 +58,6 @@ function createDefinition(route, config) {
         method: 'POST',
         contentType: 'application/json',
         url: config.routes[route].url,
+        ...(config.routes[route].fallbackUrl ? { fallbackUrl: config.routes[route].fallbackUrl } : {}),
     };
 }

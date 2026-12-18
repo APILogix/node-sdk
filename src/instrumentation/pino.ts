@@ -2,22 +2,24 @@
  * Pino Logging Integration for LynkTrace Telemetry.
  *
  * Provides:
- * 1. `createPinoStream()`: A high-throughput Writable destination stream for Pino.
- * 2. `pinoTraceMixin()`: Fast zero-overhead mixin for automatic trace and span ID correlation.
+ * 1. `createPinoHooks()`: Captures structured arguments before serialization.
+ * 2. `createPinoStream()`: Compatibility destination for serialized Pino output.
+ * 3. `pinoTraceMixin()`: Canonical trace and span ID correlation.
  *
  * Usage:
  *   import pino from 'pino'
- *   import { createPinoStream, pinoTraceMixin } from '@lynktrace/node'
+ *   import { createPinoHooks, pinoTraceMixin } from '@lynktrace/node'
  *
  *   const logger = pino({
  *     mixin: pinoTraceMixin,
- *   }, pino.multistream([
- *     { stream: process.stdout },
- *     { stream: createPinoStream() }
- *   ]))
+ *     hooks: createPinoHooks(),
+ *   })
+ *
+ * Choose hooks or the telemetry destination for a logger to avoid double capture.
  */
 
 import { Writable } from 'node:stream'
+import { format } from 'node:util'
 import { captureLog } from '../capture/captureLog.js'
 import { getTraceId, getSpanId } from '../core/context.js'
 
@@ -45,18 +47,50 @@ export function pinoTraceMixin(): Record<string, string> {
   const result: Record<string, string> = {}
   if (traceId) {
     result['trace_id'] = traceId
-    result['traceId'] = traceId
   }
   if (spanId) {
     result['span_id'] = spanId
-    result['spanId'] = spanId
   }
   return result
 }
 
+function minimumLevel(options: LynkTracePinoOptions): number {
+  const level = options.level?.toLowerCase()
+  return ({ trace: 10, debug: 20, info: 30, warn: 40, warning: 40, error: 50, fatal: 60 } as Record<string, number>)[level ?? 'trace'] ?? 10
+}
+
+export interface LynkTracePinoHooks {
+  logMethod(this: any, args: any[], method: (...args: any[]) => any, level: number): any
+}
+
+/** Pino's supported logMethod hook avoids JSON serialization/reparse for SDK capture. */
+export function createPinoHooks(options: LynkTracePinoOptions = {}): LynkTracePinoHooks {
+  const minimum = minimumLevel(options)
+  return {
+    logMethod(this: any, args: any[], method: (...args: any[]) => any, level: number): any {
+      try {
+        if (level >= minimum) {
+          const structured = args[0] != null && typeof args[0] === 'object'
+          const data = structured ? args[0] : undefined
+          const messageArgs = structured ? args.slice(1) : args
+          const message = messageArgs.length ? format(...messageArgs)
+            : data instanceof Error ? data.message : String(data?.msg ?? data?.message ?? '')
+          const severity = PINO_LEVEL_MAP[level] ?? (level >= 50 ? 'error' : level >= 40 ? 'warning' : 'info')
+          if (structured) captureLog(severity as any, message, data)
+          else captureLog(severity as any, message)
+        }
+      } catch { /* SDK capture must not prevent Pino from writing the host log. */ }
+      return method.apply(this, args)
+    },
+  }
+}
+
 export class LynkTracePinoStream extends Writable {
-  constructor(_options: LynkTracePinoOptions = {}) {
+  private readonly minimum: number
+
+  constructor(options: LynkTracePinoOptions = {}) {
     super({ objectMode: true })
+    this.minimum = minimumLevel(options)
   }
 
   _write(chunk: any, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
@@ -79,6 +113,7 @@ export class LynkTracePinoStream extends Writable {
 
       if (record && typeof record === 'object') {
         const rawLevel = record.level
+        if (typeof rawLevel === 'number' && rawLevel < this.minimum) { callback(); return }
         let levelStr = 'info'
         if (typeof rawLevel === 'number') {
           levelStr = PINO_LEVEL_MAP[rawLevel] || (rawLevel >= 50 ? 'error' : rawLevel >= 40 ? 'warning' : 'info')

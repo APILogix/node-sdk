@@ -16,22 +16,42 @@ export function createKnexInstrumentation(enabled) {
     }
     const origQuery = Client.prototype.query;
     let active = true;
-    applyIdempotentPatch(KNEX_GUARD, () => {
-        Client.prototype.query = function pulseKnexQuery(connection, obj) {
+    let unpatch = () => { };
+    const applied = applyIdempotentPatch(KNEX_GUARD, () => {
+        const wrapped = function pulseKnexQuery(...args) {
+            const obj = args[1];
             if (!active || !obj)
-                return origQuery.apply(this, [connection, obj]);
-            const tracer = trace.getTracer('@lynktrace/node-knex');
-            const rawSql = typeof obj === 'string' ? obj : obj.sql ?? '';
-            const statement = sanitizeQueryStatement(rawSql, 2048);
-            const span = tracer.startSpan('knex.query', {
-                kind: SpanKind.CLIENT,
-                attributes: {
-                    'db.system': 'knex',
-                    'db.statement': statement,
-                    'db.knex.dialect': this.dialect ?? 'unknown',
-                },
-            });
-            const promise = origQuery.apply(this, [connection, obj]);
+                return origQuery.apply(this, args);
+            let span;
+            try {
+                const tracer = trace.getTracer('@lynktrace/node-knex');
+                const rawSql = typeof obj === 'string' ? obj : obj?.sql ?? '';
+                const statement = sanitizeQueryStatement(rawSql, 2048);
+                span = tracer.startSpan('knex.query', {
+                    kind: SpanKind.CLIENT,
+                    attributes: {
+                        'db.system': 'knex',
+                        'db.statement': statement,
+                        'db.knex.dialect': this?.dialect ?? 'unknown',
+                    },
+                });
+            }
+            catch { }
+            let promise;
+            try {
+                promise = origQuery.apply(this, args);
+            }
+            catch (syncErr) {
+                try {
+                    span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+                    span?.setStatus({ code: SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) });
+                    span?.end();
+                }
+                catch { }
+                throw syncErr;
+            }
+            if (!span)
+                return promise;
             if (promise && typeof promise.then === 'function') {
                 return promise.then((res) => {
                     try {
@@ -50,19 +70,32 @@ export function createKnexInstrumentation(enabled) {
                     throw err;
                 });
             }
-            span.end();
+            try {
+                span.end();
+            }
+            catch { }
             return promise;
         };
-        return () => {
-            Client.prototype.query = origQuery;
+        Client.prototype.query = wrapped;
+        let removed = false;
+        unpatch = () => {
+            if (removed)
+                return;
+            removed = true;
+            if (Client.prototype.query === wrapped)
+                Client.prototype.query = origQuery;
+            delete globalThis[KNEX_GUARD];
         };
+        return unpatch;
     });
+    if (!applied)
+        return null;
     return {
         enable: () => { active = true; },
         disable: () => { active = false; },
         teardown: () => {
             active = false;
-            Client.prototype.query = origQuery;
+            unpatch();
         },
     };
 }

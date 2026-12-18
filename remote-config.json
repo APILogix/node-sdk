@@ -112,63 +112,63 @@
       },
       "routes": {
         "logs": {
-          "url": "http://localhost:5000/api/v1/logs",
+          "url": "http://localhost:8000/api/v1/logs",
           "priority": "normal",
           "batchSize": 200,
           "timeoutMs": 5000,
           "flushIntervalMs": 10000
         },
         "crons": {
-          "url": "http://localhost:5000/api/v1/checkins",
+          "url": "http://localhost:8000/api/v1/checkins",
           "priority": "high",
           "batchSize": 1,
           "timeoutMs": 5000,
           "flushIntervalMs": 0
         },
         "spans": {
-          "url": "http://localhost:5000/api/v1/spans",
+          "url": "http://localhost:8000/api/v1/spans",
           "priority": "normal",
           "batchSize": 500,
           "timeoutMs": 5000,
           "flushIntervalMs": 5000
         },
         "errors": {
-          "url": "http://localhost:5000/api/v1/errors",
+          "url": "http://localhost:8000/api/v1/errors",
           "priority": "critical",
           "batchSize": 100,
           "timeoutMs": 5000,
           "flushIntervalMs": 1000
         },
         "events": {
-          "url": "http://localhost:5000/api/v1/events",
+          "url": "http://localhost:8000/api/v1/events",
           "priority": "high",
           "batchSize": 100,
           "timeoutMs": 5000,
           "flushIntervalMs": 2000
         },
         "traces": {
-          "url": "http://localhost:5000/api/v1/traces",
+          "url": "http://localhost:8000/api/v1/traces",
           "priority": "high",
           "batchSize": 500,
           "timeoutMs": 5000,
           "flushIntervalMs": 5000
         },
         "metrics": {
-          "url": "http://localhost:5000/api/v1/metrics",
+          "url": "http://localhost:8000/api/v1/metrics",
           "priority": "normal",
           "batchSize": 1000,
           "timeoutMs": 5000,
           "flushIntervalMs": 10000
         },
         "profiles": {
-          "url": "http://localhost:5000/api/v1/profiles",
+          "url": "http://localhost:8000/api/v1/profiles",
           "priority": "low",
           "batchSize": 5,
           "timeoutMs": 15000,
           "flushIntervalMs": 30000
         },
         "requests": {
-          "url": "http://localhost:5000/api/v1/requests",
+          "url": "http://localhost:8000/api/v1/requests",
           "priority": "high",
           "batchSize": 500,
           "timeoutMs": 5000,
@@ -204,7 +204,7 @@
     "instrumentation": true
   },
   "ingestion": {
-    "endpoint": "http://localhost:5000/api/v1/events",
+    "endpoint": "http://localhost:8000/api/v1/events",
     "batchSize": 100,
     "flushInterval": 2000,
     "maxQueueSize": 100000

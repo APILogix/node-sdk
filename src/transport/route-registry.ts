@@ -9,6 +9,7 @@ export interface RouteDefinition {
   readonly contentType: 'application/json'
   /** Exact validated URL supplied by the active remote snapshot. */
   readonly url: string
+  readonly fallbackUrl?: string | undefined
 }
 
 export class TransportConfigurationError extends Error {
@@ -79,5 +80,6 @@ function createDefinition(route: EnterpriseRoute, config: TransportRemoteConfig)
     method: 'POST',
     contentType: 'application/json',
     url: config.routes[route].url,
+    ...(config.routes[route].fallbackUrl ? { fallbackUrl: config.routes[route].fallbackUrl } : {}),
   }
 }

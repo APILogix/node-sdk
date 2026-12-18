@@ -40,6 +40,7 @@ declare class OtelMetricsManager {
     private upDownCounters;
     private gauges;
     private ownsProvider;
+    private stopping;
     constructor(options?: OtelMetricsConfig);
     /**
      * Initialize the OTel MeterProvider with exponential histogram aggregation.
@@ -75,6 +76,7 @@ declare class OtelMetricsManager {
      * Shut down the OTel metrics provider.
      */
     shutdown(): Promise<void>;
+    private stopProvider;
     getStats(): {
         initialized: boolean;
         histogramCount: number;

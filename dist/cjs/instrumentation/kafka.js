@@ -31,7 +31,9 @@ function createKafkaInstrumentation(enabled, options, _captureConfig) {
   const Kafka = kafkaModule.Kafka ?? kafkaModule.default?.Kafka;
   if (!Kafka || !Kafka.prototype) return null;
   let active = true;
-  (0, import_safe_wrapper.applyIdempotentPatch)(KAFKA_GUARD, () => {
+  let unpatch = () => {
+  };
+  const applied = (0, import_safe_wrapper.applyIdempotentPatch)(KAFKA_GUARD, () => {
     const unpatches = [];
     const origProducer = Kafka.prototype.producer;
     if (typeof origProducer === "function") {
@@ -39,8 +41,8 @@ function createKafkaInstrumentation(enabled, options, _captureConfig) {
         const producer = origProducer.apply(this, prodArgs);
         if (!producer || typeof producer.send !== "function") return producer;
         const origSend = producer.send;
-        producer.send = function pulseKafkaSend(record) {
-          if (!active || !record) return origSend.apply(this, [record]);
+        producer.send = function pulseKafkaSend(record, ...sendArgs) {
+          if (!active || !record) return origSend.apply(this, [record, ...sendArgs]);
           const tracer = import_api.trace.getTracer("@lynktrace/node-kafka");
           const topic = record.topic ?? "unknown";
           const messages = Array.isArray(record.messages) ? record.messages : [];
@@ -54,21 +56,41 @@ function createKafkaInstrumentation(enabled, options, _captureConfig) {
             }
           });
           const activeContext = import_api.trace.setSpan(import_api.context.active(), span);
-          for (const msg of messages) {
-            if (!msg.headers) msg.headers = {};
-            import_api.propagation.inject(activeContext, msg.headers, {
-              set: (carrier, key, value) => {
-                carrier[key] = Buffer.from(String(value));
+          try {
+            for (const msg of messages) {
+              if (!msg || typeof msg !== "object") continue;
+              if (!msg.headers && !Object.isFrozen(msg)) msg.headers = {};
+              if (msg.headers && typeof msg.headers === "object" && !Object.isFrozen(msg.headers)) {
+                import_api.propagation.inject(activeContext, msg.headers, {
+                  set: (carrier, key, value) => {
+                    try {
+                      if (!Object.isFrozen(carrier)) carrier[key] = Buffer.from(String(value));
+                    } catch {
+                    }
+                  }
+                });
               }
-            });
-            if (options?.captureMessageKey && msg.key) {
-              try {
-                span.setAttribute("messaging.kafka.message_key", String(msg.key).slice(0, 256));
-              } catch {
+              if (options?.captureMessageKey && msg.key) {
+                try {
+                  span.setAttribute("messaging.kafka.message_key", String(msg.key).slice(0, 256));
+                } catch {
+                }
               }
             }
+          } catch {
           }
-          const promise = origSend.apply(this, [record]);
+          let promise;
+          try {
+            promise = origSend.apply(this, [record, ...sendArgs]);
+          } catch (syncErr) {
+            try {
+              span.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+              span.setStatus({ code: import_api.SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) });
+              span.end();
+            } catch {
+            }
+            throw syncErr;
+          }
           if (promise && typeof promise.then === "function") {
             return promise.then(
               (res) => {
@@ -105,34 +127,47 @@ function createKafkaInstrumentation(enabled, options, _captureConfig) {
         const consumer = origConsumer.apply(this, consArgs);
         if (!consumer || typeof consumer.run !== "function") return consumer;
         const origRun = consumer.run;
-        consumer.run = function pulseKafkaRun(config) {
-          if (!active || !config) return origRun.apply(this, [config]);
+        consumer.run = function pulseKafkaRun(config, ...runArgs) {
+          if (!active || !config || typeof config !== "object") return origRun.apply(this, [config, ...runArgs]);
+          const nextConfig = Object.isFrozen(config) ? { ...config } : config;
           const tracer = import_api.trace.getTracer("@lynktrace/node-kafka");
-          if (typeof config.eachBatch === "function") {
-            const origEachBatch = config.eachBatch;
-            config.eachBatch = async function pulseEachBatch(payload) {
+          if (typeof nextConfig.eachBatch === "function") {
+            const origEachBatch = nextConfig.eachBatch;
+            nextConfig.eachBatch = async function pulseEachBatch(payload) {
+              if (!active || options?.emitConsumerBatchSpans === false) return origEachBatch.apply(this, [payload]);
               const topic = payload?.batch?.topic ?? "unknown";
               const partition = payload?.batch?.partition;
-              let extractedContext = import_api.context.active();
-              const firstMsg = payload?.batch?.messages?.[0];
-              if (firstMsg?.headers) {
-                extractedContext = import_api.propagation.extract(extractedContext, firstMsg.headers, {
-                  get: (carrier, key) => {
-                    const val = carrier[key];
+              const links = [];
+              const seen = /* @__PURE__ */ new Set();
+              for (const message of payload?.batch?.messages ?? []) {
+                if (!message?.headers) continue;
+                const extracted = import_api.propagation.extract(import_api.ROOT_CONTEXT, message.headers, {
+                  get: (carrier, key2) => {
+                    const val = carrier[key2];
                     return Buffer.isBuffer(val) ? val.toString("utf8") : typeof val === "string" ? val : void 0;
                   },
                   keys: (carrier) => Object.keys(carrier)
                 });
+                const parent = import_api.trace.getSpanContext(extracted);
+                if (!parent || !(0, import_api.isSpanContextValid)(parent)) continue;
+                const key = `${parent.traceId}:${parent.spanId}`;
+                if (!seen.has(key)) {
+                  seen.add(key);
+                  links.push({ context: parent });
+                  if (links.length === 1e3) break;
+                }
               }
+              const extractedContext = import_api.ROOT_CONTEXT;
               const span = tracer.startSpan(
                 `kafka.consume ${topic}`,
                 {
                   kind: import_api.SpanKind.CONSUMER,
+                  links,
                   attributes: {
                     "messaging.system": "kafka",
                     "messaging.destination": topic,
                     "messaging.operation": "receive",
-                    "messaging.kafka.partition": partition != null ? Number(partition) : void 0,
+                    ...partition != null ? { "messaging.kafka.partition": Number(partition) } : {},
                     "messaging.kafka.batch_size": payload?.batch?.messages?.length ?? 0
                   }
                 },
@@ -154,9 +189,10 @@ function createKafkaInstrumentation(enabled, options, _captureConfig) {
               }
             };
           }
-          if (typeof config.eachMessage === "function") {
-            const origEachMessage = config.eachMessage;
-            config.eachMessage = async function pulseEachMessage(payload) {
+          if (typeof nextConfig.eachMessage === "function") {
+            const origEachMessage = nextConfig.eachMessage;
+            nextConfig.eachMessage = async function pulseEachMessage(payload) {
+              if (!active) return origEachMessage.apply(this, [payload]);
               const topic = payload?.topic ?? "unknown";
               const partition = payload?.partition;
               const message = payload?.message;
@@ -178,8 +214,8 @@ function createKafkaInstrumentation(enabled, options, _captureConfig) {
                     "messaging.system": "kafka",
                     "messaging.destination": topic,
                     "messaging.operation": "receive",
-                    "messaging.kafka.partition": partition != null ? Number(partition) : void 0,
-                    "messaging.kafka.offset": message?.offset != null ? String(message.offset) : void 0
+                    ...partition != null ? { "messaging.kafka.partition": Number(partition) } : {},
+                    ...message?.offset != null ? { "messaging.kafka.offset": String(message.offset) } : {}
                   }
                 },
                 extractedContext
@@ -200,7 +236,7 @@ function createKafkaInstrumentation(enabled, options, _captureConfig) {
               }
             };
           }
-          return origRun.apply(this, [config]);
+          return origRun.apply(this, [nextConfig, ...runArgs]);
         };
         return consumer;
       };
@@ -208,10 +244,16 @@ function createKafkaInstrumentation(enabled, options, _captureConfig) {
         Kafka.prototype.consumer = origConsumer;
       });
     }
-    return () => {
+    let removed = false;
+    unpatch = () => {
+      if (removed) return;
+      removed = true;
       for (const fn of unpatches) fn();
+      delete globalThis[KAFKA_GUARD];
     };
+    return unpatch;
   });
+  if (!applied) return null;
   return {
     enable: () => {
       active = true;
@@ -221,6 +263,7 @@ function createKafkaInstrumentation(enabled, options, _captureConfig) {
     },
     teardown: () => {
       active = false;
+      unpatch();
     }
   };
 }

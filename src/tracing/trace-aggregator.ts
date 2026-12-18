@@ -38,7 +38,7 @@
  */
 
 import { getLogger } from '../utils/logger.js'
-import { processEvent } from '../core/event-pipeline.js'
+import { processEvent, processTraceDocument } from '../core/event-pipeline.js'
 import type { EventMetadata } from '../types/event.js'
 import { spanDurationTracker } from './span-duration.js'
 import { generateId } from '../utils/uuid.js'
@@ -386,7 +386,7 @@ export class TraceAggregator {
    *
    * @param spanEvent - The flat span event from PipelineSpanExporter
    */
-  addSpan(spanEvent: Record<string, unknown>): void {
+  addSpan(spanEvent: Record<string, unknown>, endImmediatelyFollows = false): void {
     const traceId = spanEvent.traceId as string
     const spanId = spanEvent.spanId as string
     const parentSpanId = spanEvent.parentSpanId as string | undefined
@@ -412,10 +412,17 @@ export class TraceAggregator {
 
     if (!trace.spans.has(spanId)) this.bufferedSpanCount++
     trace.spans.set(spanId, spanEvent)
+    // The synchronous OTel processor immediately calls onSpanEnd, which
+    // owns the activity timestamp, deadline and quiescence transition.
+    if (endImmediatelyFollows) {
+      if (!parentSpanId || spanEvent.parentIsRemote === true) trace.rootSpan = spanEvent
+      return
+    }
     trace.lastActivityAt = Date.now()
 
-    // Root span detection
-    if (!parentSpanId) {
+    // Root span detection (in-process root or remote-parent entry span)
+    const isRootSpan = !parentSpanId || spanEvent.parentIsRemote === true
+    if (isRootSpan) {
       trace.rootSpan = spanEvent
       trace.rootEnded = true
       if (!trace.finalizationDeadline) {
@@ -555,10 +562,10 @@ export class TraceAggregator {
       const spans = Array.from(trace.spans.values())
       if (spans.length === 0) return
 
-      // Find the root span — either the one we detected or find by missing parentSpanId
+      // Find the root span — either the one we detected or find by missing parentSpanId / remote parent
       let rootSpanEvent = trace.rootSpan
       if (!rootSpanEvent) {
-        rootSpanEvent = spans.find(s => !s.parentSpanId) ?? null
+        rootSpanEvent = spans.find(s => !s.parentSpanId || s.parentIsRemote === true) ?? null
       }
 
       const isPartial = !rootSpanEvent
@@ -676,7 +683,7 @@ export class TraceAggregator {
       }
 
       // Emit the aggregated trace event
-      processEvent(traceDocument as unknown as import('../types/event.js').SDKEvent)
+      processTraceDocument(traceDocument as unknown as import('../types/event.js').SDKEvent)
 
       logger.debug('Trace aggregated and emitted', {
         traceId,

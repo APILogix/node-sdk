@@ -122,8 +122,8 @@ function setupGlobalErrorHandlers() {
       } catch {
       }
       logger.error("Uncaught exception detected \u2014 flushing telemetry before process termination", {
-        error: err.message,
-        stack: err.stack
+        error: err instanceof Error ? err.message : String(err),
+        stack: err instanceof Error ? err.stack : void 0
       });
       const clientOptions = import_client.client.options;
       const hasHostHandler = process.listenerCount("uncaughtException") > 1;
@@ -336,11 +336,13 @@ function resetGlobalErrorHandlers() {
 }
 function writeCrashDumpSync(err) {
   try {
-    const errorObj = err instanceof Error ? {
+    const rawErrorObj = err instanceof Error ? {
       name: err.name,
       message: err.message,
       stack: err.stack
     } : err && typeof err === "object" ? { ...err } : { message: String(err) };
+    const scrubber = import_security_scrubber.SecurityScrubber.getInstance();
+    const errorObj = scrubber ? scrubber.scrubValue(rawErrorObj) : rawErrorObj;
     const crashData = {
       timestamp: (/* @__PURE__ */ new Date()).toISOString(),
       pid: process.pid,
@@ -357,11 +359,12 @@ function writeCrashDumpSync(err) {
       }
     }
     const targetDir = import_persistent_storage.persistentStorage.isInitialized && import_persistent_storage.persistentStorage.directory ? import_persistent_storage.persistentStorage.directory : import_node_os.default.tmpdir();
-    const crashFilePath = import_node_path.default.join(targetDir, "lynktrace-crash.json");
+    const crashFileName = `lynktrace-crash-${process.pid}.json`;
+    const crashFilePath = import_node_path.default.join(targetDir, crashFileName);
     try {
       import_node_fs.default.writeFileSync(crashFilePath, JSON.stringify(crashData, null, 2), { encoding: "utf8", mode: 384 });
     } catch {
-      const fallbackPath = import_node_path.default.join(import_node_os.default.tmpdir(), "lynktrace-crash.json");
+      const fallbackPath = import_node_path.default.join(import_node_os.default.tmpdir(), crashFileName);
       import_node_fs.default.writeFileSync(fallbackPath, JSON.stringify(crashData, null, 2), { encoding: "utf8", mode: 384 });
       return fallbackPath;
     }

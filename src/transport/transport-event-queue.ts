@@ -1,5 +1,6 @@
 import type { SDKEvent } from '../types/event.js'
 import type { EnterpriseRoute } from './route-registry.js'
+import { packForQueue, packedBytes, restoreEvent, snapshotBytes, snapshotEventForExit } from './wire-snapshot.js'
 
 export type QueuePriority = 'high' | 'normal' | 'low'
 export type QueueDropReason =
@@ -36,7 +37,7 @@ interface SequencedEvent {
   readonly bytes: number
 }
 
-const MAX_BUFFERED_BYTES_PER_ROUTE = 16 * 1024 * 1024
+export const MAX_BUFFERED_BYTES_PER_ROUTE = 16 * 1024 * 1024
 const MAX_SINGLE_EVENT_BUFFER_BYTES = 1024 * 1024
 const EVENT_SIZE_ESTIMATE_NODE_LIMIT = 2_000
 
@@ -84,10 +85,19 @@ class InternalRing {
     this.head = 0
     this.len = 0
   }
+
+  values(): SDKEvent[] {
+    const events: SDKEvent[] = []
+    for (let i = 0; i < this.len; i++) events.push(this.buf[(this.head + i) % this.cap]!.event)
+    return events
+  }
 }
 
 /** Bounded O(1) dual-ring queue with backend-controlled critical capacity. */
 export class TransportEventQueue {
+  snapshot(): SDKEvent[] {
+    return [...this.criticalRing.values(), ...this.ordinaryRing.values()].map(snapshotEventForExit)
+  }
   readonly route: EnterpriseRoute
   readonly maxSize: number
   readonly priority: QueuePriority
@@ -126,6 +136,7 @@ export class TransportEventQueue {
   }
 
   enqueue(event: SDKEvent): boolean {
+    event = packForQueue(event)
     const incomingCritical = isCritical(event)
     const eventBytes = estimateEventBytes(event)
     if (eventBytes > MAX_SINGLE_EVENT_BUFFER_BYTES) {
@@ -196,7 +207,12 @@ export class TransportEventQueue {
     return true
   }
 
-  drain(maxEvents: number): SDKEvent[] {
+  /** Internal wire path. Use drain() when returning events to other consumers. */
+  drainForSend(maxEvents: number): SDKEvent[] {
+    return this.drain(maxEvents, true)
+  }
+
+  drain(maxEvents: number, forSend = false): SDKEvent[] {
     const totalCount = this.criticalRing.length + this.ordinaryRing.length
     const amount = Math.min(maxEvents, totalCount)
     if (amount <= 0) return []
@@ -216,6 +232,7 @@ export class TransportEventQueue {
         this.bufferedBytes -= item.bytes
       }
     }
+    if (!forSend) for (const event of events) restoreEvent(event)
     return events
   }
 
@@ -284,14 +301,16 @@ export class TransportEventQueue {
 
   private notifyDrop(event: SDKEvent, reason: QueueDropReason = 'queue_full'): void {
     this.dropped++
-    this.onDrop?.({
-      route: this.route,
-      reason,
-      count: 1,
-      eventType: event.type,
-      eventId: event.eventId,
-      critical: isCritical(event),
-    })
+    try {
+      this.onDrop?.({
+        route: this.route,
+        reason,
+        count: 1,
+        eventType: event.type,
+        eventId: event.eventId,
+        critical: isCritical(event),
+      })
+    } catch { /* A diagnostic callback must not interrupt ring accounting. */ }
   }
 
   getSize(): number {
@@ -328,13 +347,23 @@ function isCritical(event: SDKEvent): boolean {
 }
 
 /** Conservative, traversal-bounded estimate used only for retained queue memory. */
-function estimateEventBytes(event: SDKEvent): number {
+export function estimateEventBytes(event: SDKEvent): number {
+  try {
+    return packedBytes(event) || measureEvent(event)
+  } catch {
+    return MAX_SINGLE_EVENT_BUFFER_BYTES + 1
+  }
+}
+
+function measureEvent(event: SDKEvent): number {
+  const nodeLimit = event.type === 'trace' ? 50_000 : EVENT_SIZE_ESTIMATE_NODE_LIMIT
+
   const stack: unknown[] = [event]
   const seen = new WeakSet<object>()
-  let bytes = 64
+  let bytes = 64 + snapshotBytes(event)
   let visited = 0
 
-  while (stack.length > 0 && visited < EVENT_SIZE_ESTIMATE_NODE_LIMIT && bytes <= MAX_SINGLE_EVENT_BUFFER_BYTES) {
+  while (stack.length > 0 && visited < nodeLimit && bytes <= MAX_SINGLE_EVENT_BUFFER_BYTES) {
     const value = stack.pop()
     visited++
     bytes += 32
@@ -355,8 +384,18 @@ function estimateEventBytes(event: SDKEvent): number {
     if (seen.has(value)) continue
     seen.add(value)
 
+    // A small view can keep its entire backing allocation alive.
+    if (ArrayBuffer.isView(value)) {
+      bytes += value.buffer.byteLength
+      continue
+    }
+    if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) {
+      bytes += value.byteLength
+      continue
+    }
+
     if (Array.isArray(value)) {
-      const limit = Math.min(value.length, 100)
+      const limit = Math.min(value.length, event.type === 'trace' ? 10_000 : 100)
       bytes += 24 + limit * 8
       if (value.length > limit) bytes += MAX_SINGLE_EVENT_BUFFER_BYTES
       for (let index = 0; index < limit; index++) stack.push(value[index])
@@ -372,11 +411,15 @@ function estimateEventBytes(event: SDKEvent): number {
       }
       keyCount++
       bytes += key.length * 2 + 16
-      stack.push((value as Record<string, unknown>)[key])
+      try {
+        stack.push((value as Record<string, unknown>)[key])
+      } catch {
+        bytes += 64
+      }
     }
   }
 
-  if (stack.length > 0 || visited >= EVENT_SIZE_ESTIMATE_NODE_LIMIT) {
+  if (stack.length > 0 || visited >= nodeLimit) {
     return MAX_SINGLE_EVENT_BUFFER_BYTES + 1
   }
   return Math.ceil(bytes)

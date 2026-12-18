@@ -17,28 +17,34 @@ export function safeJsonReplacer(_key: string, value: unknown): unknown {
  */
 export function safeJsonStringify(value: unknown, space?: string | number): string {
   try {
-    return space !== undefined ? JSON.stringify(value, undefined, space) : JSON.stringify(value)
+    const result = space !== undefined ? JSON.stringify(value, undefined, space) : JSON.stringify(value)
+    return result === undefined ? 'null' : result
   } catch {
-    const ancestors: object[] = []
-    return JSON.stringify(
-      value,
-      function (this: unknown, _key: string, val: unknown) {
-        if (typeof val === 'bigint') {
-          return val.toString()
-        }
-        if (typeof val !== 'object' || val === null) {
+    try {
+      const ancestors: object[] = []
+      const result = JSON.stringify(
+        value,
+        function (this: unknown, _key: string, val: unknown) {
+          if (typeof val === 'bigint') {
+            return val.toString()
+          }
+          if (typeof val !== 'object' || val === null) {
+            return val
+          }
+          while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
+            ancestors.pop()
+          }
+          if (ancestors.includes(val)) {
+            return '[Circular]'
+          }
+          ancestors.push(val)
           return val
-        }
-        while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
-          ancestors.pop()
-        }
-        if (ancestors.includes(val)) {
-          return '[Circular]'
-        }
-        ancestors.push(val)
-        return val
-      },
-      space,
-    )
+        },
+        space,
+      )
+      return result === undefined ? 'null' : result
+    } catch {
+      return '"[Unserializable]"'
+    }
   }
 }

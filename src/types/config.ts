@@ -535,6 +535,7 @@ export enum ConfigState {
 
 export interface TransportRouteConfig {
   readonly url: string
+  readonly fallbackUrl?: string | undefined
   readonly batchSize: number
   readonly flushIntervalMs: number
   readonly timeoutMs: number
@@ -711,11 +712,19 @@ export function isMemoryLimit(mem: unknown): mem is MemoryLimit {
 
 /**
  * Local integration options. Runtime telemetry policy is intentionally absent:
- * identity, features, sampling, privacy, limits, transport, instrumentation,
- * killswitches, and entitlements come only from remote config.
+ * project identity, features, sampling, privacy, limits, transport, instrumentation,
+ * killswitches, and entitlements come only from remote config. Local deployment
+ * resource labels annotate telemetry without changing that control policy.
  */
 export interface SDKInitOptions {
   readonly apiKey: string
+  /** Local deployment labels; they never change project authentication or remote policy. */
+  readonly environment?: string | undefined
+  readonly region?: string | undefined
+  readonly serverName?: string | undefined
+  readonly resourceAttributes?: Readonly<Record<string, string | number | boolean>> | undefined
+  /** Cloud metadata is best-effort, bounded to 300ms, and can be disabled entirely. */
+  readonly resourceDetection?: { readonly cloudMetadata?: boolean; readonly timeoutMs?: number } | undefined
   /** Startup request deadline in milliseconds (default: 3000). Failure leaves telemetry dormant. */
   readonly initTimeoutMs?: number | undefined
   /**
@@ -779,6 +788,12 @@ export interface SDKInitOptions {
 
 export const sdkInitOptionsSchema = z.object({
   apiKey: z.string().trim().min(1, 'apiKey is required'),
+  environment: z.string().trim().min(1).max(128).optional(),
+  region: z.string().trim().min(1).max(128).optional(),
+  serverName: z.string().trim().min(1).max(255).optional(),
+  resourceAttributes: z.record(z.string().max(128), z.union([z.string().max(1024), z.number().finite(), z.boolean()]))
+    .refine(value => Object.keys(value).length <= 64, 'At most 64 resource attributes are supported').readonly().optional(),
+  resourceDetection: z.object({ cloudMetadata: z.boolean().optional(), timeoutMs: z.number().int().min(1).max(300).optional() }).strict().optional(),
   initTimeoutMs: z.number().int().min(100).max(30000).optional(),
   nonBlocking: z.boolean().optional(),
   initRetries: z.number().int().min(0).max(3).optional(),

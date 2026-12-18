@@ -22,11 +22,8 @@ import type {
   TransportRouteConfig,
 } from '../types/config.js'
 
-/** Local backend origin — SDK control plane targets localhost only. */
-export const BACKEND_BASE_URL = 'http://127.0.0.1:5000'
-
-/** Default control-plane API base URL alias. */
-export const DEFAULT_API_BASE_URL = BACKEND_BASE_URL
+/** Default local backend origin; production deployments should set a scoped endpoint override. */
+export const BACKEND_BASE_URL = 'http://localhost:8000'
 
 /** Resolve the control-plane origin with support for environment overrides. */
 export function resolveApiBaseUrl(): string {
@@ -38,6 +35,8 @@ export function resolveApiBaseUrl(): string {
       process.env['PULSE_ENDPOINT'] ||
       process.env['PULSE_API_URL'] ||
       process.env['PULSE_BASE_URL'] ||
+      process.env['SDK_ENDPOINT'] ||
+      process.env['API_BASE_URL'] ||
       // Legacy SDK integration tests and deployed applications use this
       // scoped alias. Keep generic BACKEND_URL intentionally unsupported to
       // avoid accidentally routing telemetry through a host application's
@@ -46,14 +45,15 @@ export function resolveApiBaseUrl(): string {
     if (customUrl && typeof customUrl === 'string' && customUrl.trim().length > 0) {
       let resolved = customUrl.trim()
       if (resolved.endsWith('/')) resolved = resolved.slice(0, -1)
-      resolved = resolved.replace(/^http:\/\/localhost(?::(\d+))?/i, (_match, port) => {
-        return port ? `http://127.0.0.1:${port}` : 'http://127.0.0.1'
-      })
+      resolved = resolved.replace(/\/api$/i, '')
       return resolved
     }
   }
   return BACKEND_BASE_URL
 }
+
+/** Resolved API origin shared by startup, refresh, and default ingestion routes. */
+export const DEFAULT_API_BASE_URL = resolveApiBaseUrl()
 
 export { SAFETY_CEILINGS }
 
@@ -94,15 +94,15 @@ export const DEFAULT_SAMPLING: Readonly<SamplingConfig> = Object.freeze({
 })
 
 export const DEFAULT_TRANSPORT_ROUTES: Readonly<Record<TransportRouteName, TransportRouteConfig>> = Object.freeze({
-  traces: Object.freeze({ url: 'https://127.0.0.1:0/v1/traces', batchSize: 500, flushIntervalMs: 5000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'high' as const }),
-  requests: Object.freeze({ url: 'https://127.0.0.1:0/v1/requests', batchSize: 500, flushIntervalMs: 5000, timeoutMs: 3000, compression: 'gzip' as const, priority: 'high' as const }),
-  spans: Object.freeze({ url: 'https://127.0.0.1:0/v1/spans', batchSize: 500, flushIntervalMs: 5000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'high' as const }),
-  errors: Object.freeze({ url: 'https://127.0.0.1:0/v1/errors', batchSize: 100, flushIntervalMs: 1000, timeoutMs: 3000, compression: 'gzip' as const, priority: 'critical' as const }),
-  metrics: Object.freeze({ url: 'https://127.0.0.1:0/v1/metrics', batchSize: 1000, flushIntervalMs: 10000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'normal' as const }),
-  logs: Object.freeze({ url: 'https://127.0.0.1:0/v1/logs', batchSize: 200, flushIntervalMs: 10000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'normal' as const }),
-  profiles: Object.freeze({ url: 'https://127.0.0.1:0/v1/profiles', batchSize: 5, flushIntervalMs: 30000, timeoutMs: 15000, compression: 'gzip' as const, priority: 'low' as const }),
-  events: Object.freeze({ url: 'https://127.0.0.1:0/v1/events', batchSize: 50, flushIntervalMs: 5000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'normal' as const }),
-  crons: Object.freeze({ url: 'https://127.0.0.1:0/v1/crons', batchSize: 1, flushIntervalMs: 0, timeoutMs: 5000, compression: 'none' as const, priority: 'high' as const }),
+  traces: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/traces`, batchSize: 500, flushIntervalMs: 5000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'high' as const }),
+  requests: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/requests`, batchSize: 500, flushIntervalMs: 5000, timeoutMs: 3000, compression: 'gzip' as const, priority: 'high' as const }),
+  spans: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/spans`, batchSize: 500, flushIntervalMs: 5000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'high' as const }),
+  errors: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/errors`, batchSize: 100, flushIntervalMs: 1000, timeoutMs: 3000, compression: 'gzip' as const, priority: 'critical' as const }),
+  metrics: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/metrics`, batchSize: 1000, flushIntervalMs: 10000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'normal' as const }),
+  logs: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/logs`, batchSize: 200, flushIntervalMs: 10000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'normal' as const }),
+  profiles: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/profiles`, batchSize: 5, flushIntervalMs: 30000, timeoutMs: 15000, compression: 'gzip' as const, priority: 'low' as const }),
+  events: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/events`, batchSize: 50, flushIntervalMs: 5000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'normal' as const }),
+  crons: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/checkins`, batchSize: 1, flushIntervalMs: 0, timeoutMs: 5000, compression: 'none' as const, priority: 'high' as const }),
 })
 
 export const DEFAULT_TRANSPORT: Readonly<TransportRemoteConfig> = Object.freeze({
@@ -269,7 +269,7 @@ export const DEFAULT_PRIVACY: Readonly<PrivacyConfig> = Object.freeze({
     enabled: true,
     maskEmails: true,
     maskPhones: true,
-    maskIPs: false,
+    maskIPs: true,
     maskCreditCards: true,
     maskSSNs: true,
   }),

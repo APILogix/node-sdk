@@ -30,29 +30,35 @@ function safeJsonReplacer(_key, value) {
 }
 function safeJsonStringify(value, space) {
   try {
-    return space !== void 0 ? JSON.stringify(value, void 0, space) : JSON.stringify(value);
+    const result = space !== void 0 ? JSON.stringify(value, void 0, space) : JSON.stringify(value);
+    return result === void 0 ? "null" : result;
   } catch {
-    const ancestors = [];
-    return JSON.stringify(
-      value,
-      function(_key, val) {
-        if (typeof val === "bigint") {
-          return val.toString();
-        }
-        if (typeof val !== "object" || val === null) {
+    try {
+      const ancestors = [];
+      const result = JSON.stringify(
+        value,
+        function(_key, val) {
+          if (typeof val === "bigint") {
+            return val.toString();
+          }
+          if (typeof val !== "object" || val === null) {
+            return val;
+          }
+          while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
+            ancestors.pop();
+          }
+          if (ancestors.includes(val)) {
+            return "[Circular]";
+          }
+          ancestors.push(val);
           return val;
-        }
-        while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
-          ancestors.pop();
-        }
-        if (ancestors.includes(val)) {
-          return "[Circular]";
-        }
-        ancestors.push(val);
-        return val;
-      },
-      space
-    );
+        },
+        space
+      );
+      return result === void 0 ? "null" : result;
+    } catch {
+      return '"[Unserializable]"';
+    }
   }
 }
 // Annotate the CommonJS export names for ESM import in node:

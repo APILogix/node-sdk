@@ -23,14 +23,14 @@
  * the instrumentation path must NEVER take down the host application.
  * Every branch that can throw is wrapped in a defensive try/catch.
  */
+import { errorMonitor } from 'node:events';
 import { captureException } from '../capture/captureException.js';
 import { captureRequest } from '../capture/captureRequest.js';
 import { trace, context, SpanKind, SpanStatusCode } from '@opentelemetry/api';
 import { client } from '../core/client.js';
-import { attachRequestContextToActiveSpan, createContextStore, withContext, getRequestContext, getTraceId, getSpanId, } from '../core/context.js';
+import { createContextStore, withContext, getRequestContext, getTraceId, getSpanId, } from '../core/context.js';
 import { FeatureController } from '../core/feature-controller.js';
 import { KillswitchEngine } from '../core/killswitch-engine.js';
-import { ConfigManager } from '../core/config-manager.js';
 import { SDK_NAME, SDK_VERSION } from '../constants/version.js';
 import { getLogger } from '../utils/logger.js';
 import { generateId } from '../utils/uuid.js';
@@ -163,6 +163,19 @@ export function ensureExpressLayersInstrumented(app, minDurationMs = 2, ignoreMi
         };
         globalState[LAYER_PATCH_GUARD] = true;
         globalState[LEGACY_LAYER_PATCH_GUARD] = true;
+        // Register unpatch callback in global teardown registry so lifecycle reset restores original Layer.prototype methods
+        const unpatch = () => {
+            try {
+                layerProto[handleMethod] = originalHandle;
+            }
+            catch { }
+            delete globalState[LAYER_PATCH_GUARD];
+            delete globalState[LEGACY_LAYER_PATCH_GUARD];
+        };
+        const reg = Symbol.for('lynktrace.auto-instrumentation.teardowns');
+        if (!Array.isArray(globalState[reg]))
+            globalState[reg] = [];
+        globalState[reg].push(unpatch);
     }
     catch {
         // Fail-open: layer instrumentation failure should never break host app
@@ -273,16 +286,6 @@ export function lynktraceMiddleware(options = {}) {
             const captureHeaders = decision.allowHeaders;
             const captureQuery = decision.allowQuery;
             const captureBody = decision.allowBody;
-            const configManager = ConfigManager.getInstance();
-            let httpInstrumentationEnabled = false;
-            try {
-                const config = configManager.getConfigOrNull();
-                const instr = config?.instrumentation;
-                httpInstrumentationEnabled = typeof instr === 'boolean'
-                    ? instr
-                    : Boolean(instr?.http ?? instr?.enabled ?? true);
-            }
-            catch { }
             let activeSpan = trace.getActiveSpan() ?? req?.__lynktraceServerSpan ?? req?.__pulseServerSpan;
             let createdServerSpan = false;
             let isTracingActive = false;
@@ -323,10 +326,6 @@ export function lynktraceMiddleware(options = {}) {
             const runInScope = () => {
                 try {
                     withContext(store, () => {
-                        try {
-                            attachRequestContextToActiveSpan(store);
-                        }
-                        catch { }
                         let captured = false;
                         const captureCompletion = () => {
                             if (captured)
@@ -352,7 +351,7 @@ export function lynktraceMiddleware(options = {}) {
                             }
                             catch { }
                             const currentActiveSpan = trace.getActiveSpan() ?? activeSpan;
-                            if (currentActiveSpan) {
+                            if (currentActiveSpan && currentActiveSpan.isRecording?.() !== false) {
                                 try {
                                     if (typeof currentActiveSpan.updateName === 'function') {
                                         ;
@@ -401,29 +400,11 @@ export function lynktraceMiddleware(options = {}) {
                             }
                             if (createdServerSpan && activeSpan) {
                                 try {
-                                    const serverSpan = activeSpan;
-                                    const traceId = serverSpan.spanContext().traceId;
-                                    let ended = false;
-                                    const endServerSpan = () => {
-                                        if (ended)
-                                            return;
-                                        ended = true;
-                                        try {
-                                            serverSpan.end();
-                                        }
-                                        catch (endErr) {
-                                            getLogger().error('Failed to end server span', { error: endErr });
-                                        }
-                                    };
-                                    const aggregator = getTraceAggregator();
-                                    if (aggregator.getActiveSpanCount(traceId) > 1) {
-                                        aggregator.waitForActiveChildren(traceId, endServerSpan, 10000);
-                                    }
-                                    else {
-                                        endServerSpan();
-                                    }
+                                    activeSpan.end();
                                 }
-                                catch { }
+                                catch (endErr) {
+                                    getLogger().error('Failed to end server span', { error: endErr });
+                                }
                             }
                             // SEC-05: Defer heavy body snapshotting, PII scrubbing, and captureRequest
                             // via setImmediate so the HTTP response cycle returns instantly to the event loop.
@@ -431,12 +412,6 @@ export function lynktraceMiddleware(options = {}) {
                                 withContext(store, () => {
                                     try {
                                         const bodySnapshot = captureBodySnapshot(rawBody, captureBody);
-                                        if (currentActiveSpan && bodySnapshot.bodySize !== undefined) {
-                                            try {
-                                                currentActiveSpan.setAttribute('http.request.body.size', bodySnapshot.bodySize);
-                                            }
-                                            catch { }
-                                        }
                                         // Emit the discrete request event to the canonical requests route.
                                         captureRequest({
                                             type: 'request',
@@ -472,7 +447,8 @@ export function lynktraceMiddleware(options = {}) {
                             try {
                                 res.once('finish', captureCompletion);
                                 res.once('close', captureCompletion);
-                                res.once('error', error => {
+                                res.once(errorMonitor, (error) => {
+                                    const errObj = error instanceof Error ? error : new Error(String(error));
                                     withContext(store, () => {
                                         try {
                                             if (store.extra) {
@@ -480,12 +456,12 @@ export function lynktraceMiddleware(options = {}) {
                                                 store.extra.mechanism = 'express.res.error';
                                                 store.extra.handled = true;
                                             }
-                                            captureException(error);
+                                            captureException(errObj);
                                             const currentActiveSpan = trace.getActiveSpan() ?? activeSpan;
                                             if (currentActiveSpan) {
                                                 try {
-                                                    currentActiveSpan.recordException(error);
-                                                    currentActiveSpan.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+                                                    currentActiveSpan.recordException(errObj);
+                                                    currentActiveSpan.setStatus({ code: SpanStatusCode.ERROR, message: errObj.message });
                                                 }
                                                 catch { /* fail-open */ }
                                             }
@@ -498,34 +474,7 @@ export function lynktraceMiddleware(options = {}) {
                             }
                             catch { }
                         }
-                        const wrappedNext = (err) => {
-                            if (err) {
-                                const error = err instanceof Error ? err : new Error(String(err));
-                                withContext(store, () => {
-                                    try {
-                                        if (store.extra) {
-                                            ;
-                                            store.extra.mechanism = 'express.next';
-                                            store.extra.handled = true;
-                                        }
-                                        captureException(error);
-                                        const currentActiveSpan = trace.getActiveSpan() ?? activeSpan;
-                                        if (currentActiveSpan) {
-                                            try {
-                                                currentActiveSpan.recordException(error);
-                                                currentActiveSpan.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
-                                            }
-                                            catch { /* fail-open */ }
-                                        }
-                                    }
-                                    catch (captureErr) {
-                                        getLogger().error('lynktraceMiddleware next(err) capture failed', { error: captureErr });
-                                    }
-                                });
-                            }
-                            safeNext(err);
-                        };
-                        wrappedNext();
+                        safeNext();
                     });
                 }
                 catch {

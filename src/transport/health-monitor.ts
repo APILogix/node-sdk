@@ -55,6 +55,10 @@ class RouteHealth {
     return true
   }
 
+  cancelProbe(): void {
+    this.probeInFlight = false
+  }
+
   recordSuccess(latencyMs: number): void {
     this.lastSuccess = Date.now()
     this.probeInFlight = false
@@ -127,6 +131,7 @@ class RouteHealth {
   }
 
   private trackLatency(latencyMs: number): void {
+    if (!Number.isFinite(latencyMs)) return
     const value = Math.max(0, latencyMs)
     const bucket = Math.min(
       HISTOGRAM_BUCKETS - 1,
@@ -180,6 +185,10 @@ export class HealthMonitor {
 
   canSend(route: EnterpriseRoute): boolean {
     return this.routes.get(route)?.canSend() ?? false
+  }
+
+  cancelProbe(route: EnterpriseRoute): void {
+    this.routes.get(route)?.cancelProbe()
   }
 
   recordSuccess(route: EnterpriseRoute, latencyMs: number): void {

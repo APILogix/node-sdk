@@ -31,25 +31,43 @@ function createTypeORMInstrumentation(enabled, _options, _captureConfig) {
   const Repository = typeorm.Repository ?? typeorm.default?.Repository;
   if (!Repository || !Repository.prototype) return null;
   let active = true;
-  (0, import_safe_wrapper.applyIdempotentPatch)(TYPEORM_GUARD, () => {
+  let unpatch = () => {
+  };
+  const applied = (0, import_safe_wrapper.applyIdempotentPatch)(TYPEORM_GUARD, () => {
     const unpatches = [];
     const methods = ["find", "findOne", "save", "remove", "delete", "update", "count"];
     for (const method of methods) {
       const orig = Repository.prototype[method];
       if (typeof orig !== "function") continue;
-      Repository.prototype[method] = function pulseTypeOrmRepoMethod(...args) {
+      const wrapped = function pulseTypeOrmRepoMethod(...args) {
         if (!active) return orig.apply(this, args);
-        const tracer = import_api.trace.getTracer("@lynktrace/node-typeorm");
-        const targetName = this.metadata?.name ?? this.target?.name ?? "Entity";
-        const span = tracer.startSpan(`typeorm.${method}`, {
-          kind: import_api.SpanKind.CLIENT,
-          attributes: {
-            "db.system": "typeorm",
-            "typeorm.entity": String(targetName),
-            "typeorm.operation": method
+        let span;
+        try {
+          const tracer = import_api.trace.getTracer("@lynktrace/node-typeorm");
+          const targetName = this.metadata?.name ?? this.target?.name ?? "Entity";
+          span = tracer.startSpan(`typeorm.${method}`, {
+            kind: import_api.SpanKind.CLIENT,
+            attributes: {
+              "db.system": "typeorm",
+              "typeorm.entity": String(targetName),
+              "typeorm.operation": method
+            }
+          });
+        } catch {
+        }
+        let promise;
+        try {
+          promise = orig.apply(this, args);
+        } catch (syncErr) {
+          try {
+            span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+            span?.setStatus({ code: import_api.SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) });
+            span?.end();
+          } catch {
           }
-        });
-        const promise = orig.apply(this, args);
+          throw syncErr;
+        }
+        if (!span) return promise;
         if (promise && typeof promise.then === "function") {
           return promise.then(
             (res) => {
@@ -71,17 +89,27 @@ function createTypeORMInstrumentation(enabled, _options, _captureConfig) {
             }
           );
         }
-        span.end();
+        try {
+          span.end();
+        } catch {
+        }
         return promise;
       };
+      Repository.prototype[method] = wrapped;
       unpatches.push(() => {
-        Repository.prototype[method] = orig;
+        if (Repository.prototype[method] === wrapped) Repository.prototype[method] = orig;
       });
     }
-    return () => {
+    let removed = false;
+    unpatch = () => {
+      if (removed) return;
+      removed = true;
       for (const fn of unpatches) fn();
+      delete globalThis[TYPEORM_GUARD];
     };
+    return unpatch;
   });
+  if (!applied) return null;
   return {
     enable: () => {
       active = true;
@@ -91,6 +119,7 @@ function createTypeORMInstrumentation(enabled, _options, _captureConfig) {
     },
     teardown: () => {
       active = false;
+      unpatch();
     }
   };
 }

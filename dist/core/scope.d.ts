@@ -49,6 +49,7 @@ export interface ScopeData {
     contexts: Record<string, Record<string, unknown>>;
 }
 export declare class ScopeManager {
+    isEmpty(): boolean;
     private user;
     private tags;
     private extra;
@@ -213,4 +214,4 @@ export declare function withScope<T>(fn: (scope: ScopeManager) => T): T;
  *   2. Active scope (withScope clone or global fallback)
  *   3. Event's own values (never overwritten)
  */
-export declare function applyScopeToEvent(event: Record<string, unknown>): Record<string, unknown>;
+export declare function applyScopeToEvent(event: Record<string, unknown>, owned?: boolean): Record<string, unknown>;

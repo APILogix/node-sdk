@@ -9,6 +9,8 @@ export interface ServerlessHandlerOptions {
      * Default: true.
      */
     readonly captureErrors?: boolean;
+    /** Await callbacks explicitly when default/rest parameters hide handler arity. */
+    readonly completionMode?: 'auto' | 'callback' | 'return';
     /**
      * Whether to automatically set `context.callbackWaitsForEmptyEventLoop = false`
      * on AWS Lambda context objects.
@@ -18,7 +20,7 @@ export interface ServerlessHandlerOptions {
 }
 export type ServerlessHandler<TEvent = unknown, TContext = unknown, TResult = unknown> = (event: TEvent, context: TContext, callback?: unknown) => Promise<TResult> | TResult;
 /**
- * Wrap an AWS Lambda or serverless function handler to guarantee telemetry delivery.
+ * Wrap an AWS Lambda or serverless function handler for best-effort delivery.
  *
  * In serverless environments, background timers cannot flush events after the handler returns
  * because the hypervisor immediately freezes CPU execution.
@@ -31,3 +33,5 @@ export type ServerlessHandler<TEvent = unknown, TContext = unknown, TResult = un
  * 5. On successful return, flushes pending traces, metrics, and logs synchronously before execution freeze.
  */
 export declare function wrapHandler<TEvent = unknown, TContext = unknown, TResult = unknown>(handler: ServerlessHandler<TEvent, TContext, TResult>, options?: ServerlessHandlerOptions): (event: TEvent, context: TContext, callback?: unknown) => Promise<TResult>;
+/** Reserve time for the runtime to serialize and return the handler result. */
+export declare function invocationFlushBudget(context: unknown, requested: number): number;

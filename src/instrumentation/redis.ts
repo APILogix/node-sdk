@@ -54,30 +54,41 @@ export function isSensitiveRedisKey(key: string): boolean {
   return SENSITIVE_KEY_PATTERNS.some(pat => pat.test(boundedKey))
 }
 
+function safeRedisStr(val: unknown): string {
+  if (val == null) return ''
+  if (typeof val === 'string') return val
+  try {
+    return String(val)
+  } catch {
+    return '[Unserializable]'
+  }
+}
+
 export function createRedisStatementSerializer(
   keyPolicy: RedisKeyVisibilityPolicy = 'sanitized-key',
   captureBody: boolean = true,
 ): DbStatementSerializer {
   return (cmdName: string, cmdArgs: Array<unknown>): string => {
-    const upperCmd = typeof cmdName === 'string' ? cmdName.toUpperCase() : String(cmdName)
+    const safeCmd = safeRedisStr(cmdName)
+    const upperCmd = safeCmd.toUpperCase()
 
     // Security invariant: AUTH, CONFIG SET/GET must NEVER expose passwords or configs
     if (upperCmd === 'AUTH') {
       return 'AUTH [REDACTED]'
     }
-    if (upperCmd.startsWith('CONFIG SET') || (upperCmd === 'CONFIG' && String(cmdArgs?.[0]).toUpperCase() === 'SET')) {
+    if (upperCmd.startsWith('CONFIG SET') || (upperCmd === 'CONFIG' && safeRedisStr(cmdArgs?.[0]).toUpperCase() === 'SET')) {
       return 'CONFIG SET [REDACTED]'
     }
 
     if (keyPolicy === 'command-only' || !captureBody) {
-      return cmdName
+      return safeCmd
     }
 
     if (!Array.isArray(cmdArgs) || cmdArgs.length === 0) {
-      return cmdName
+      return safeCmd
     }
 
-    const rawKey = String(cmdArgs[0] ?? '').slice(0, 256)
+    const rawKey = safeRedisStr(cmdArgs[0]).slice(0, 256)
     let formattedKey = rawKey
 
     if (keyPolicy === 'hash') {

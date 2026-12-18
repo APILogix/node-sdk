@@ -55,6 +55,8 @@ import { type EventReceipt } from './event-receipt.js';
  * `setImmediate()` to avoid blocking the caller's request lifecycle.
  */
 export declare function enqueueEvent(rawEvent: SDKEvent | Event): EventReceipt;
+export declare function processTraceDocument(document: SDKEvent): boolean;
+export declare function processFinishedSpan(span: Record<string, unknown>): boolean;
 /**
  * Process and enqueue an event through the full pipeline.
  *

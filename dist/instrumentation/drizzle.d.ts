@@ -17,9 +17,18 @@ export interface DrizzleInstrumentationOptions {
  * const db = drizzle(client, { logger: new LynkTraceDrizzleLogger() });
  */
 export declare class LynkTraceDrizzleLogger {
+    private active;
+    private readonly captureQueries;
+    private readonly captureParams;
+    constructor(options?: {
+        captureQueries?: boolean;
+        captureParams?: boolean;
+    });
+    enable(): void;
+    disable(): void;
     logQuery(query: string, params: unknown[]): void;
 }
-export declare function createDrizzleInstrumentation(enabled: boolean, _options?: Partial<DrizzleInstrumentationOptions>, _captureConfig?: PrivacyCaptureConfig): {
+export declare function createDrizzleInstrumentation(enabled: boolean, options?: Partial<DrizzleInstrumentationOptions>, captureConfig?: PrivacyCaptureConfig): {
     enable: () => void;
     disable: () => void;
     teardown: () => void;

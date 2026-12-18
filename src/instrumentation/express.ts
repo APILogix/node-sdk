@@ -24,22 +24,19 @@
  * Every branch that can throw is wrapped in a defensive try/catch.
  */
 
+import { errorMonitor } from 'node:events'
 import type { NextFunction, Request, Response } from 'express'
 import { captureException } from '../capture/captureException.js'
 import { captureRequest } from '../capture/captureRequest.js'
 import { trace, context, SpanKind, SpanStatusCode } from '@opentelemetry/api'
 import { client } from '../core/client.js'
 import {
-  attachRequestContextToActiveSpan,
   createContextStore,
   withContext,
   getRequestContext,
-  getTraceId,
-  getSpanId,
 } from '../core/context.js'
 import { FeatureController } from '../core/feature-controller.js'
 import { KillswitchEngine } from '../core/killswitch-engine.js'
-import { ConfigManager } from '../core/config-manager.js'
 import { SDK_NAME, SDK_VERSION } from '../constants/version.js'
 import { getLogger } from '../utils/logger.js'
 import { generateId } from '../utils/uuid.js'
@@ -225,6 +222,18 @@ export function ensureExpressLayersInstrumented(
 
     globalState[LAYER_PATCH_GUARD] = true
     globalState[LEGACY_LAYER_PATCH_GUARD] = true
+
+    // Register unpatch callback in global teardown registry so lifecycle reset restores original Layer.prototype methods
+    const unpatch = () => {
+      try {
+        layerProto[handleMethod] = originalHandle
+      } catch {}
+      delete globalState[LAYER_PATCH_GUARD]
+      delete globalState[LEGACY_LAYER_PATCH_GUARD]
+    }
+    const reg = Symbol.for('lynktrace.auto-instrumentation.teardowns')
+    if (!Array.isArray(globalState[reg])) globalState[reg] = []
+    globalState[reg].push(unpatch)
   } catch {
     // Fail-open: layer instrumentation failure should never break host app
   }
@@ -358,15 +367,6 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
       const captureQuery = decision.allowQuery
       const captureBody = decision.allowBody
 
-      const configManager = ConfigManager.getInstance()
-      let httpInstrumentationEnabled = false
-      try {
-        const config = configManager.getConfigOrNull()
-        const instr = config?.instrumentation
-        httpInstrumentationEnabled = typeof instr === 'boolean'
-          ? instr
-          : Boolean((instr as Record<string, unknown> | undefined)?.http ?? (instr as Record<string, unknown> | undefined)?.enabled ?? true)
-      } catch {}
       let activeSpan = trace.getActiveSpan() ?? (req as any)?.__lynktraceServerSpan ?? (req as any)?.__pulseServerSpan
       let createdServerSpan = false
 
@@ -412,10 +412,6 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
       const runInScope = () => {
         try {
           withContext(store, () => {
-            try {
-              attachRequestContextToActiveSpan(store)
-            } catch {}
-
             let captured = false
             const captureCompletion = (): void => {
               if (captured) return
@@ -443,7 +439,7 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
 
               const currentActiveSpan = trace.getActiveSpan() ?? activeSpan
 
-              if (currentActiveSpan) {
+              if (currentActiveSpan && currentActiveSpan.isRecording?.() !== false) {
                 try {
                   if (typeof (currentActiveSpan as any).updateName === 'function') {
                     ;(currentActiveSpan as any).updateName(`HTTP ${req?.method ?? 'GET'} ${route}`)
@@ -486,25 +482,10 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
 
               if (createdServerSpan && activeSpan) {
                 try {
-                  const serverSpan = activeSpan
-                  const traceId = serverSpan.spanContext().traceId
-                  let ended = false
-                  const endServerSpan = () => {
-                    if (ended) return
-                    ended = true
-                    try {
-                      serverSpan.end()
-                    } catch (endErr) {
-                      getLogger().error('Failed to end server span', { error: endErr })
-                    }
-                  }
-                  const aggregator = getTraceAggregator()
-                  if (aggregator.getActiveSpanCount(traceId) > 1) {
-                    aggregator.waitForActiveChildren(traceId, endServerSpan, 10000)
-                  } else {
-                    endServerSpan()
-                  }
-                } catch {}
+                  activeSpan.end()
+                } catch (endErr) {
+                  getLogger().error('Failed to end server span', { error: endErr })
+                }
               }
 
               // SEC-05: Defer heavy body snapshotting, PII scrubbing, and captureRequest
@@ -513,13 +494,13 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
                 withContext(store, () => {
                   try {
                     const bodySnapshot = captureBodySnapshot(rawBody, captureBody)
-                    if (currentActiveSpan && bodySnapshot.bodySize !== undefined) {
-                      try {
-                        currentActiveSpan.setAttribute('http.request.body.size', bodySnapshot.bodySize)
-                      } catch {}
-                    }
 
                     // Emit the discrete request event to the canonical requests route.
+                    const ids = trace.getActiveSpan()?.spanContext()
+                    const fallback = ((!ids?.traceId && !store.traceId) || (!ids?.spanId && !store.spanId))
+                      ? activeSpan?.spanContext() : undefined
+                    if (ids?.traceId && !store.traceId) store.traceId = ids.traceId
+                    if (ids?.spanId && !store.spanId) store.spanId = ids.spanId
                     captureRequest({
                       type: 'request',
                       requestId,
@@ -528,8 +509,8 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
                       statusCode,
                       latency: latencyMs,
                       timestamp: startTime,
-                      traceId: getTraceId() ?? store.traceId ?? activeSpan?.spanContext()?.traceId,
-                      spanId: getSpanId() ?? store.spanId ?? activeSpan?.spanContext()?.spanId,
+                      traceId: ids?.traceId || store.traceId || fallback?.traceId,
+                      spanId: ids?.spanId || store.spanId || fallback?.spanId,
                       ...(userId ? { userId } : {}),
                       ...(tenantId ? { tenantId } : {}),
                       ...(sessionId ? { sessionId } : {}),
@@ -554,19 +535,20 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
               try {
                 res.once('finish', captureCompletion)
                 res.once('close', captureCompletion)
-                res.once('error', error => {
+                res.once(errorMonitor, (error: unknown) => {
+                  const errObj = error instanceof Error ? error : new Error(String(error))
                   withContext(store, () => {
                     try {
                       if (store.extra) {
                         ;(store.extra as Record<string, unknown>).mechanism = 'express.res.error'
                         ;(store.extra as Record<string, unknown>).handled = true
                       }
-                      captureException(error)
+                      captureException(errObj)
                       const currentActiveSpan = trace.getActiveSpan() ?? activeSpan
                       if (currentActiveSpan) {
                         try {
-                          currentActiveSpan.recordException(error)
-                          currentActiveSpan.setStatus({ code: SpanStatusCode.ERROR, message: error.message })
+                          currentActiveSpan.recordException(errObj)
+                          currentActiveSpan.setStatus({ code: SpanStatusCode.ERROR, message: errObj.message })
                         } catch { /* fail-open */ }
                       }
                     } catch (err) {
@@ -577,39 +559,15 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
               } catch {}
             }
 
-            const wrappedNext: NextFunction = (err?: unknown): void => {
-              if (err) {
-                const error = err instanceof Error ? err : new Error(String(err))
-                withContext(store, () => {
-                  try {
-                    if (store.extra) {
-                      ;(store.extra as Record<string, unknown>).mechanism = 'express.next'
-                      ;(store.extra as Record<string, unknown>).handled = true
-                    }
-                    captureException(error)
-                    const currentActiveSpan = trace.getActiveSpan() ?? activeSpan
-                    if (currentActiveSpan) {
-                      try {
-                        currentActiveSpan.recordException(error)
-                        currentActiveSpan.setStatus({ code: SpanStatusCode.ERROR, message: error.message })
-                      } catch { /* fail-open */ }
-                    }
-                  } catch (captureErr) {
-                    getLogger().error('lynktraceMiddleware next(err) capture failed', { error: captureErr })
-                  }
-                })
-              }
-              safeNext(err)
-            }
-
-            wrappedNext()
+            safeNext()
           })
         } catch {
           safeNext()
         }
       }
 
-      if (activeSpan) {
+      const current = context.active()
+      if (activeSpan && ((parentContext && parentContext !== current) || trace.getSpan(current) !== activeSpan)) {
         try {
           context.with(trace.setSpan(parentContext ?? context.active(), activeSpan), runInScope)
         } catch {

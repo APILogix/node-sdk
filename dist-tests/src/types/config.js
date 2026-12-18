@@ -59,6 +59,12 @@ export function isMemoryLimit(mem) {
 // ─── Zod Schema ─────────────────────────────────────────────────────────────
 export const sdkInitOptionsSchema = z.object({
     apiKey: z.string().trim().min(1, 'apiKey is required'),
+    environment: z.string().trim().min(1).max(128).optional(),
+    region: z.string().trim().min(1).max(128).optional(),
+    serverName: z.string().trim().min(1).max(255).optional(),
+    resourceAttributes: z.record(z.string().max(128), z.union([z.string().max(1024), z.number().finite(), z.boolean()]))
+        .refine(value => Object.keys(value).length <= 64, 'At most 64 resource attributes are supported').readonly().optional(),
+    resourceDetection: z.object({ cloudMetadata: z.boolean().optional(), timeoutMs: z.number().int().min(1).max(300).optional() }).strict().optional(),
     initTimeoutMs: z.number().int().min(100).max(30000).optional(),
     nonBlocking: z.boolean().optional(),
     initRetries: z.number().int().min(0).max(3).optional(),

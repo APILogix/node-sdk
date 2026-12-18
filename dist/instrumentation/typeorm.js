@@ -21,27 +21,46 @@ export function createTypeORMInstrumentation(enabled, _options, _captureConfig) 
     if (!Repository || !Repository.prototype)
         return null;
     let active = true;
-    applyIdempotentPatch(TYPEORM_GUARD, () => {
+    let unpatch = () => { };
+    const applied = applyIdempotentPatch(TYPEORM_GUARD, () => {
         const unpatches = [];
         const methods = ['find', 'findOne', 'save', 'remove', 'delete', 'update', 'count'];
         for (const method of methods) {
             const orig = Repository.prototype[method];
             if (typeof orig !== 'function')
                 continue;
-            Repository.prototype[method] = function pulseTypeOrmRepoMethod(...args) {
+            const wrapped = function pulseTypeOrmRepoMethod(...args) {
                 if (!active)
                     return orig.apply(this, args);
-                const tracer = trace.getTracer('@lynktrace/node-typeorm');
-                const targetName = this.metadata?.name ?? this.target?.name ?? 'Entity';
-                const span = tracer.startSpan(`typeorm.${method}`, {
-                    kind: SpanKind.CLIENT,
-                    attributes: {
-                        'db.system': 'typeorm',
-                        'typeorm.entity': String(targetName),
-                        'typeorm.operation': method,
-                    },
-                });
-                const promise = orig.apply(this, args);
+                let span;
+                try {
+                    const tracer = trace.getTracer('@lynktrace/node-typeorm');
+                    const targetName = this.metadata?.name ?? this.target?.name ?? 'Entity';
+                    span = tracer.startSpan(`typeorm.${method}`, {
+                        kind: SpanKind.CLIENT,
+                        attributes: {
+                            'db.system': 'typeorm',
+                            'typeorm.entity': String(targetName),
+                            'typeorm.operation': method,
+                        },
+                    });
+                }
+                catch { }
+                let promise;
+                try {
+                    promise = orig.apply(this, args);
+                }
+                catch (syncErr) {
+                    try {
+                        span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+                        span?.setStatus({ code: SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) });
+                        span?.end();
+                    }
+                    catch { }
+                    throw syncErr;
+                }
+                if (!span)
+                    return promise;
                 if (promise && typeof promise.then === 'function') {
                     return promise.then((res) => {
                         try {
@@ -60,23 +79,37 @@ export function createTypeORMInstrumentation(enabled, _options, _captureConfig) 
                         throw err;
                     });
                 }
-                span.end();
+                try {
+                    span.end();
+                }
+                catch { }
                 return promise;
             };
+            Repository.prototype[method] = wrapped;
             unpatches.push(() => {
-                Repository.prototype[method] = orig;
+                if (Repository.prototype[method] === wrapped)
+                    Repository.prototype[method] = orig;
             });
         }
-        return () => {
+        let removed = false;
+        unpatch = () => {
+            if (removed)
+                return;
+            removed = true;
             for (const fn of unpatches)
                 fn();
+            delete globalThis[TYPEORM_GUARD];
         };
+        return unpatch;
     });
+    if (!applied)
+        return null;
     return {
         enable: () => { active = true; },
         disable: () => { active = false; },
         teardown: () => {
             active = false;
+            unpatch();
         },
     };
 }

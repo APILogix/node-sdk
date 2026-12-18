@@ -98,7 +98,10 @@ export function patchPgPoolConnectOnce(force = true) {
                 });
             }
             // 2. Promise form
-            return origConnect.call(this).then((client) => {
+            const connectResult = origConnect.call(this);
+            if (!connectResult || typeof connectResult.then !== 'function')
+                return connectResult;
+            return connectResult.then((client) => {
                 const endHr = process.hrtime.bigint();
                 const durationMs = Number(endHr - startHr) / 1e6;
                 if (durationMs >= 1 && activeSpan) {

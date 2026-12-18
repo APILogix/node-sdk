@@ -108,3 +108,27 @@ describe('F-03: Retry Bookkeeping LRU Eviction', () => {
   })
 })
 
+
+it('bounds delayed retries across batches and releases them during shutdown', async () => {
+  const { instance, queue } = createBatchManager(async () => { throw new Error('unexpected fetch') })
+  for (let i = 0; i < 60; i++) {
+    ;(instance as any).retryOrRetain([{ type: 'error', eventId: String(i) }])
+  }
+  assert.equal((instance as any).pendingRetryTimers.size, queue.maxSize)
+  assert.equal((instance as any).totalDropped, 10)
+  await instance.shutdown()
+  assert.equal((instance as any).delayedEventCount, 0)
+  assert.equal((instance as any).pendingRetryTimers.size, 0)
+})
+
+it('limits delayed retry bytes independently of event count', async () => {
+  const { instance } = createBatchManager(async () => { throw new Error('unexpected fetch') })
+  const message = 'x'.repeat(500_000)
+  for (let i = 0; i < 20; i++) {
+    ;(instance as any).retryOrRetain([{ type: 'error', message, eventId: String(i) }])
+  }
+  assert.equal((instance as any).delayedEventCount, 16)
+  assert.equal((instance as any).totalDropped, 4)
+  await instance.shutdown()
+  assert.equal((instance as any).delayedBytes, 0)
+})

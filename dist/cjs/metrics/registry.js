@@ -31,6 +31,7 @@ class MetricsRegistry {
   defaultMaxCardinality;
   initialized = false;
   totalFlushed = 0;
+  totalRecorded = 0;
   totalDropped = 0;
   registeredMetrics = /* @__PURE__ */ new Set();
   constructor(options = {}) {
@@ -64,7 +65,7 @@ class MetricsRegistry {
     }
     if (import_otel_adapter.otelMetrics.isInitialized()) {
       import_otel_adapter.otelMetrics.recordHistogram(name, value, sanitized, options.unit);
-      this.totalFlushed++;
+      this.totalRecorded++;
     } else {
       (0, import_logger.getLogger)().debug("Histogram recorded but OTel metrics not initialized", { name });
     }
@@ -84,7 +85,7 @@ class MetricsRegistry {
     }
     if (import_otel_adapter.otelMetrics.isInitialized()) {
       import_otel_adapter.otelMetrics.incrementCounter(name, value, sanitized, options.unit);
-      this.totalFlushed++;
+      this.totalRecorded++;
     }
   }
   addUpDownCounter(name, value, options = {}) {
@@ -102,7 +103,7 @@ class MetricsRegistry {
     }
     if (import_otel_adapter.otelMetrics.isInitialized()) {
       import_otel_adapter.otelMetrics.addUpDownCounter(name, value, sanitized, options.unit);
-      this.totalFlushed++;
+      this.totalRecorded++;
     }
   }
   setGauge(name, value, options = {}) {
@@ -120,7 +121,7 @@ class MetricsRegistry {
     }
     if (import_otel_adapter.otelMetrics.isInitialized()) {
       import_otel_adapter.otelMetrics.setGauge(name, value, sanitized, options.unit);
-      this.totalFlushed++;
+      this.totalRecorded++;
     }
   }
   /**
@@ -130,6 +131,7 @@ class MetricsRegistry {
     if (import_otel_adapter.otelMetrics.isInitialized()) {
       try {
         await import_otel_adapter.otelMetrics.flush(internalTelemetry);
+        this.totalFlushed++;
       } catch {
       }
     }
@@ -140,6 +142,7 @@ class MetricsRegistry {
       initialized: this.initialized,
       registeredMetrics: this.registeredMetrics.size,
       totalFlushed: this.totalFlushed,
+      totalRecorded: this.totalRecorded,
       totalDropped: this.totalDropped,
       cardinalityStats: import_cardinality_governor.cardinalityGovernor.getStats(),
       otelStats: otelStats.initialized ? {
@@ -153,6 +156,7 @@ class MetricsRegistry {
   reset() {
     this.registeredMetrics.clear();
     this.totalFlushed = 0;
+    this.totalRecorded = 0;
     this.totalDropped = 0;
     import_cardinality_governor.cardinalityGovernor.reset();
   }

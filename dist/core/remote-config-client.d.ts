@@ -30,6 +30,7 @@ interface RemoteConfigClientOptions {
 export declare class RemoteConfigClient {
     private readonly apiKey;
     private readonly baseUrl;
+    private readonly secondary?;
     private readonly timeoutMs;
     private readonly initTimeoutMs;
     private readonly initRetries;

@@ -1,6 +1,6 @@
 {
     "name": "@lynktrace/node",
-    "version": "3.3.3",
+    "version": "3.3.4",
     "description": "Enterprise-grade observability SDK with error tracking, tracing, metrics, and breadcrumbs",
     "main": "./dist/cjs/index.js",
     "module": "./dist/index.js",
@@ -35,18 +35,22 @@
         "test:unit": "npx tsc && npx tsc -p tsconfig.test.json && node --test --test-concurrency=1 dist-tests/tests/unit/*.test.js",
         "test:integration": "npx tsc && npx tsc -p tsconfig.test.json && node --expose-gc --test --test-concurrency=1 dist-tests/tests/integration/*.test.js",
         "test:all": "npm test",
+        "test:runtime": "node scripts/verify-node-runtime.mjs",
         "test:trace": "npx tsc -p tsconfig.test.json && node --test dist-tests/tests/unit/trace-span.test.js",
         "lint": "eslint .",
-        "prepublishOnly": "npm run build && npm test && node scripts/verify-release-config.mjs",
+        "prepublishOnly": "npm run build && npm test && npm run test:runtime && node scripts/verify-release-config.mjs",
         "prepack": "node scripts/verify-package.mjs",
         "dev": "nodemon src/index.ts",
         "start": "node dist/index.js"
     },
     "engines": {
-        "node": "^18.19.0 || >=20.6.0"
+        "node": ">=20.19.0 <21 || >=22.12.0"
     },
     "files": [
         "dist/**/*",
+        "RESOURCE_CONTEXT.md",
+        "SDK_REFERENCE.md",
+        "SDK_NODE_BUG_STATUS.md",
         "!README.html",
         "!readme.json"
     ],
@@ -79,6 +83,7 @@
         "import-in-the-middle": "^3.4.0",
         "opentelemetry-instrumentation-bullmq": "0.7.15",
         "source-map-js": "1.2.1",
+        "undici": "^7.30.2",
         "zod": "4.5.4"
     },
     "devDependencies": {

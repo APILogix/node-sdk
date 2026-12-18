@@ -74,6 +74,9 @@ export declare class SpanDurationTracker {
      * traces are evicted to prevent unbounded memory growth.
      */
     private static readonly MAX_TRACES;
+    private static readonly MAX_INTERVALS;
+    private static readonly MAX_PER_TRACE;
+    private intervalCount;
     /**
      * Max age (ms) of a trace entry before it's eligible for eviction.
      * Prevents stale entries from accumulating if a root span is never

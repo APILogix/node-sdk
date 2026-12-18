@@ -62,6 +62,8 @@ var import_tenant_isolation = require("./tenant-isolation.js");
 var import_cardinality_governor = require("../utils/cardinality-governor.js");
 var import_adaptive_pressure = require("../utils/adaptive-pressure.js");
 var import_serialization_pool = require("../transport/serialization-pool.js");
+var import_proxy = require("../utils/proxy.js");
+var import_resource_detector = require("../utils/resource-detector.js");
 var import_quota_controller = require("./quota-controller.js");
 var import_cost_governor = require("../utils/cost-governor.js");
 var import_persistence_governor = require("../storage/persistence-governor.js");
@@ -87,14 +89,18 @@ function onBeforeShutdown(hook) {
   beforeShutdownHooks.push(hook);
 }
 function registerExitPersistenceHandler() {
-  if (exitPersistenceHandler || !import_persistent_storage.persistentStorage.isInitialized) return;
+  if (exitPersistenceHandler) return;
   exitPersistenceHandler = () => {
-    if (!import_persistent_storage.persistentStorage.isInitialized) return;
     try {
-      const transport = import_transport_router.TransportRouter.getInstance()?.drainAllForExit() ?? [];
-      const legacy = import_queue.eventQueue.drainAll();
-      import_persistent_storage.persistentStorage.flushSync([...transport, ...legacy]);
+      if (import_persistent_storage.persistentStorage.isInitialized) {
+        const transport = import_transport_router.TransportRouter.getInstance()?.drainAllForExit() ?? [];
+        const legacy = import_queue.eventQueue.snapshot();
+        import_persistent_storage.persistentStorage.flushSync([...transport, ...legacy]);
+      }
     } catch {
+    } finally {
+      import_logger.stdoutDrainer.flushSync();
+      import_logger.stderrDrainer.flushSync();
     }
   };
   process.on("exit", exitPersistenceHandler);
@@ -134,15 +140,30 @@ async function waitForShutdownCompletion() {
   const completion = shutdownCompletionPromise;
   if (completion) await completion;
 }
-async function flush() {
+async function flush(timeoutMs = 4e3) {
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  let timer;
+  try {
+    await Promise.race([
+      flushWithinDeadline(deadline),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, Math.max(0, timeoutMs));
+        timer.unref?.();
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+async function flushWithinDeadline(deadline) {
+  if (Date.now() >= deadline) return;
   for (const plugin of import_client.client.plugins) {
     if (typeof plugin.beforeFlush === "function") {
       try {
         const hookId = `plugin:${plugin.meta.name}:beforeFlush`;
-        if (!(0, import_observe_async_result.canInvokeAsyncHook)(hookId)) continue;
-        (0, import_observe_async_result.observeAsyncResult)(plugin.beforeFlush(), "Plugin beforeFlush", {
+        (0, import_observe_async_result.invokeAsyncHook)(hookId, () => plugin.beforeFlush(), "Plugin beforeFlush", {
           pluginName: plugin.meta.name
-        }, hookId);
+        });
       } catch (err) {
         (0, import_logger.getLogger)().error("Plugin beforeFlush failed", { plugin: plugin.meta.name, error: err });
       }
@@ -152,18 +173,22 @@ async function flush() {
     await (0, import_tracer.flushTracer)();
   } catch {
   }
+  if (Date.now() >= deadline) return;
   try {
     await import_registry.metricsRegistry.flush();
   } catch {
   }
+  if (Date.now() >= deadline) return;
   await (0, import_event_pipeline.drainPendingEventProcessing)(false);
+  if (Date.now() >= deadline) return;
   const router = import_transport_router.TransportRouter.getInstance();
   if (router) {
-    await router.flushAll();
+    await router.flushAll(Math.max(0, deadline - Date.now()));
   }
   await import_persistent_storage.persistentStorage.flush();
 }
 async function emergencyFlush(timeoutMs = 2e3) {
+  const deadline = Date.now() + Math.max(0, timeoutMs);
   try {
     let timer;
     const timeoutPromise = new Promise((resolve) => {
@@ -177,11 +202,7 @@ async function emergencyFlush(timeoutMs = 2e3) {
       }
       const router = import_transport_router.TransportRouter.getInstance();
       if (router) {
-        await router.flushAll();
-      }
-      try {
-        await import_serialization_pool.SerializationPool.reset();
-      } catch {
+        await router.flushAll(Math.max(0, deadline - Date.now()));
       }
     })();
     await Promise.race([drainPromise, timeoutPromise]);
@@ -189,15 +210,8 @@ async function emergencyFlush(timeoutMs = 2e3) {
     try {
       if (import_persistent_storage.persistentStorage.isInitialized) {
         const router = import_transport_router.TransportRouter.getInstance();
-        let residual = [];
-        if (router) {
-          try {
-            residual = await withTimeout(router.shutdown(), 600, "emergency router shutdown");
-          } catch {
-            residual = router.drainAllForExit();
-          }
-        }
-        const legacy = import_queue.eventQueue.drainAll();
+        const residual = router ? router.drainAllForExit(true) : [];
+        const legacy = import_queue.eventQueue.snapshot();
         const undelivered = [...residual, ...legacy];
         import_persistent_storage.persistentStorage.flushSync(undelivered);
       }
@@ -223,18 +237,19 @@ function registerSignalHandlers() {
     }
     signalShutdownInFlight = true;
     logger.info(`Received ${signal} \u2014 initiating graceful shutdown`);
+    const signalBudget = resolveTimeout(void 0);
     const watchdogTimer = setTimeout(() => {
       logger.error(`Shutdown watchdog timed out after ${signal} \u2014 forcing exit`);
       resetSignalHandlers();
       if (typeof process.exit === "function") {
         process.exit(exitCode);
       }
-    }, 5e3);
+    }, signalBudget + 1e3);
     if (typeof watchdogTimer.unref === "function") {
       watchdogTimer.unref();
     }
     try {
-      await shutdown(4e3);
+      await shutdown(signalBudget);
     } catch (err) {
       logger.error("Shutdown failed after signal", { signal, error: err });
     } finally {
@@ -274,6 +289,7 @@ async function runShutdown(timeoutMs) {
   const logger = (0, import_logger.getLogger)();
   const startedAt = Date.now();
   const timeout = resolveTimeout(timeoutMs);
+  const deadline = startedAt + timeout;
   const stepErrors = [];
   logger.info("Telemetry shutdown started", {
     queuedEventCount: import_queue.eventQueue.size(),
@@ -287,7 +303,7 @@ async function runShutdown(timeoutMs) {
   });
   const completion = (async () => {
     try {
-      await runOrchestratedShutdown(stepErrors);
+      await runOrchestratedShutdown(stepErrors, deadline);
     } catch (err) {
       stepErrors.push({ step: "orchestrator", error: err });
     }
@@ -297,7 +313,7 @@ async function runShutdown(timeoutMs) {
       } catch {
       }
     }
-    await runUnconditionalCleanup(stepErrors);
+    await runUnconditionalCleanup(stepErrors, deadline);
   })();
   shutdownCompletionPromise = completion;
   void completion.finally(() => {
@@ -342,9 +358,11 @@ async function runShutdown(timeoutMs) {
     deadLetterCount: result.deadLetterCount,
     stepErrorCount: result.stepErrors.length
   });
+  import_logger.stdoutDrainer.flushSync();
+  import_logger.stderrDrainer.flushSync();
   return result;
 }
-async function runOrchestratedShutdown(stepErrors) {
+async function runOrchestratedShutdown(stepErrors, deadline) {
   const hooks = [...beforeShutdownHooks];
   for (let i = 0; i < hooks.length; i++) {
     const hook = hooks[i];
@@ -387,7 +405,7 @@ async function runOrchestratedShutdown(stepErrors) {
   }, stepErrors);
   await runStep(
     "transport.flush",
-    () => withTimeout(flush(), SUBSYSTEM_STEP_TIMEOUT_MS, "transport flush timed out"),
+    () => flush(Math.max(0, deadline - Date.now())),
     stepErrors
   );
   await runStep(
@@ -413,7 +431,7 @@ async function runOrchestratedShutdown(stepErrors) {
   await runStep("persistent-storage.drain", async () => {
     const router = import_transport_router.TransportRouter.getInstance();
     if (router) {
-      const residual = await router.shutdown();
+      const residual = await router.shutdown(Math.max(0, deadline - Date.now()));
       if (residual.length > 0) {
         (0, import_logger.getLogger)().warn("Persisting undelivered events from transport queues for replay on next start", {
           count: residual.length
@@ -433,16 +451,17 @@ async function runOrchestratedShutdown(stepErrors) {
     stepErrors
   );
 }
-async function runUnconditionalCleanup(stepErrors) {
+async function runUnconditionalCleanup(stepErrors, deadline) {
   await runStep("transport-router.shutdown", async () => {
     const router = import_transport_router.TransportRouter.getInstance();
     if (router) {
-      await withTimeout(router.shutdown(), SUBSYSTEM_STEP_TIMEOUT_MS, "transport router shutdown timed out");
+      await router.shutdown(Math.max(0, deadline - Date.now()));
     }
   }, stepErrors);
   runSync("event-queue.clear", () => import_queue.eventQueue.clear(), stepErrors);
   runSync("event-queue.shutdown-flag", () => import_queue.eventQueue.setShuttingDown(false), stepErrors);
   runSync("event-pipeline.reset", () => (0, import_event_pipeline.resetEventPipeline)(), stepErrors);
+  runSync("async-hooks.reset", () => (0, import_observe_async_result.resetAsyncHooks)(), stepErrors);
   runSync("client.clear", () => import_client.client.clear(), stepErrors);
   runSync("config-manager.reset", () => import_config_manager.ConfigManager.reset(), stepErrors);
   runSync("feature-controller.reset", () => import_feature_controller.FeatureController.reset(), stepErrors);
@@ -479,6 +498,8 @@ async function runUnconditionalCleanup(stepErrors) {
   runSync("source-map-resolver.reset", () => import_source_map_resolver.sourceMapResolver.reset(), stepErrors);
   runSync("span-duration.reset", () => import_span_duration.spanDurationTracker.reset(), stepErrors);
   runSync("source-context.reset", () => (0, import_source_context.resetSourceContextCache)(), stepErrors);
+  runSync("resource-cache.reset", () => (0, import_resource_detector.resetResourceCache)(), stepErrors);
+  runSync("proxy.reset", () => (0, import_proxy.resetProxyDispatcher)(), stepErrors);
   runSync("scope.clear", () => (0, import_scope.clearScope)(), stepErrors);
   await runStep("serialization-pool.reset", async () => {
     await withTimeout(import_serialization_pool.SerializationPool.reset(), SUBSYSTEM_STEP_TIMEOUT_MS, "serialization pool reset timed out");

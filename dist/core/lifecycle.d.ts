@@ -75,7 +75,7 @@ export declare function waitForShutdownCompletion(): Promise<void>;
  * Force-flush pending telemetry without tearing down the SDK.
  * Safe to call concurrently with regular event capture.
  */
-export declare function flush(): Promise<void>;
+export declare function flush(timeoutMs?: number): Promise<void>;
 /**
  * Emergency flush for crash scenarios (uncaughtException, SIGKILL).
  *

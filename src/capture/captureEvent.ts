@@ -39,7 +39,7 @@ export function captureEvent(event: SDKEvent | Event): EventReceipt {
     // captureEvent must NEVER throw — it must be safe to call anywhere
     logger.error('captureEvent failed unexpectedly', { error })
     // Return a safe rejected receipt
-    const eventId = (event.eventId && typeof event.eventId === 'string')
+    const eventId = (event && typeof event === 'object' && 'eventId' in event && typeof event.eventId === 'string')
       ? event.eventId
       : 'unknown'
     return {

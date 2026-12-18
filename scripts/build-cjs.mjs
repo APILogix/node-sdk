@@ -45,6 +45,20 @@ const emitted = fs
     .readdirSync(outdir, { recursive: true })
     .filter((f) => f.endsWith('.js'))
 
+function safeWriteFileSync(filepath, content) {
+    for (let i = 0; i < 10; i++) {
+        try {
+            fs.writeFileSync(filepath, content)
+            return
+        } catch (err) {
+            if (i === 9) throw err
+            const delay = (i + 1) * 50
+            const start = Date.now()
+            while (Date.now() - start < delay) { /* Bounded retry for transient OneDrive/AV file locks. */ }
+        }
+    }
+}
+
 // esbuild cannot translate import.meta into CJS (emits `const import_meta = {}`,
 // making import.meta.url undefined). In CJS the module URL is __filename.
 const emptyImportMeta = 'const import_meta = {};'
@@ -56,8 +70,13 @@ for (const file of emitted) {
     let code = fs.readFileSync(p, 'utf8')
     if (!code.includes(emptyImportMeta)) continue
     code = code.split(emptyImportMeta).join(shimmedImportMeta)
-    code = `const { pathToFileURL } = require('node:url');\n` + code
-    fs.writeFileSync(p, code)
+    const strictMatch = code.match(/^(?:'use strict'|"use strict");?\r?\n/)
+    if (strictMatch) {
+        code = `${strictMatch[0]}const { pathToFileURL } = require('node:url');\n` + code.slice(strictMatch[0].length)
+    } else {
+        code = `const { pathToFileURL } = require('node:url');\n` + code
+    }
+    safeWriteFileSync(p, code)
     shimmed++
 }
 if (shimmed === 0) {

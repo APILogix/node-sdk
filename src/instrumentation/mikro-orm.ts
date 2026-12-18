@@ -19,57 +19,87 @@ export function createMikroORMInstrumentation(
   if (!EntityManager || !EntityManager.prototype) return null
 
   let active = true
+  let unpatch = () => {}
 
-  applyIdempotentPatch(MIKROORM_GUARD, () => {
+  const applied = applyIdempotentPatch(MIKROORM_GUARD, () => {
     const origFlush = EntityManager.prototype.flush
+    let wrapped: ((...args: any[]) => any) | undefined
 
     if (typeof origFlush === 'function') {
-      EntityManager.prototype.flush = function pulseMikroOrmFlush(this: any, ...args: any[]) {
+      wrapped = function pulseMikroOrmFlush(this: any, ...args: any[]) {
         if (!active) return origFlush.apply(this, args)
 
-        const tracer = trace.getTracer('@lynktrace/node-mikroorm')
-        const span = tracer.startSpan('mikroorm.flush', {
-          kind: SpanKind.CLIENT,
-          attributes: {
-            'db.orm': 'mikro-orm',
-            'db.operation': 'flush',
-          },
-        })
+        let span: ReturnType<ReturnType<typeof trace.getTracer>['startSpan']> | undefined
+        try {
+          const tracer = trace.getTracer('@lynktrace/node-mikroorm')
+          span = tracer.startSpan('mikroorm.flush', {
+            kind: SpanKind.CLIENT,
+            attributes: {
+              'db.orm': 'mikro-orm',
+              'db.operation': 'flush',
+            },
+          })
+        } catch {}
 
-        const promise = origFlush.apply(this, args)
+        let promise: any
+        try {
+          promise = origFlush.apply(this, args)
+        } catch (syncErr: any) {
+          try {
+            span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)))
+            span?.setStatus({ code: SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) })
+            span?.end()
+          } catch {}
+          throw syncErr
+        }
+
+        if (!span) return promise
         if (promise && typeof promise.then === 'function') {
           return promise.then(
             (res: any) => {
               try {
-                span.setStatus({ code: SpanStatusCode.OK })
-                span.end()
+                span!.setStatus({ code: SpanStatusCode.OK })
+                span!.end()
               } catch {}
               return res
             },
             (err: any) => {
               try {
-                span.recordException(err instanceof Error ? err : new Error(String(err)))
-                span.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) })
-                span.end()
+                span!.recordException(err instanceof Error ? err : new Error(String(err)))
+                span!.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) })
+                span!.end()
               } catch {}
               throw err
             },
           )
         }
 
-        span.end()
+        try { span.end() } catch {}
         return promise
       }
+      EntityManager.prototype.flush = wrapped
     }
 
-    return () => {
-      if (typeof origFlush === 'function') EntityManager.prototype.flush = origFlush
+    let removed = false
+    unpatch = () => {
+      if (removed) return
+      removed = true
+      if (wrapped && EntityManager.prototype.flush === wrapped) {
+        EntityManager.prototype.flush = origFlush
+      }
+      delete (globalThis as Record<symbol, unknown>)[MIKROORM_GUARD]
     }
+    return unpatch
   })
+
+  if (!applied) return null
 
   return {
     enable: () => { active = true },
     disable: () => { active = false },
-    teardown: () => { active = false },
+    teardown: () => {
+      active = false
+      unpatch()
+    },
   }
 }

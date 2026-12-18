@@ -1,8 +1,10 @@
-const { pathToFileURL } = require('node:url');
 "use strict";
+const { pathToFileURL } = require('node:url');
+var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -16,6 +18,14 @@ var __copyProps = (to, from, except, desc) => {
   }
   return to;
 };
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var auto_instrument_exports = {};
 __export(auto_instrument_exports, {
@@ -26,6 +36,7 @@ __export(auto_instrument_exports, {
   RedisInstrumentation: () => RedisInstrumentation,
   SUPPRESS_INNER_HTTP: () => import_axios2.SUPPRESS_INNER_HTTP,
   SUPPRESS_INNER_HTTP_LYNKTRACE: () => import_axios2.SUPPRESS_INNER_HTTP_LYNKTRACE,
+  prepareBootstrap: () => prepareBootstrap,
   registerAutoInstrumentations: () => registerAutoInstrumentations,
   registerBootstrapAutoInstrumentations: () => registerBootstrapAutoInstrumentations,
   resetAutoInstrumentations: () => resetAutoInstrumentations,
@@ -33,6 +44,8 @@ __export(auto_instrument_exports, {
 });
 module.exports = __toCommonJS(auto_instrument_exports);
 var import_node_module = require("node:module");
+var import_lazy_require = require("../utils/lazy-require.js");
+var import_safe_wrapper = require("./safe-wrapper.js");
 var import_client = require("../core/client.js");
 var import_logger = require("../utils/logger.js");
 var import_config_manager = require("../core/config-manager.js");
@@ -46,7 +59,7 @@ var import_axios2 = require("./axios.js");
 const import_meta = { url: pathToFileURL(__filename).href };
 const _req = (0, import_node_module.createRequire)(import_meta.url);
 function lazyRequire(specifier) {
-  return _req(specifier);
+  return (0, import_lazy_require.requireWithDiagnostics)(_req, specifier);
 }
 function getRegisterInstrumentations() {
   return lazyRequire("@opentelemetry/instrumentation").registerInstrumentations;
@@ -318,6 +331,7 @@ function resolveInstrumentationOptions() {
   const grpcEnabled = isPluginActive("grpc");
   const nestjsEnabled = isPluginActive("nestjs");
   const dnsEnabled = isPluginActive("dns", false);
+  const nodemailerEnabled = isPluginActive("nodemailer");
   return {
     http: httpEnabled && automaticTracingAllowed,
     https: httpsEnabled && automaticTracingAllowed,
@@ -367,6 +381,7 @@ function resolveInstrumentationOptions() {
     grpc: grpcEnabled && automaticTracingAllowed,
     nestjs: nestjsEnabled && automaticTracingAllowed,
     dns: dnsEnabled && automaticTracingAllowed,
+    nodemailer: nodemailerEnabled && automaticTracingAllowed,
     eventEmitterPatch: eventEmitterPatchEnabled && contextBindingAllowed,
     fastifyConfig: {
       captureHooks: fastifyConfig.captureHooks,
@@ -374,6 +389,67 @@ function resolveInstrumentationOptions() {
     },
     captureConfig
   };
+}
+let adaptersLoaded = false;
+async function prepareBootstrap(cancelled) {
+  const g = getGlobalState();
+  if (adaptersLoaded || !(0, import_lazy_require.checkNodeRuntime)() || g[INSTRUMENTATION_GUARD] || g[INSTRUMENTATION_GUARD_LEGACY]) return false;
+  try {
+    _pgMod ??= await import("./pg.js");
+  } catch {
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  let slice = performance.now();
+  for (const load of [
+    getRegisterInstrumentations,
+    getHttpInstrumentation,
+    getExpressInstrumentation,
+    getFastifyOtelInstrumentation,
+    getUndiciInstrumentation,
+    getGraphqlMod,
+    getPrismaMod,
+    getMongodbMod,
+    getMongooseMod,
+    getRedisMod,
+    getBullmqMod,
+    getMysqlMod,
+    getNodemailerMod,
+    getNestjsMod,
+    getDynamodbMod,
+    getCassandraMod,
+    getElasticsearchMod,
+    getMssqlMod,
+    getSqliteMod,
+    getTypeormMod,
+    getDrizzleMod,
+    getMikroOrmMod,
+    getSequelizeMod,
+    getKnexMod,
+    getKafkaMod,
+    getAmqplibMod,
+    getSqsSnsMod,
+    getPubsubMod,
+    getGrpcMod,
+    getDnsMod
+  ]) {
+    if (cancelled()) return false;
+    try {
+      load();
+    } catch {
+    }
+    if (performance.now() - slice >= 8) {
+      await new Promise((resolve) => setImmediate(resolve));
+      slice = performance.now();
+    }
+  }
+  if (cancelled()) return false;
+  try {
+    (0, import_esm_loader.registerEsmLoaderHooks)();
+  } catch {
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  adaptersLoaded = true;
+  return true;
 }
 function isModuleAlreadyInstrumented(name) {
   try {
@@ -394,7 +470,7 @@ function isModuleAlreadyInstrumented(name) {
     }
     if (name === "express") {
       if (typeof require !== "undefined" && require.cache) {
-        const expPath = Object.keys(require.cache).find((k) => k.includes("express/lib/application.js"));
+        const expPath = Object.keys(require.cache).find((k) => k.replace(/\\/g, "/").includes("express/lib/application.js"));
         if (expPath) {
           const app = require.cache[expPath]?.exports;
           if (app?.use?.__wrapped || app?.handle?.__wrapped) return true;
@@ -472,35 +548,6 @@ function createHttpInstrumentationInstance(httpEnabled, httpsEnabled) {
           span.setAttribute("lynktrace.http.socket_state", "destroyed");
           span.setAttribute("pulse.http.socket_state", "destroyed");
         }
-        const spanAny = span;
-        const isServerSpan = spanAny["kind"] === import_api.SpanKind.SERVER || !("getHeader" in request) && "socket" in request;
-        if (isServerSpan && typeof span.end === "function") {
-          const ctx = span.spanContext();
-          const traceId = ctx?.traceId;
-          if (traceId) {
-            const originalEnd = span.end.bind(span);
-            let ended = false;
-            span.end = function lynktraceInterceptedRootSpanEnd(...args) {
-              if (ended) return;
-              const aggregator = getTraceAggregator();
-              const activeCount = aggregator.getActiveSpanCount(traceId);
-              const executeEnd = (delayed = false) => {
-                if (ended) return;
-                ended = true;
-                if (delayed) {
-                  originalEnd.apply(this);
-                } else {
-                  originalEnd.apply(this, args.length > 0 ? args : void 0);
-                }
-              };
-              if (activeCount > 1) {
-                aggregator.waitForActiveChildren(traceId, () => executeEnd(true), 1e4);
-              } else {
-                executeEnd(false);
-              }
-            };
-          }
-        }
       } catch {
       }
     },
@@ -553,6 +600,7 @@ function createUndiciInstrumentationInstance() {
   });
 }
 function registerAutoInstrumentations() {
+  if (!(0, import_lazy_require.checkNodeRuntime)()) return;
   const g = getGlobalState();
   const isGuarded = (g[INSTRUMENTATION_GUARD] || g[INSTRUMENTATION_GUARD_LEGACY]) && !(g[BOOTSTRAP_GUARD] || g[BOOTSTRAP_GUARD_LEGACY]);
   if (isGuarded) return;
@@ -575,7 +623,13 @@ function registerAutoInstrumentations() {
         } catch {
         }
       }
-      const isEnabled = name === "mongoose" ? Boolean(resolved.mongodb) : name === "ioredis" ? Boolean(resolved.redis) : Boolean(resolved[name]);
+      const isEnabled = name === "http" ? Boolean(resolved.http || resolved.https) : name === "mongoose" ? Boolean(resolved.mongodb) : name === "ioredis" ? Boolean(resolved.redis) : name === "sqs_sns" ? Boolean(resolved.sqs || resolved.sns) : Boolean(resolved[name]);
+      if (name === "sqs_sns" && typeof inst.updateConfig === "function") {
+        try {
+          inst.updateConfig(resolved.sqs, resolved.sns);
+        } catch {
+        }
+      }
       if (!isEnabled) {
         if (typeof inst.disable === "function") {
           try {
@@ -585,7 +639,7 @@ function registerAutoInstrumentations() {
           }
         }
       } else {
-        if (typeof inst.enable === "function" && typeof inst.isEnabled === "function" && !inst.isEnabled()) {
+        if (typeof inst.enable === "function" && (typeof inst.isEnabled !== "function" || !inst.isEnabled())) {
           try {
             ;
             inst.enable();
@@ -633,6 +687,10 @@ function registerAutoInstrumentations() {
         captureResponseData: resolved.captureConfig.response
       }, resolved.captureConfig);
       if (axiosInstrumentation) {
+        if (!Array.isArray(g[TEARDOWN_REGISTRY])) {
+          g[TEARDOWN_REGISTRY] = Array.isArray(g[TEARDOWN_REGISTRY_LEGACY]) ? g[TEARDOWN_REGISTRY_LEGACY] : [];
+        }
+        g[TEARDOWN_REGISTRY_LEGACY] = g[TEARDOWN_REGISTRY];
         g[TEARDOWN_REGISTRY].push(axiosInstrumentation.teardown);
         registry2.axios = axiosInstrumentation;
         pendingAsyncSetup = axiosInstrumentation.setup().catch((err) => {
@@ -641,9 +699,15 @@ function registerAutoInstrumentations() {
       }
     }
     if (resolved.eventEmitterPatch) {
-      (0, import_event_emitter_patch.patchEventEmitter)();
+      try {
+        (0, import_event_emitter_patch.patchEventEmitter)();
+      } catch {
+      }
     }
-    (0, import_http_lifecycle_guard.installHttpLifecycleGuard)();
+    try {
+      (0, import_http_lifecycle_guard.installHttpLifecycleGuard)();
+    } catch {
+    }
     logger.info("Auto-instrumentations upgraded from bootstrap with remote config", {
       count: Object.keys(registry2).length,
       mongodb: resolved.mongodb,
@@ -656,8 +720,12 @@ function registerAutoInstrumentations() {
   g[INSTRUMENTATION_GUARD_LEGACY] = true;
   delete g[BOOTSTRAP_GUARD];
   delete g[BOOTSTRAP_GUARD_LEGACY];
-  g[TEARDOWN_REGISTRY] = [];
-  g[TEARDOWN_REGISTRY_LEGACY] = g[TEARDOWN_REGISTRY];
+  const existingTeardowns = [
+    ...Array.isArray(g[TEARDOWN_REGISTRY]) ? g[TEARDOWN_REGISTRY] : [],
+    ...Array.isArray(g[TEARDOWN_REGISTRY_LEGACY]) && g[TEARDOWN_REGISTRY_LEGACY] !== g[TEARDOWN_REGISTRY] ? g[TEARDOWN_REGISTRY_LEGACY] : []
+  ];
+  g[TEARDOWN_REGISTRY] = existingTeardowns;
+  g[TEARDOWN_REGISTRY_LEGACY] = existingTeardowns;
   try {
     (0, import_esm_loader.registerEsmLoaderHooks)();
   } catch (err) {
@@ -672,8 +740,14 @@ function registerAutoInstrumentations() {
     try {
       const inst = factory();
       if (inst) registry[name] = inst;
+      else {
+        const stop = (0, import_safe_wrapper.deferModuleInstrumentation)(name, factory, () => {
+        });
+        g[TEARDOWN_REGISTRY].push(stop);
+        if (stop.isEnabled) registry[name] = stop;
+      }
     } catch (err) {
-      logger.debug(`Auto-instrumentation creation skipped for ${name}`, { error: String(err) });
+      logger.error(`[AutoInstrument] Failed to register auto-instrumentation '${name}': ${err?.message}`, { instrumentation: name, error: err, nodeVersion: process.version });
     }
   };
   if (resolved.http || resolved.https) {
@@ -749,11 +823,13 @@ function registerAutoInstrumentations() {
       resolved.captureConfig
     ));
   }
-  safeRegister("nodemailer", () => getNodemailerMod().createNodemailerInstrumentation(
-    true,
-    {},
-    resolved.captureConfig
-  ));
+  if (resolved.nodemailer) {
+    safeRegister("nodemailer", () => getNodemailerMod().createNodemailerInstrumentation(
+      true,
+      {},
+      resolved.captureConfig
+    ));
+  }
   if (resolved.dynamodb) {
     safeRegister("dynamodb", () => getDynamodbMod().createDynamoDBInstrumentation(true, resolved.dynamodbConfig, resolved.captureConfig));
   }
@@ -843,6 +919,7 @@ function registerAutoInstrumentations() {
   });
 }
 function registerBootstrapAutoInstrumentations() {
+  if (!(0, import_lazy_require.checkNodeRuntime)()) return;
   const g = getGlobalState();
   if (g[INSTRUMENTATION_GUARD] || g[INSTRUMENTATION_GUARD_LEGACY]) return;
   const logger = (0, import_logger.getLogger)();
@@ -874,8 +951,14 @@ function registerBootstrapAutoInstrumentations() {
       try {
         const inst = factory();
         if (inst) registry[name] = inst;
+        else {
+          const stop = (0, import_safe_wrapper.deferModuleInstrumentation)(name, factory, () => {
+          });
+          g[TEARDOWN_REGISTRY].push(stop);
+          if (stop.isEnabled) registry[name] = stop;
+        }
       } catch (err) {
-        logger.debug(`Bootstrap auto-instrumentation skipped for ${name}`, { error: String(err) });
+        logger.error(`[AutoInstrument] Failed to register bootstrap auto-instrumentation '${name}': ${err?.message}`, { instrumentation: name, error: err, nodeVersion: process.version });
       }
     };
     safeRegister("http", () => createHttpInstrumentationInstance(true, true));
@@ -1045,6 +1128,7 @@ const BullMQInstrumentation = new Proxy({}, { get: (_, p) => getBullMQInstrument
   RedisInstrumentation,
   SUPPRESS_INNER_HTTP,
   SUPPRESS_INNER_HTTP_LYNKTRACE,
+  prepareBootstrap,
   registerAutoInstrumentations,
   registerBootstrapAutoInstrumentations,
   resetAutoInstrumentations,

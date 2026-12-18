@@ -40,6 +40,54 @@ describe('ProfilingSubsystem', () => {
     EntitlementGate.reset()
   })
 
+  it('reserves CPU and heap slots before the first inspector await', async () => {
+    EntitlementGate.initialize({ ...TEST_REMOTE_CONFIG.entitlements, profiling: true })
+    const subsystem = ProfilingSubsystem.initialize(profilingConfig(), () => {}, TEST_METADATA)
+    installSession(subsystem, { post: async () => ({}) })
+    const starts = await Promise.all([
+      subsystem.startCpuProfile('first'),
+      subsystem.startCpuProfile('second'),
+      subsystem.startContinuousProfiling(),
+      subsystem.startHeapProfile('first'),
+      subsystem.startHeapProfile('second'),
+    ])
+    assert.deepEqual(starts, [true, false, false, true, false])
+    await subsystem.stop()
+  })
+
+  it('releases failed reservations and limits continuous IDs to the serialized range', async () => {
+    EntitlementGate.initialize({ ...TEST_REMOTE_CONFIG.entitlements, profiling: true })
+    const subsystem = ProfilingSubsystem.initialize(profilingConfig(), () => {}, TEST_METADATA)
+    let fail = true
+    installSession(subsystem, { async post() {
+      if (fail) throw Error('test enable failure')
+      return {}
+    } })
+    assert.equal(await subsystem.startCpuProfile('first'), false)
+    assert.equal(await subsystem.startHeapProfile('first'), false)
+    fail = false
+    assert.equal(await subsystem.startHeapProfile('next'), true)
+    assert.equal(await subsystem.startContinuousProfiling(), true)
+    for (let i = 0; i < 1000; i++) subsystem.recordActiveTrace(String(i))
+    const ids = (subsystem as any).activeTracesInChunk as Set<string>
+    assert.equal(ids.size, 100)
+    await subsystem.stop()
+    assert.equal(ids.size, 0)
+  })
+
+  it('does not resume a pending continuous start after stop', async () => {
+    EntitlementGate.initialize({ ...TEST_REMOTE_CONFIG.entitlements, profiling: true })
+    const subsystem = ProfilingSubsystem.initialize(profilingConfig(), () => {}, TEST_METADATA)
+    let release!: () => void
+    const enabled = new Promise<void>(resolve => { release = resolve })
+    installSession(subsystem, { post: async method => method === 'Profiler.enable' ? enabled : {} })
+    const start = subsystem.startContinuousProfiling()
+    await subsystem.stop()
+    release()
+    assert.equal(await start, false)
+    assert.equal(subsystem.isContinuousActive(), false)
+  })
+
   it('allows only one active CPU profile per inspector session', async () => {
     EntitlementGate.initialize({ ...TEST_REMOTE_CONFIG.entitlements, profiling: true })
     const emitted: unknown[] = []

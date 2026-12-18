@@ -40,10 +40,14 @@ class CpuMonitor {
   lastCpuUsage = null;
   lastTimestampNs = null;
   lastCgroupStats = null;
-  coreCount;
+  _coreCount = null;
+  get coreCount() {
+    if (this._coreCount === null) {
+      this._coreCount = Math.max(1, import_node_os.default.cpus().length);
+    }
+    return this._coreCount;
+  }
   constructor() {
-    this.coreCount = Math.max(1, import_node_os.default.cpus().length);
-    this.reset();
   }
   /** Reset baselines to the current instant (used on startup or warmup). */
   reset() {
@@ -56,6 +60,9 @@ class CpuMonitor {
    * since the last call to `sample()`.
    */
   sample() {
+    if (!this.lastCpuUsage || !this.lastTimestampNs) {
+      this.reset();
+    }
     const currentCpu = process.cpuUsage();
     const currentTimestampNs = process.hrtime.bigint();
     const currentCgroup = this.readCgroupCpuStats();

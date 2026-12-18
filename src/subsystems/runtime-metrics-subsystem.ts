@@ -8,7 +8,7 @@
  *   - runtime.memory.external
  *   - runtime.memory.rss
  *   - runtime.memory.array_buffers
- *   - runtime.handles.active
+ *   - runtime.resources.active (public Node active resource inventory)
  *   - runtime.eventloop.lag (p99 + p50/p90/p95/max/mean)
  *   - runtime.eventloop.utilization
  *   - runtime.gc.pause
@@ -31,7 +31,7 @@
  * - Active when remote config `features.runtimeMetrics = true`.
  * - Polled on an unref timer (default: 15s) with sub-millisecond CPU cost.
  * - Records metrics into `metricsRegistry` / `captureMetric` with type 'gauge', 'counter', or 'histogram'.
- * - Safe on all supported Node.js versions (>=18.19.0).
+ * - Safe on the Node.js versions declared by the package's engines field.
  * - Full lifecycle integration: starts in `init()`, resets on `shutdown()`.
  */
 
@@ -54,7 +54,9 @@ export const RUNTIME_METRIC_NAMES = {
   arrayBuffers: 'runtime.memory.array_buffers',
 
   // Active Handles & Event Loop
+  /** @deprecated Legacy metric name; collection now reports public active resources. */
   handles: 'runtime.handles.active',
+  resources: 'runtime.resources.active',
   eventLoopLag: 'runtime.eventloop.lag',
   eventLoopUtilization: 'runtime.eventloop.utilization',
   eventLoopLagP50: 'runtime.eventloop.lag.p50',
@@ -112,24 +114,14 @@ export function decodeGcKind(kind: number | string): string {
     kind = num
   }
 
-  const {
-    NODE_PERFORMANCE_GC_MAJOR = 4,
-    NODE_PERFORMANCE_GC_MINOR = 1,
-    NODE_PERFORMANCE_GC_MINOR_MARK_SWEEP = 2,
-    NODE_PERFORMANCE_GC_INCREMENTAL = 8,
-    NODE_PERFORMANCE_GC_WEAKCB = 16,
-  } = (perfConstants as unknown as Record<string, number>) || {}
-
   switch (kind) {
-    case NODE_PERFORMANCE_GC_MINOR:
+    case perfConstants.NODE_PERFORMANCE_GC_MINOR:
       return 'scavenge'
-    case NODE_PERFORMANCE_GC_MINOR_MARK_SWEEP:
-      return 'minor_mark_sweep'
-    case NODE_PERFORMANCE_GC_MAJOR:
+    case perfConstants.NODE_PERFORMANCE_GC_MAJOR:
       return 'mark_sweep_compact'
-    case NODE_PERFORMANCE_GC_INCREMENTAL:
+    case perfConstants.NODE_PERFORMANCE_GC_INCREMENTAL:
       return 'incremental'
-    case NODE_PERFORMANCE_GC_WEAKCB:
+    case perfConstants.NODE_PERFORMANCE_GC_WEAKCB:
       return 'weak_callback'
     default:
       return `gc_${kind}`
@@ -173,15 +165,28 @@ export class RuntimeMetricsSubsystem {
     this.eventLoopMonitoring = config.features?.eventLoopMonitoring ?? true
     this.gcMonitoring = config.features?.gcMonitoring ?? true
 
-    if (config.metrics?.pushIntervalMs) {
+    if (typeof config.metrics?.pushIntervalMs === 'number' && Number.isFinite(config.metrics.pushIntervalMs) && config.metrics.pushIntervalMs > 0) {
       this.intervalMs = config.metrics.pushIntervalMs
     }
-    if (config.metrics?.eventLoopResolutionMs) {
+    if (typeof config.metrics?.eventLoopResolutionMs === 'number' && Number.isFinite(config.metrics.eventLoopResolutionMs) && config.metrics.eventLoopResolutionMs > 0) {
       this.eventLoopResolutionMs = config.metrics.eventLoopResolutionMs
     }
 
     if (this.enabled) {
       if (this.timer) {
+        if (!this.eventLoopMonitoring && this.lagHistogram) {
+          try { this.lagHistogram.disable() } catch {}
+          this.lagHistogram = null
+        } else if (this.eventLoopMonitoring && !this.lagHistogram) {
+          try {
+            this.lagHistogram = monitorEventLoopDelay({ resolution: this.eventLoopResolutionMs })
+            this.lagHistogram.enable()
+          } catch {}
+        }
+        if (!this.gcMonitoring && this.gcObserver) {
+          try { this.gcObserver.disconnect() } catch {}
+          this.gcObserver = null
+        }
         this.restartTimer()
       } else {
         this.start()
@@ -221,7 +226,7 @@ export class RuntimeMetricsSubsystem {
 
   start(options?: RuntimeMetricsOptions): void {
     if (options) {
-      if (options.intervalMs) this.intervalMs = options.intervalMs
+      if (typeof options.intervalMs === 'number' && Number.isFinite(options.intervalMs) && options.intervalMs > 0) this.intervalMs = options.intervalMs
       if (options.enabled !== undefined) this.enabled = options.enabled
       if (options.eventLoopMonitoring !== undefined) this.eventLoopMonitoring = options.eventLoopMonitoring
       if (options.gcMonitoring !== undefined) this.gcMonitoring = options.gcMonitoring
@@ -281,7 +286,9 @@ export class RuntimeMetricsSubsystem {
                 '1'
               )
 
-              // Reclaimed memory estimation
+              // Lower-bound heap reduction estimate since the previous GC.
+              // Periodic collection only raises this high-water mark; it must
+              // never replace a pre-GC peak with a lower post-GC sample.
               try {
                 const currentHeapUsed = process.memoryUsage().heapUsed
                 const reclaimed = Math.max(0, this.lastHeapUsedForGc - currentHeapUsed)
@@ -335,6 +342,7 @@ export class RuntimeMetricsSubsystem {
     }
 
     this.previousElu = null
+    this.lastHeapUsedForGc = 0
   }
 
   collect(): void {
@@ -344,7 +352,7 @@ export class RuntimeMetricsSubsystem {
     try {
       // ─── 1. Memory Metrics ────────────────────────────────────────────────
       const mem = process.memoryUsage()
-      this.lastHeapUsedForGc = mem.heapUsed
+      this.lastHeapUsedForGc = Math.max(this.lastHeapUsedForGc, mem.heapUsed)
       setGauge(RUNTIME_METRIC_NAMES.heapUsed, mem.heapUsed, undefined, 'bytes')
       setGauge(RUNTIME_METRIC_NAMES.heapTotal, mem.heapTotal, undefined, 'bytes')
       setGauge(RUNTIME_METRIC_NAMES.rss, mem.rss, undefined, 'bytes')
@@ -360,13 +368,10 @@ export class RuntimeMetricsSubsystem {
         setGauge(RUNTIME_METRIC_NAMES.systemMemoryTotal, os.totalmem(), undefined, 'bytes')
       } catch {}
 
-      // ─── 2. Active Handles ────────────────────────────────────────────────
+      // ─── 2. Active Resources ──────────────────────────────────────────────
       try {
-        if (typeof (process as any)._getActiveHandles === 'function') {
-          const handles = (process as any)._getActiveHandles()
-          if (Array.isArray(handles)) {
-            setGauge(RUNTIME_METRIC_NAMES.handles, handles.length, undefined, '1')
-          }
+        if (typeof process.getActiveResourcesInfo === 'function') {
+          setGauge(RUNTIME_METRIC_NAMES.resources, process.getActiveResourcesInfo().length, undefined, '1')
         }
       } catch {}
 

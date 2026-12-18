@@ -3,6 +3,8 @@ import { gzipSync, brotliCompressSync, constants as zlibConstants } from 'zlib';
 import { SecurityScrubber } from '../processors/security-scrubber.js';
 import { sanitizeEvent } from '../processors/sanitizer.js';
 import { safeJsonStringify } from '../utils/safe-json.js';
+import { sanitizeResourceAttributes } from '../utils/resource-context.js';
+import { assembleWire } from './wire-snapshot.js';
 let workerScrubber = null;
 let currentPrivacyConfigJson = '';
 function getOrCreateScrubber(config) {
@@ -28,7 +30,7 @@ if (parentPort) {
             process.exit(0);
             return;
         }
-        const { id, events, route, timestamp, privacyConfig, compression, maxPayloadBytes } = message;
+        const { id, events, route, timestamp, privacyConfig, compression, maxPayloadBytes, resource } = message;
         try {
             let safeEvents = events;
             if (Array.isArray(events)) {
@@ -41,9 +43,9 @@ if (parentPort) {
                 }
             }
             const payload = route
-                ? { events: safeEvents, route, timestamp: timestamp ?? Date.now() }
+                ? { events: safeEvents, route, timestamp: timestamp ?? Date.now(), ...(resource ? { resource: sanitizeResourceAttributes(resource, workerScrubber) } : {}) }
                 : safeEvents;
-            const jsonStr = safeJsonStringify(payload);
+            const jsonStr = message.type === 'prepared' ? assembleWire(message.prepared) : safeJsonStringify(payload);
             const originalSize = Buffer.byteLength(jsonStr, 'utf8');
             if (typeof maxPayloadBytes === 'number' && maxPayloadBytes > 0 && originalSize > maxPayloadBytes) {
                 try {
@@ -69,7 +71,12 @@ if (parentPort) {
             try {
                 parentPort.postMessage({ id, buffer: Buffer.from(ab), algorithm, originalSize, compressedSize }, [ab]);
             }
-            catch { }
+            catch (postErr) {
+                try {
+                    parentPort.postMessage({ id, error: postErr instanceof Error ? postErr.message : String(postErr) });
+                }
+                catch { }
+            }
         }
         catch (err) {
             try {

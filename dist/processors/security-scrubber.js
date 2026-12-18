@@ -1,15 +1,4 @@
-/**
- * SecurityScrubber — enforces privacy.scrubbing and privacy.piiDetection config.
- *
- * Pre-transport processor that:
- * 1. Scrubs sensitive headers (authorization, cookie, etc.)
- * 2. Scrubs sensitive body fields (password, token, secret, etc.)
- * 3. Scrubs sensitive query parameters (uses the same `fields` list as bodies)
- * 4. Detects and masks PII (emails, phones, IPs)
- *
- * All scrubbing is done on the event BEFORE it enters the transport queue.
- * The scrubber returns a new event — it never mutates the original.
- */
+import { mapSpanTree } from '../utils/span-tree.js';
 import { getLogger } from '../utils/logger.js';
 import { isIP } from 'node:net';
 import { MAX_SCRUB_STRING_LENGTH } from './sanitizer.js';
@@ -19,6 +8,16 @@ const TRUNCATED = '[Truncated]';
 const MAX_SCRUB_NODES_PER_EVENT = 2_000;
 const MAX_SCRUB_COLLECTION_ITEMS = 500;
 const MAX_SCRUB_TOTAL_STRING_CHARS = 512 * 1024;
+function safeSlice(str, maxLen) {
+    let len = Math.min(str.length, maxLen);
+    if (len > 0 && len < str.length) {
+        const code = str.charCodeAt(len - 1);
+        if (code >= 0xd800 && code <= 0xdbff) {
+            len -= 1;
+        }
+    }
+    return str.slice(0, len);
+}
 const SYSTEM_ID_KEYS = new Set([
     'type',
     'eventId',
@@ -62,6 +61,8 @@ export class SecurityScrubber {
     scrubbingConfig;
     piiConfig;
     destroyed = false;
+    revision = 0;
+    get policyRevision() { return this.revision; }
     // Pre-compiled sets for O(1) lookups. Headers and the unified `fields`
     // list each get their own lowercased Set so callers can avoid recomputing
     // them on every event.
@@ -124,6 +125,10 @@ export class SecurityScrubber {
         this.normalizedHeaders = new Set([...this.sensitiveHeaders].map(h => h.replace(/[-_]/g, '')));
         this.normalizedFields = new Set([...this.sensitiveFields].map(f => f.replace(/[-_]/g, '')));
     }
+    /** Independent scrubber for resource snapshots; does not replace the event policy. */
+    static createIsolated(config) {
+        return new SecurityScrubber(config);
+    }
     getPrivacyConfig() {
         return {
             capture: { ...this.captureConfig },
@@ -156,7 +161,7 @@ export class SecurityScrubber {
         try {
             const clone = { ...event };
             const budget = {
-                remainingNodes: MAX_SCRUB_NODES_PER_EVENT,
+                remainingNodes: event.type === 'trace' ? 50_000 : MAX_SCRUB_NODES_PER_EVENT,
                 remainingStringChars: MAX_SCRUB_TOTAL_STRING_CHARS,
             };
             const hasHeaderRules = this.scrubbingConfig.enabled && this.sensitiveHeaders.size > 0;
@@ -180,7 +185,8 @@ export class SecurityScrubber {
             // `extra`, `contexts`, `rootSpan`, and embedded `spans`. This prevents sensitive keys from escaping
             // merely because a new event field was added, and preserves caller
             // immutability for nested objects/arrays.
-            for (const [key, value] of Object.entries(clone)) {
+            for (const key of Object.keys(clone)) {
+                const value = clone[key];
                 if (key === 'metadata' ||
                     (key === 'headers' && hasHeaderRules) ||
                     (key === 'query' && hasFieldRules) ||
@@ -192,7 +198,15 @@ export class SecurityScrubber {
                     continue;
                 }
                 try {
-                    clone[key] = this.scrubValueWithBudget(value, 0, new WeakSet(), budget, true);
+                    if (clone['type'] === 'trace' && key === 'rootSpan') {
+                        clone[key] = mapSpanTree(value, node => {
+                            const { children: _children, ...fields } = node;
+                            return this.scrubValueWithBudget(fields, 0, new WeakSet(), budget, true);
+                        });
+                    }
+                    else {
+                        clone[key] = this.scrubValueWithBudget(value, 0, undefined, budget, true);
+                    }
                 }
                 catch (err) {
                     // Fail closed: drop an unreadable section rather than emit a placeholder
@@ -297,7 +311,7 @@ export class SecurityScrubber {
             if (typeof value === 'string') {
                 const allowedChars = Math.min(MAX_SCRUB_STRING_LENGTH, budget.remainingStringChars);
                 const truncated = value.length > allowedChars;
-                let str = truncated ? value.slice(0, allowedChars) : value;
+                let str = truncated ? safeSlice(value, allowedChars) : value;
                 budget.remainingStringChars -= str.length;
                 if (this.scrubbingConfig.enabled &&
                     str.length >= 2 &&
@@ -361,6 +375,7 @@ export class SecurityScrubber {
             if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
                 return `[Binary:${value.byteLength}b]`;
             }
+            seen ??= new WeakSet();
             if (seen.has(value))
                 return '[Circular]';
             seen.add(value);
@@ -392,7 +407,7 @@ export class SecurityScrubber {
                     if (SYSTEM_ID_KEYS.has(key)) {
                         if (typeof v === 'string') {
                             const allowedChars = Math.min(MAX_SCRUB_STRING_LENGTH, budget.remainingStringChars);
-                            result[key] = v.length > allowedChars ? `${v.slice(0, allowedChars)}…[truncated]` : v;
+                            result[key] = v.length > allowedChars ? `${safeSlice(v, allowedChars)}…[truncated]` : v;
                             budget.remainingStringChars -= Math.min(v.length, allowedChars);
                         }
                         else if (typeof v === 'bigint') {
@@ -434,6 +449,7 @@ export class SecurityScrubber {
         if (this.destroyed)
             return;
         const newPrivacy = newConfig.privacy;
+        this.revision++;
         this.captureConfig = { ...(newPrivacy?.capture ?? {}) };
         this.scrubbingConfig = { ...(newPrivacy?.scrubbing ?? {}) };
         this.piiConfig = { ...(newPrivacy?.piiDetection ?? {}) };

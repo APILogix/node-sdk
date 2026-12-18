@@ -23,6 +23,7 @@ __export(security_scrubber_exports, {
   SecurityScrubber: () => SecurityScrubber
 });
 module.exports = __toCommonJS(security_scrubber_exports);
+var import_span_tree = require("../utils/span-tree.js");
 var import_logger = require("../utils/logger.js");
 var import_node_net = require("node:net");
 var import_sanitizer = require("./sanitizer.js");
@@ -32,6 +33,16 @@ const TRUNCATED = "[Truncated]";
 const MAX_SCRUB_NODES_PER_EVENT = 2e3;
 const MAX_SCRUB_COLLECTION_ITEMS = 500;
 const MAX_SCRUB_TOTAL_STRING_CHARS = 512 * 1024;
+function safeSlice(str, maxLen) {
+  let len = Math.min(str.length, maxLen);
+  if (len > 0 && len < str.length) {
+    const code = str.charCodeAt(len - 1);
+    if (code >= 55296 && code <= 56319) {
+      len -= 1;
+    }
+  }
+  return str.slice(0, len);
+}
 const SYSTEM_ID_KEYS = /* @__PURE__ */ new Set([
   "type",
   "eventId",
@@ -74,6 +85,10 @@ class SecurityScrubber {
   scrubbingConfig;
   piiConfig;
   destroyed = false;
+  revision = 0;
+  get policyRevision() {
+    return this.revision;
+  }
   // Pre-compiled sets for O(1) lookups. Headers and the unified `fields`
   // list each get their own lowercased Set so callers can avoid recomputing
   // them on every event.
@@ -133,6 +148,10 @@ class SecurityScrubber {
     this.normalizedHeaders = new Set([...this.sensitiveHeaders].map((h) => h.replace(/[-_]/g, "")));
     this.normalizedFields = new Set([...this.sensitiveFields].map((f) => f.replace(/[-_]/g, "")));
   }
+  /** Independent scrubber for resource snapshots; does not replace the event policy. */
+  static createIsolated(config) {
+    return new SecurityScrubber(config);
+  }
   getPrivacyConfig() {
     return {
       capture: { ...this.captureConfig },
@@ -164,7 +183,7 @@ class SecurityScrubber {
     try {
       const clone = { ...event };
       const budget = {
-        remainingNodes: MAX_SCRUB_NODES_PER_EVENT,
+        remainingNodes: event.type === "trace" ? 5e4 : MAX_SCRUB_NODES_PER_EVENT,
         remainingStringChars: MAX_SCRUB_TOTAL_STRING_CHARS
       };
       const hasHeaderRules = this.scrubbingConfig.enabled && this.sensitiveHeaders.size > 0;
@@ -179,13 +198,21 @@ class SecurityScrubber {
         const url = clone["url"];
         clone["url"] = url.length > import_sanitizer.MAX_SCRUB_STRING_LENGTH ? TRUNCATED : this.scrubUrlQueryString(url);
       }
-      for (const [key, value] of Object.entries(clone)) {
+      for (const key of Object.keys(clone)) {
+        const value = clone[key];
         if (key === "metadata" || key === "headers" && hasHeaderRules || key === "query" && hasFieldRules || key === "url" && hasFieldRules || SYSTEM_ID_KEYS.has(key) || SecurityScrubber.DANGEROUS_KEYS.has(key)) {
           if (SecurityScrubber.DANGEROUS_KEYS.has(key)) delete clone[key];
           continue;
         }
         try {
-          clone[key] = this.scrubValueWithBudget(value, 0, /* @__PURE__ */ new WeakSet(), budget, true);
+          if (clone["type"] === "trace" && key === "rootSpan") {
+            clone[key] = (0, import_span_tree.mapSpanTree)(value, (node) => {
+              const { children: _children, ...fields } = node;
+              return this.scrubValueWithBudget(fields, 0, /* @__PURE__ */ new WeakSet(), budget, true);
+            });
+          } else {
+            clone[key] = this.scrubValueWithBudget(value, 0, void 0, budget, true);
+          }
         } catch (err) {
           (0, import_logger.getLogger)().warn(
             `[SecurityScrubber] Dropping unreadable event section "${key}": ${err instanceof Error ? err.message : String(err)}`
@@ -274,7 +301,7 @@ class SecurityScrubber {
       if (typeof value === "string") {
         const allowedChars = Math.min(import_sanitizer.MAX_SCRUB_STRING_LENGTH, budget.remainingStringChars);
         const truncated = value.length > allowedChars;
-        let str = truncated ? value.slice(0, allowedChars) : value;
+        let str = truncated ? safeSlice(value, allowedChars) : value;
         budget.remainingStringChars -= str.length;
         if (this.scrubbingConfig.enabled && str.length >= 2 && str.length <= 64 * 1024 && (str.startsWith("{") && str.endsWith("}") && str.includes(":") || str.startsWith("[") && str.endsWith("]") && (str.includes(",") || str.includes('"') || /\d/.test(str)))) {
           try {
@@ -336,6 +363,7 @@ class SecurityScrubber {
       if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
         return `[Binary:${value.byteLength}b]`;
       }
+      seen ??= /* @__PURE__ */ new WeakSet();
       if (seen.has(value)) return "[Circular]";
       seen.add(value);
       try {
@@ -363,7 +391,7 @@ class SecurityScrubber {
           if (SYSTEM_ID_KEYS.has(key)) {
             if (typeof v === "string") {
               const allowedChars = Math.min(import_sanitizer.MAX_SCRUB_STRING_LENGTH, budget.remainingStringChars);
-              result[key] = v.length > allowedChars ? `${v.slice(0, allowedChars)}\u2026[truncated]` : v;
+              result[key] = v.length > allowedChars ? `${safeSlice(v, allowedChars)}\u2026[truncated]` : v;
               budget.remainingStringChars -= Math.min(v.length, allowedChars);
             } else if (typeof v === "bigint") {
               result[key] = v.toString().slice(0, import_sanitizer.MAX_SCRUB_STRING_LENGTH);
@@ -394,6 +422,7 @@ class SecurityScrubber {
   handleConfigChange(_diff, newConfig) {
     if (this.destroyed) return;
     const newPrivacy = newConfig.privacy;
+    this.revision++;
     this.captureConfig = { ...newPrivacy?.capture ?? {} };
     this.scrubbingConfig = { ...newPrivacy?.scrubbing ?? {} };
     this.piiConfig = { ...newPrivacy?.piiDetection ?? {} };

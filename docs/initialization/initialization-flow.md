@@ -64,7 +64,7 @@ await init({
 ### Auto-Discovery Rules:
 If parameters are omitted, the SDK reads from `process.env`:
 - `PULSE_API_KEY`
-- `PULSE_ENDPOINT` or `PULSE_API_URL` or `BACKEND_URL`
+- `LYNKTRACE_ENDPOINT`, `PULSE_ENDPOINT`, `SDK_ENDPOINT`, or `API_BASE_URL` (default: `http://localhost:8000` locally)
 - `PULSE_ENV` or `NODE_ENV`
 - `PULSE_RELEASE` or `npm_package_version`
 

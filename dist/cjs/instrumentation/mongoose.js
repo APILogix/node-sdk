@@ -97,13 +97,16 @@ class MongooseInstrumentation extends import_instrumentation.InstrumentationBase
   }
   _checkExistingModule() {
     if (this._isPatched) return;
-    const g = globalThis;
-    if (g.mongoose) {
-      if (this._patchMongoose(g.mongoose)) return;
-      if (g.mongoose.conn && this._patchMongoose(g.mongoose.conn.base || g.mongoose.conn)) return;
-      if (g.mongoose.connection && this._patchMongoose(g.mongoose.connection.base || g.mongoose.connection)) return;
-      if (g.mongoose.promise && typeof g.mongoose.promise.then === "function") {
-        g.mongoose.promise.then((m) => {
+    const cached = Object.getOwnPropertyDescriptor(globalThis, "mongoose")?.value;
+    if (cached) {
+      if (this._patchMongoose(cached)) return;
+      const conn = Object.getOwnPropertyDescriptor(cached, "conn")?.value;
+      const connection = Object.getOwnPropertyDescriptor(cached, "connection")?.value;
+      const promise = Object.getOwnPropertyDescriptor(cached, "promise")?.value;
+      if (conn && this._patchMongoose(conn.base || conn)) return;
+      if (connection && this._patchMongoose(connection.base || connection)) return;
+      if (promise && typeof promise.then === "function") {
+        promise.then((m) => {
           if (!this._isPatched && m) {
             this._patchMongoose(m.base || m);
           }
@@ -111,16 +114,8 @@ class MongooseInstrumentation extends import_instrumentation.InstrumentationBase
         });
       }
     }
-    for (const key of Object.keys(g)) {
-      if (key.toLowerCase().includes("mongo") || key.toLowerCase().includes("db")) {
-        const candidate = g[key];
-        if (candidate && typeof candidate === "object") {
-          if (this._patchMongoose(candidate)) return;
-        }
-      }
-    }
     try {
-      const nodeRequire = globalThis.require || (typeof require !== "undefined" ? require : null);
+      const nodeRequire = Object.getOwnPropertyDescriptor(globalThis, "require")?.value || (typeof require !== "undefined" ? require : null);
       if (nodeRequire?.cache) {
         for (const key of Object.keys(nodeRequire.cache)) {
           if (key.includes("mongoose") && nodeRequire.cache[key]?.exports) {
@@ -186,11 +181,14 @@ class MongooseInstrumentation extends import_instrumentation.InstrumentationBase
     };
   }
   _endSpan(span, err) {
-    if (err) {
-      span.recordException(err);
-      span.setStatus({ code: import_api.SpanStatusCode.ERROR, message: err?.message || String(err) });
+    try {
+      if (err) {
+        span.recordException(err instanceof Error ? err : new Error(String(err)));
+        span.setStatus({ code: import_api.SpanStatusCode.ERROR, message: err?.message || String(err) });
+      }
+      span.end();
+    } catch {
     }
-    span.end();
   }
   _wrapLastCallback(args, endWithError, endOk) {
     const last = args.length > 0 ? args[args.length - 1] : void 0;

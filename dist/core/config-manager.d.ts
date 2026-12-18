@@ -8,9 +8,9 @@ export declare enum ConfigState {
 /**
  * Single source of truth for remote SDK configuration.
  *
- * There is no fallback config, merge layer, local override, polling timer, or
- * retry loop. A validated immutable snapshot is installed from /v1/init and
- * atomically replaced only after a telemetry response asks for a refresh.
+ * A complete immutable snapshot is installed from /v1/init. Replacements are
+ * fetched on telemetry change signals or a jittered TTL timer. Invalid payloads
+ * never install defaults or merge with a partial snapshot.
  */
 export declare class ConfigManager {
     private static instance;

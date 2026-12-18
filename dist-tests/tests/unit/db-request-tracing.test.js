@@ -212,13 +212,16 @@ describe('DB request tracing coverage across all auto-instrumentation types', ()
     });
     it('exports every supported DB & downstream client span as a child of an active request span and reconstructs full trace tree', async () => {
         const capturedEvents = [];
-        await init({
+        const initialized = await init({
             apiKey: 'test-key-db-all-types',
+            initTimeoutMs: 15_000,
+            offlineQueue: false,
             beforeSend: event => {
                 capturedEvents.push(event);
                 return event;
             },
         });
+        assert.ok(initialized, 'database tracing checks require an initialized SDK');
         const otelTracer = trace.getTracer('pulse-sdk-test-db-all-types');
         let requestTraceId = '';
         let requestSpanId = '';
@@ -326,13 +329,16 @@ describe('DB request tracing coverage across all auto-instrumentation types', ()
     });
     it('captures database queries initiated within Express lynktraceMiddleware request lifecycle', async () => {
         const capturedEvents = [];
-        await init({
+        const initialized = await init({
             apiKey: 'test-key-express-db-tracing',
+            initTimeoutMs: 15_000,
+            offlineQueue: false,
             beforeSend: event => {
                 capturedEvents.push(event);
                 return event;
             },
         });
+        assert.ok(initialized, 'Express database tracing checks require an initialized SDK');
         const middleware = lynktraceMiddleware();
         const req = {
             method: 'GET',

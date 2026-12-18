@@ -38,11 +38,18 @@ export interface QuotaControllerOptions {
     /** Max high-priority events retained during backoff. Default: 200 */
     readonly maxExhaustedRetention?: number;
 }
+export interface RouteQuotaBucket {
+    state: QuotaState;
+    retryAfterMs: number | null;
+    backoffUntilMs: number | null;
+    recoveryTimer: NodeJS.Timeout | null;
+}
 export declare class QuotaController extends EventEmitter {
     private static instance;
     private state;
     private retryAfterMs;
     private backoffUntilMs;
+    private readonly routeBuckets;
     private droppedEventsCount;
     private droppedByPriority;
     private recoveryTimer;
@@ -51,8 +58,8 @@ export declare class QuotaController extends EventEmitter {
     constructor(options?: QuotaControllerOptions);
     static getInstance(): QuotaController;
     static reset(): void;
-    getState(): QuotaState;
-    isExhausted(): boolean;
+    getState(route?: string): QuotaState;
+    isExhausted(route?: string): boolean;
     /**
      * Determine whether an event of the given priority should be admitted
      * under current transport rate-limit conditions.
@@ -61,17 +68,17 @@ export declare class QuotaController extends EventEmitter {
      * - QUOTA_EXHAUSTED (Rate-Limited): admits P0 (fatal/crash) to guarantee delivery;
      *   sheds non-critical telemetry to protect host application memory while backend throttles.
      */
-    shouldAdmit(priority: TelemetryPriority): boolean;
+    shouldAdmit(priority: TelemetryPriority, route?: string): boolean;
     /**
      * Inspect HTTP response status and headers for transport rate-limiting signals.
      * Billing/usage headers (x-lynktrace-quota-*, x-pulse-quota-*) are intentionally ignored as billing
      * is owned entirely by the LynkTrace backend.
      */
-    inspectResponse(status: number, headers?: Headers | Record<string, string | string[] | undefined>): void;
+    inspectResponse(status: number, headers?: Headers | Record<string, string | string[] | undefined>, route?: string): void;
     /**
      * Transition to rate-limited backoff state (labeled QUOTA_EXHAUSTED for backwards compatibility).
      */
-    setQuotaExhausted(reason?: string): void;
+    setQuotaExhausted(reason?: string, route?: string, retryAfter?: number | null): void;
     /**
      * @deprecated Billing warnings are owned by the backend. Kept as no-op for backwards compatibility.
      */
@@ -79,11 +86,12 @@ export declare class QuotaController extends EventEmitter {
     /**
      * Transition to QUOTA_OK state when rate-limiting clears.
      */
-    setQuotaOk(reason?: string): void;
+    setQuotaOk(reason?: string, route?: string): void;
     getSnapshot(): QuotaStatusSnapshot;
     reset(): void;
     destroy(): void;
     private checkAutoRecovery;
+    private scheduleRouteAutoRecovery;
     private scheduleAutoRecovery;
     private clearRecoveryTimer;
 }

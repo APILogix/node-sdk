@@ -20,8 +20,10 @@ export interface TransportEventQueueOptions {
     readonly onDrop?: (info: QueueDropInfo) => void;
     readonly overflowStrategy: QueueOverflowStrategy;
 }
+export declare const MAX_BUFFERED_BYTES_PER_ROUTE: number;
 /** Bounded O(1) dual-ring queue with backend-controlled critical capacity. */
 export declare class TransportEventQueue {
+    snapshot(): SDKEvent[];
     readonly route: EnterpriseRoute;
     readonly maxSize: number;
     readonly priority: QueuePriority;
@@ -37,7 +39,9 @@ export declare class TransportEventQueue {
     private dropped;
     constructor(options: TransportEventQueueOptions);
     enqueue(event: SDKEvent): boolean;
-    drain(maxEvents: number): SDKEvent[];
+    /** Internal wire path. Use drain() when returning events to other consumers. */
+    drainForSend(maxEvents: number): SDKEvent[];
+    drain(maxEvents: number, forSend?: boolean): SDKEvent[];
     /**
      * Requeue failed events at the front while preserving critical reserve.
      * Strict O(k) time with zero full-buffer allocations or array shifts.
@@ -50,3 +54,5 @@ export declare class TransportEventQueue {
     clear(): void;
     droppedCount(): number;
 }
+/** Conservative, traversal-bounded estimate used only for retained queue memory. */
+export declare function estimateEventBytes(event: SDKEvent): number;

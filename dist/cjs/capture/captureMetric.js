@@ -68,20 +68,36 @@ function admitMetric(_name, _tags) {
   return !import_killswitch_engine.KillswitchEngine.getInstance()?.isKilled("disableMetrics");
 }
 function incrementCounter(name, value = 1, tags, unit) {
-  if (!admitMetric(name, tags)) return;
-  import_registry.metricsRegistry.incrementCounter(name, value, { labels: tags ?? {}, unit });
+  try {
+    if (!admitMetric(name, tags)) return;
+    import_registry.metricsRegistry.incrementCounter(name, value, { labels: tags ?? {}, unit });
+  } catch (err) {
+    (0, import_logger.getLogger)().warn("incrementCounter failed", { error: err, metricName: name });
+  }
 }
 function setGauge(name, value, tags, unit) {
-  if (!admitMetric(name, tags)) return;
-  import_registry.metricsRegistry.setGauge(name, value, { labels: tags ?? {}, unit });
+  try {
+    if (!admitMetric(name, tags)) return;
+    import_registry.metricsRegistry.setGauge(name, value, { labels: tags ?? {}, unit });
+  } catch (err) {
+    (0, import_logger.getLogger)().warn("setGauge failed", { error: err, metricName: name });
+  }
 }
 function recordHistogram(name, value, tags, unit) {
-  if (!admitMetric(name, tags)) return;
-  import_registry.metricsRegistry.recordHistogram(name, value, { labels: tags ?? {}, unit });
+  try {
+    if (!admitMetric(name, tags)) return;
+    import_registry.metricsRegistry.recordHistogram(name, value, { labels: tags ?? {}, unit });
+  } catch (err) {
+    (0, import_logger.getLogger)().warn("recordHistogram failed", { error: err, metricName: name });
+  }
 }
 function addUpDownCounter(name, value, tags, unit) {
-  if (!admitMetric(name, tags)) return;
-  import_registry.metricsRegistry.addUpDownCounter(name, value, { labels: tags ?? {}, unit });
+  try {
+    if (!admitMetric(name, tags)) return;
+    import_registry.metricsRegistry.addUpDownCounter(name, value, { labels: tags ?? {}, unit });
+  } catch (err) {
+    (0, import_logger.getLogger)().warn("addUpDownCounter failed", { error: err, metricName: name });
+  }
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {

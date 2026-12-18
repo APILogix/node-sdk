@@ -34,21 +34,40 @@ function createSequelizeInstrumentation(enabled) {
   }
   const origQuery = Sequelize.prototype.query;
   let active = true;
-  (0, import_safe_wrapper.applyIdempotentPatch)(SEQUELIZE_GUARD, () => {
-    Sequelize.prototype.query = function pulseSequelizeQuery(sql, options, ...rest) {
-      if (!active) return origQuery.apply(this, [sql, options, ...rest]);
-      const tracer = import_api.trace.getTracer("@lynktrace/node-sequelize");
-      const rawSql = typeof sql === "string" ? sql : sql?.query ?? "";
-      const statement = (0, import_safe_wrapper.sanitizeQueryStatement)(rawSql, 2048);
-      const span = tracer.startSpan("sequelize.query", {
-        kind: import_api.SpanKind.CLIENT,
-        attributes: {
-          "db.system": "sequelize",
-          "db.statement": statement,
-          "db.sequelize.dialect": this.getDialect?.() ?? "unknown"
+  let unpatch = () => {
+  };
+  const applied = (0, import_safe_wrapper.applyIdempotentPatch)(SEQUELIZE_GUARD, () => {
+    const wrapped = function pulseSequelizeQuery(...args) {
+      if (!active) return origQuery.apply(this, args);
+      let span;
+      try {
+        const sql = args[0];
+        const tracer = import_api.trace.getTracer("@lynktrace/node-sequelize");
+        const rawSql = typeof sql === "string" ? sql : sql?.query ?? "";
+        const statement = (0, import_safe_wrapper.sanitizeQueryStatement)(rawSql, 2048);
+        span = tracer.startSpan("sequelize.query", {
+          kind: import_api.SpanKind.CLIENT,
+          attributes: {
+            "db.system": "sequelize",
+            "db.statement": statement,
+            "db.sequelize.dialect": this?.getDialect?.() ?? "unknown"
+          }
+        });
+      } catch {
+      }
+      let promise;
+      try {
+        promise = origQuery.apply(this, args);
+      } catch (syncErr) {
+        try {
+          span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+          span?.setStatus({ code: import_api.SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) });
+          span?.end();
+        } catch {
         }
-      });
-      const promise = origQuery.apply(this, [sql, options, ...rest]);
+        throw syncErr;
+      }
+      if (!span) return promise;
       if (promise && typeof promise.then === "function") {
         return promise.then(
           (res) => {
@@ -70,13 +89,23 @@ function createSequelizeInstrumentation(enabled) {
           }
         );
       }
-      span.end();
+      try {
+        span.end();
+      } catch {
+      }
       return promise;
     };
-    return () => {
-      Sequelize.prototype.query = origQuery;
+    Sequelize.prototype.query = wrapped;
+    let removed = false;
+    unpatch = () => {
+      if (removed) return;
+      removed = true;
+      if (Sequelize.prototype.query === wrapped) Sequelize.prototype.query = origQuery;
+      delete globalThis[SEQUELIZE_GUARD];
     };
+    return unpatch;
   });
+  if (!applied) return null;
   return {
     enable: () => {
       active = true;
@@ -86,7 +115,7 @@ function createSequelizeInstrumentation(enabled) {
     },
     teardown: () => {
       active = false;
-      Sequelize.prototype.query = origQuery;
+      unpatch();
     }
   };
 }

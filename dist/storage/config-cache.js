@@ -39,7 +39,15 @@ export async function saveConfigCache(apiKey, response) {
         return;
     try {
         const dir = getCacheDir();
-        await mkdir(dir, { recursive: true });
+        // The parent is the current working directory. Avoid recursive retries
+        // when a virtual filesystem refuses a new child with ENOENT.
+        try {
+            await mkdir(dir, { mode: 0o700 });
+        }
+        catch (error) {
+            if (error.code !== 'EEXIST')
+                throw error;
+        }
         const payload = {
             version: 1,
             cachedAt: new Date().toISOString(),

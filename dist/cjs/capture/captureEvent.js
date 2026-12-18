@@ -29,7 +29,7 @@ function captureEvent(event) {
     return (0, import_event_pipeline.enqueueEvent)(event);
   } catch (error) {
     logger.error("captureEvent failed unexpectedly", { error });
-    const eventId = event.eventId && typeof event.eventId === "string" ? event.eventId : "unknown";
+    const eventId = event && typeof event === "object" && "eventId" in event && typeof event.eventId === "string" ? event.eventId : "unknown";
     return {
       accepted: false,
       eventId,

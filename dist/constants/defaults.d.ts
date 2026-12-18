@@ -1,11 +1,11 @@
 import { SAFETY_CEILINGS } from './limits.js';
 import type { NormalizedRemoteConfig, SdkIdentityConfig, FeaturesConfig, SamplingConfig, TransportRemoteConfig, LimitsConfig, KillswitchesConfig, PrivacyConfig, InstrumentationConfig, EntitlementsConfig, ConfigMeta, OfflineQueueConfig, ProfilingConfig, ErrorsConfig, TracingConfig, MetricsConfig, LogsConfig, CronsConfig, TransportRouteName, TransportRouteConfig } from '../types/config.js';
-/** Local backend origin — SDK control plane targets localhost only. */
-export declare const BACKEND_BASE_URL = "http://127.0.0.1:5000";
-/** Default control-plane API base URL alias. */
-export declare const DEFAULT_API_BASE_URL = "http://127.0.0.1:5000";
+/** Default local backend origin; production deployments should set a scoped endpoint override. */
+export declare const BACKEND_BASE_URL = "http://localhost:8000";
 /** Resolve the control-plane origin with support for environment overrides. */
 export declare function resolveApiBaseUrl(): string;
+/** Resolved API origin shared by startup, refresh, and default ingestion routes. */
+export declare const DEFAULT_API_BASE_URL: string;
 export { SAFETY_CEILINGS };
 export declare const DEFAULT_SDK_IDENTITY: Readonly<SdkIdentityConfig>;
 export declare const DEFAULT_FEATURES: Readonly<FeaturesConfig>;

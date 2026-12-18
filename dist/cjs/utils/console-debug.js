@@ -22,8 +22,15 @@ __export(console_debug_exports, {
 });
 module.exports = __toCommonJS(console_debug_exports);
 var import_sdk_console = require("./sdk-console.js");
+let nextCheck = 0;
+let enabled = false;
 function sdkConsoleDebug(label, details) {
-  if (process.env["LYNKTRACE_SDK_CONSOLE_DEBUG"] !== "true" && process.env["PULSE_SDK_CONSOLE_DEBUG"] !== "true" && process.env["LYNKTRACE_TRANSPORT_CONSOLE"] !== "true" && process.env["PULSE_TRANSPORT_CONSOLE"] !== "true") return;
+  const now = Date.now();
+  if (now >= nextCheck || nextCheck - now > 250) {
+    enabled = process.env["LYNKTRACE_SDK_CONSOLE_DEBUG"] === "true" || process.env["PULSE_SDK_CONSOLE_DEBUG"] === "true" || process.env["LYNKTRACE_TRANSPORT_CONSOLE"] === "true" || process.env["PULSE_TRANSPORT_CONSOLE"] === "true";
+    nextCheck = now + 250;
+  }
+  if (!enabled) return;
   const safeDetails = publicDebugDetails(details);
   Object.defineProperty(safeDetails, import_sdk_console.SDK_CONSOLE_BYPASS, {
     value: true,

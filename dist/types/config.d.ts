@@ -433,6 +433,7 @@ export declare enum ConfigState {
 }
 export interface TransportRouteConfig {
     readonly url: string;
+    readonly fallbackUrl?: string | undefined;
     readonly batchSize: number;
     readonly flushIntervalMs: number;
     readonly timeoutMs: number;
@@ -540,11 +541,22 @@ export declare function isBackoffStrategy(strat: string): strat is BackoffStrate
 export declare function isMemoryLimit(mem: unknown): mem is MemoryLimit;
 /**
  * Local integration options. Runtime telemetry policy is intentionally absent:
- * identity, features, sampling, privacy, limits, transport, instrumentation,
- * killswitches, and entitlements come only from remote config.
+ * project identity, features, sampling, privacy, limits, transport, instrumentation,
+ * killswitches, and entitlements come only from remote config. Local deployment
+ * resource labels annotate telemetry without changing that control policy.
  */
 export interface SDKInitOptions {
     readonly apiKey: string;
+    /** Local deployment labels; they never change project authentication or remote policy. */
+    readonly environment?: string | undefined;
+    readonly region?: string | undefined;
+    readonly serverName?: string | undefined;
+    readonly resourceAttributes?: Readonly<Record<string, string | number | boolean>> | undefined;
+    /** Cloud metadata is best-effort, bounded to 300ms, and can be disabled entirely. */
+    readonly resourceDetection?: {
+        readonly cloudMetadata?: boolean;
+        readonly timeoutMs?: number;
+    } | undefined;
     /** Startup request deadline in milliseconds (default: 3000). Failure leaves telemetry dormant. */
     readonly initTimeoutMs?: number | undefined;
     /**
@@ -605,6 +617,14 @@ export interface SDKInitOptions {
 }
 export declare const sdkInitOptionsSchema: z.ZodObject<{
     apiKey: z.ZodString;
+    environment: z.ZodOptional<z.ZodString>;
+    region: z.ZodOptional<z.ZodString>;
+    serverName: z.ZodOptional<z.ZodString>;
+    resourceAttributes: z.ZodOptional<z.ZodReadonly<z.ZodRecord<z.ZodString, z.ZodUnion<readonly [z.ZodString, z.ZodNumber, z.ZodBoolean]>>>>;
+    resourceDetection: z.ZodOptional<z.ZodObject<{
+        cloudMetadata: z.ZodOptional<z.ZodBoolean>;
+        timeoutMs: z.ZodOptional<z.ZodNumber>;
+    }, z.core.$strict>>;
     initTimeoutMs: z.ZodOptional<z.ZodNumber>;
     nonBlocking: z.ZodOptional<z.ZodBoolean>;
     initRetries: z.ZodOptional<z.ZodNumber>;

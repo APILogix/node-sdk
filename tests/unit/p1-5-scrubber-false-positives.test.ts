@@ -37,9 +37,15 @@ describe('P1-5: Scrubber false positives prevention', () => {
     assert.equal((scrubbed as any).context.password, '[Redacted]')
   })
 
-  it('preserves infrastructure and loopback IPs by default under DEFAULT_PRIVACY', () => {
+  it('preserves infrastructure and loopback IPs when maskIPs is false', () => {
     SecurityScrubber.reset()
-    const scrubber = SecurityScrubber.initialize(DEFAULT_PRIVACY)
+    const scrubber = SecurityScrubber.initialize({
+      ...DEFAULT_PRIVACY,
+      piiDetection: {
+        ...DEFAULT_PRIVACY.piiDetection,
+        maskIPs: false,
+      },
+    })
 
     const event = {
       type: 'message',

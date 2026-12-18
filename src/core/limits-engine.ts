@@ -48,6 +48,7 @@ export class LimitsEngine {
    * Enforce attribute limits on an event. Returns a new event (never mutates).
    */
   enforceAttributeLimits<T extends SDKEvent>(event: T): T {
+    if (!('attributes' in event || 'context' in event || 'tags' in event)) return event
     const clone = { ...event } as Record<string, unknown>
 
     if ('attributes' in clone && typeof clone['attributes'] === 'object' && clone['attributes'] !== null) {
@@ -114,9 +115,18 @@ export class LimitsEngine {
     maxCount: number,
     maxLength: number,
   ): Record<string, unknown> {
-    const result: Record<string, unknown> = Object.create(null)
     let count = 0
     let changed = false
+    for (const key in attrs) {
+      if (!Object.prototype.hasOwnProperty.call(attrs, key)) continue
+      if (++count > maxCount || this.needsTruncation(attrs[key], maxLength)) {
+        changed = true
+        break
+      }
+    }
+    if (!changed) return attrs
+    count = 0
+    const result: Record<string, unknown> = Object.create(null)
     let omitted = false
 
     for (const key in attrs) {
@@ -127,12 +137,10 @@ export class LimitsEngine {
       }
       const value = attrs[key]
       const truncated = this.truncateValue(value, maxLength)
-      if (truncated !== value) changed = true
       result[key] = truncated
       count++
     }
 
-    if (!omitted && !changed) return attrs
     if (omitted) getLogger().warn('[LimitsEngine] Trimmed attributes beyond the configured limit')
     return result
   }

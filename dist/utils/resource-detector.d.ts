@@ -10,8 +10,8 @@
  * - Kubernetes metadata (via environment variables)
  * - Cloud provider hints (via well-known env vars)
  *
- * OpenTelemetry owns host/process/os/env detection. The SDK adds product
- * identity plus fallback container, Kubernetes, and cloud hints.
+ * The SDK selects safe host/process fields and parses OTel environment labels
+ * without logging raw input. OTel supplies OS and service-instance detection.
  */
 import { type Resource } from '@opentelemetry/resources';
 export interface ResourceAttributes {
@@ -28,7 +28,7 @@ export interface ResourceAttributes {
     readonly 'host.arch': string;
     readonly 'os.type': string;
     readonly 'os.platform': string;
-    readonly 'os.release': string;
+    readonly 'os.version': string;
     readonly 'host.cpu_count': number;
     readonly 'host.total_memory_mb': number;
     /** Container (optional) */
@@ -41,7 +41,37 @@ export interface ResourceAttributes {
     /** Cloud (optional) */
     readonly 'cloud.provider'?: string;
     readonly 'cloud.region'?: string;
+    readonly 'cloud.availability_zone'?: string;
+    readonly 'cloud.account.id'?: string;
+    readonly 'host.id'?: string;
+    readonly 'k8s.pod.uid'?: string;
+    readonly 'k8s.container.name'?: string;
+    readonly 'service.name'?: string;
+    readonly 'service.version'?: string;
+    readonly 'service.namespace'?: string;
+    readonly 'service.instance.id'?: string;
+    readonly 'deployment.environment.name'?: string;
+    /** Serverless & Container (optional) */
+    readonly 'faas.name'?: string;
+    readonly 'cloud.platform'?: string;
+    readonly 'container.runtime'?: string;
+    readonly [key: string]: unknown;
 }
+export interface MetadataDetectionOptions {
+    enabled?: boolean;
+    /** Explicit endpoint override for controlled deployments and metadata mocks. */
+    metadataBaseUrl?: string;
+    /** VM provider hint when the environment does not advertise its provider. */
+    provider?: 'aws' | 'gcp' | 'azure';
+    /** Total lookup budget; capped at 300ms across all requests and body reads. */
+    timeoutMs?: number;
+    /** Injectable local DMI boundary; values are bounded to 1KB before parsing. */
+    readDmiFile?: (filename: string, signal: AbortSignal) => Promise<string>;
+}
+/** Recognize cloud VM firmware hints without classifying arbitrary Hyper-V as Azure. */
+export declare function detectCloudProviderFromDmi(vendor: string, product: string, assetTag: string): 'aws' | 'gcp' | 'azure' | undefined;
+/** Resolve VM/task metadata within one budget, without probing unhinted hosts or serverless runtimes. */
+export declare function detectResourcesAsync(sdkVersion: string, fetchImpl?: typeof fetch, options?: MetadataDetectionOptions): Promise<ResourceAttributes>;
 /**
  * Detect resource attributes. Results are cached — detection happens once.
  */
@@ -62,3 +92,5 @@ export declare function resetResourceCache(): void;
  * @param sdkVersion - SDK version string
  */
 export declare function detectOtelResource(service: string, version: string, environment: string, sdkVersion: string): Resource;
+/** Parse both cgroup generations and mountinfo without relying on the host OS in tests. */
+export declare function detectContainerIdFromProc(cgroup: string, mountinfo?: string): string | undefined;

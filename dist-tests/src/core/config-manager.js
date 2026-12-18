@@ -1,6 +1,5 @@
-import { createHash } from 'node:crypto';
 import { getLogger } from '../utils/logger.js';
-import { assertRemoteConfig } from './config-validator.js';
+import { normalizeRemoteConfig } from './config-validator.js';
 export var ConfigState;
 (function (ConfigState) {
     ConfigState["Pending"] = "pending";
@@ -9,9 +8,9 @@ export var ConfigState;
 /**
  * Single source of truth for remote SDK configuration.
  *
- * There is no fallback config, merge layer, local override, polling timer, or
- * retry loop. A validated immutable snapshot is installed from /v1/init and
- * atomically replaced only after a telemetry response asks for a refresh.
+ * A complete immutable snapshot is installed from /v1/init. Replacements are
+ * fetched on telemetry change signals or a jittered TTL timer. Invalid payloads
+ * never install defaults or merge with a partial snapshot.
  */
 export class ConfigManager {
     static instance = null;
@@ -41,6 +40,10 @@ export class ConfigManager {
             try {
                 const u = new URL(route.url);
                 endpoints.add(`${u.origin}${u.pathname}`);
+                if (route.fallbackUrl) {
+                    const secondary = new URL(route.fallbackUrl);
+                    endpoints.add(`${secondary.origin}${secondary.pathname}`);
+                }
             }
             catch { }
         }
@@ -158,7 +161,9 @@ export class ConfigManager {
         const ttlSeconds = this.currentConfig.runtime?.configTtlSeconds ?? 300;
         if (typeof ttlSeconds !== 'number' || ttlSeconds <= 0)
             return;
-        const delayMs = Math.min(2_147_483_647, Math.max(1000, ttlSeconds * 1000));
+        // Refresh between 80% and 100% of the TTL so fleets spread their requests
+        // without holding a snapshot beyond the backend's declared lifetime.
+        const delayMs = Math.min(2_147_483_647, Math.max(1, Math.floor(ttlSeconds * 1000 * (0.8 + Math.random() * 0.2))));
         this.ttlTimer = setTimeout(() => {
             if (this.destroyed || this.refreshPromise)
                 return;
@@ -251,29 +256,8 @@ export function inspectTelemetryPayload(httpStatus, payload) {
     ConfigManager.getCurrent()?.handleTelemetryResponse(httpStatus, payload);
 }
 function prepareConfig(payload) {
-    assertRemoteConfig(payload);
-    const clone = structuredClone(payload);
-    delete clone.meta.configHash;
-    const hash = createHash('sha256').update(stableStringify(clone)).digest('hex');
-    const canonicalHash = `sha256:${hash}`;
-    clone.meta.configHash = canonicalHash;
-    return { config: deepFreeze(clone), hash: canonicalHash };
-}
-function stableStringify(value) {
-    if (value === null || typeof value !== 'object')
-        return JSON.stringify(value) ?? 'null';
-    if (Array.isArray(value))
-        return `[${value.map(stableStringify).join(',')}]`;
-    const object = value;
-    return `{${Object.keys(object).sort().map(key => `${JSON.stringify(key)}:${stableStringify(object[key])}`).join(',')}}`;
-}
-function deepFreeze(value) {
-    if (value && typeof value === 'object' && !Object.isFrozen(value)) {
-        for (const nested of Object.values(value))
-            deepFreeze(nested);
-        Object.freeze(value);
-    }
-    return value;
+    const config = normalizeRemoteConfig(payload);
+    return { config, hash: config.meta.configHash };
 }
 function isRecord(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);

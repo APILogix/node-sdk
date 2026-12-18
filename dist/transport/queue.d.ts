@@ -54,12 +54,14 @@ export declare class EventQueue {
     getDeadLetterCount(): number;
     drop(count: number): void;
     filter(predicate: (event: Event) => boolean): void;
+    snapshot(): Event[];
     clear(): void;
     onDrop(handler: ((info: {
         reason: string;
         count: number;
     }) => void) | null): void;
     requeueFront(events: Event[]): void;
+    private trimRetries;
     /** Mark the queue as shutting down — rejects new events. */
     setShuttingDown(value: boolean): void;
     isShuttingDown(): boolean;

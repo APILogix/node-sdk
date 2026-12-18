@@ -31,20 +31,39 @@ function createMikroORMInstrumentation(enabled) {
   const EntityManager = mikro.EntityManager ?? mikro.default?.EntityManager;
   if (!EntityManager || !EntityManager.prototype) return null;
   let active = true;
-  (0, import_safe_wrapper.applyIdempotentPatch)(MIKROORM_GUARD, () => {
+  let unpatch = () => {
+  };
+  const applied = (0, import_safe_wrapper.applyIdempotentPatch)(MIKROORM_GUARD, () => {
     const origFlush = EntityManager.prototype.flush;
+    let wrapped;
     if (typeof origFlush === "function") {
-      EntityManager.prototype.flush = function pulseMikroOrmFlush(...args) {
+      wrapped = function pulseMikroOrmFlush(...args) {
         if (!active) return origFlush.apply(this, args);
-        const tracer = import_api.trace.getTracer("@lynktrace/node-mikroorm");
-        const span = tracer.startSpan("mikroorm.flush", {
-          kind: import_api.SpanKind.CLIENT,
-          attributes: {
-            "db.orm": "mikro-orm",
-            "db.operation": "flush"
+        let span;
+        try {
+          const tracer = import_api.trace.getTracer("@lynktrace/node-mikroorm");
+          span = tracer.startSpan("mikroorm.flush", {
+            kind: import_api.SpanKind.CLIENT,
+            attributes: {
+              "db.orm": "mikro-orm",
+              "db.operation": "flush"
+            }
+          });
+        } catch {
+        }
+        let promise;
+        try {
+          promise = origFlush.apply(this, args);
+        } catch (syncErr) {
+          try {
+            span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+            span?.setStatus({ code: import_api.SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) });
+            span?.end();
+          } catch {
           }
-        });
-        const promise = origFlush.apply(this, args);
+          throw syncErr;
+        }
+        if (!span) return promise;
         if (promise && typeof promise.then === "function") {
           return promise.then(
             (res) => {
@@ -66,14 +85,26 @@ function createMikroORMInstrumentation(enabled) {
             }
           );
         }
-        span.end();
+        try {
+          span.end();
+        } catch {
+        }
         return promise;
       };
+      EntityManager.prototype.flush = wrapped;
     }
-    return () => {
-      if (typeof origFlush === "function") EntityManager.prototype.flush = origFlush;
+    let removed = false;
+    unpatch = () => {
+      if (removed) return;
+      removed = true;
+      if (wrapped && EntityManager.prototype.flush === wrapped) {
+        EntityManager.prototype.flush = origFlush;
+      }
+      delete globalThis[MIKROORM_GUARD];
     };
+    return unpatch;
   });
+  if (!applied) return null;
   return {
     enable: () => {
       active = true;
@@ -83,6 +114,7 @@ function createMikroORMInstrumentation(enabled) {
     },
     teardown: () => {
       active = false;
+      unpatch();
     }
   };
 }

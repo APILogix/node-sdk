@@ -22,60 +22,85 @@ export function createKnexInstrumentation(
 
   const origQuery = Client.prototype.query
   let active = true
+  let unpatch = () => {}
 
-  applyIdempotentPatch(KNEX_GUARD, () => {
-    Client.prototype.query = function pulseKnexQuery(this: any, connection: any, obj: any) {
-      if (!active || !obj) return origQuery.apply(this, [connection, obj])
+  const applied = applyIdempotentPatch(KNEX_GUARD, () => {
+    const wrapped = function pulseKnexQuery(this: any, ...args: any[]) {
+      const obj = args[1]
+      if (!active || !obj) return origQuery.apply(this, args)
 
-      const tracer = trace.getTracer('@lynktrace/node-knex')
-      const rawSql = typeof obj === 'string' ? obj : obj.sql ?? ''
-      const statement = sanitizeQueryStatement(rawSql, 2048)
+      let span: ReturnType<ReturnType<typeof trace.getTracer>['startSpan']> | undefined
+      try {
+        const tracer = trace.getTracer('@lynktrace/node-knex')
+        const rawSql = typeof obj === 'string' ? obj : obj?.sql ?? ''
+        const statement = sanitizeQueryStatement(rawSql, 2048)
 
-      const span = tracer.startSpan('knex.query', {
-        kind: SpanKind.CLIENT,
-        attributes: {
-          'db.system': 'knex',
-          'db.statement': statement,
-          'db.knex.dialect': this.dialect ?? 'unknown',
-        },
-      })
+        span = tracer.startSpan('knex.query', {
+          kind: SpanKind.CLIENT,
+          attributes: {
+            'db.system': 'knex',
+            'db.statement': statement,
+            'db.knex.dialect': this?.dialect ?? 'unknown',
+          },
+        })
+      } catch {}
 
-      const promise = origQuery.apply(this, [connection, obj])
+      let promise: any
+      try {
+        promise = origQuery.apply(this, args)
+      } catch (syncErr: any) {
+        try {
+          span?.recordException(syncErr instanceof Error ? syncErr : new Error(String(syncErr)))
+          span?.setStatus({ code: SpanStatusCode.ERROR, message: syncErr?.message ?? String(syncErr) })
+          span?.end()
+        } catch {}
+        throw syncErr
+      }
+
+      if (!span) return promise
       if (promise && typeof promise.then === 'function') {
         return promise.then(
           (res: any) => {
             try {
-              span.setStatus({ code: SpanStatusCode.OK })
-              span.end()
+              span!.setStatus({ code: SpanStatusCode.OK })
+              span!.end()
             } catch {}
             return res
           },
           (err: any) => {
             try {
-              span.recordException(err instanceof Error ? err : new Error(String(err)))
-              span.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) })
-              span.end()
+              span!.recordException(err instanceof Error ? err : new Error(String(err)))
+              span!.setStatus({ code: SpanStatusCode.ERROR, message: err?.message ?? String(err) })
+              span!.end()
             } catch {}
             throw err
           },
         )
       }
 
-      span.end()
+      try { span.end() } catch {}
       return promise
     }
+    Client.prototype.query = wrapped
 
-    return () => {
-      Client.prototype.query = origQuery
+    let removed = false
+    unpatch = () => {
+      if (removed) return
+      removed = true
+      if (Client.prototype.query === wrapped) Client.prototype.query = origQuery
+      delete (globalThis as Record<symbol, unknown>)[KNEX_GUARD]
     }
+    return unpatch
   })
+
+  if (!applied) return null
 
   return {
     enable: () => { active = true },
     disable: () => { active = false },
     teardown: () => {
       active = false
-      Client.prototype.query = origQuery
+      unpatch()
     },
   }
 }

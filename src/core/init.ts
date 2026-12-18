@@ -30,6 +30,7 @@ import { TRACING_DEFAULTS } from '../constants/internal-defaults.js'
 import { initTracer, shutdownTracer } from '../tracing/tracer.js'
 import {
   registerAutoInstrumentations,
+  prepareBootstrap,
   registerBootstrapAutoInstrumentations,
   resetAutoInstrumentations,
   waitForPendingInstrumentations,
@@ -50,7 +51,8 @@ import { initializePlugins } from '../plugins/index.js'
 import { sourceMapResolver } from '../processors/source-map-resolver.js'
 import { slowRequestDetector } from '../processors/slow-request-detector.js'
 import { errorDeduplicator } from '../processors/deduplicator.js'
-import { detectResources } from '../utils/resource-detector.js'
+import { detectResourcesAsync, type ResourceAttributes } from '../utils/resource-detector.js'
+import { sanitizeResourceAttributes } from '../utils/resource-context.js'
 import { resolveMaxMemoryMb } from '../utils/memory-detector.js'
 
 const MAX_EVENT_PROCESSORS = 64
@@ -146,8 +148,6 @@ export async function init(options?: string | Partial<SDKInitOptions> | Record<s
 
   const overallDeadlineMs = normalizedOptions.initTimeoutMs ?? 3_000
 
-  registerBootstrapAutoInstrumentations()
-
   if (client.getState() === 'recovering') {
     if (!client.hasSameIdentity(normalizedOptions)) {
       throw new SDKError('Telemetry initialization already in progress with different options', 'SDK_INIT_IN_PROGRESS')
@@ -157,8 +157,15 @@ export async function init(options?: string | Partial<SDKInitOptions> | Record<s
 
   if (normalizedOptions.nonBlocking) {
     client.setPendingIdentity(normalizedOptions)
-    const operation = initialize(normalizedOptions, overallDeadlineMs)
+    const operation = new Promise<void>(resolve => setImmediate(resolve))
+      .then(() => {
+        if (client.getInitPromise() !== operation) return undefined
+        if (isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped') return undefined
+        return initialize(normalizedOptions, overallDeadlineMs)
+      })
+      .catch(() => undefined)
       .finally(() => {
+        if (client.getInitPromise() !== operation) return
         client.clearPendingIdentity()
         client.setInitPromise(null)
       })
@@ -172,8 +179,10 @@ export async function init(options?: string | Partial<SDKInitOptions> | Record<s
   try {
     return await operation
   } finally {
-    client.clearPendingIdentity()
-    client.setInitPromise(null)
+    if (client.getInitPromise() === operation) {
+      client.clearPendingIdentity()
+      client.setInitPromise(null)
+    }
   }
 }
 
@@ -185,6 +194,17 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
   client.setOptions(options)
   client.initBreadcrumbs(100)
   client.setState('initializing')
+
+  const stopped = () => isSDKShuttingDown() || client.getState() !== 'initializing' || client.options !== options
+  const coldBootstrap = await prepareBootstrap(stopped)
+  if (stopped()) return undefined
+  registerBootstrapAutoInstrumentations()
+  // The first fetch can synchronously load Node's HTTP client. Let timers
+  // and pending application I/O run after installing the cold hooks.
+  if (coldBootstrap) {
+    await new Promise<void>(resolve => setImmediate(resolve))
+    if (stopped()) return undefined
+  }
 
   logger.info('Telemetry initialization started', {
     endpoint: '/v1/init',
@@ -203,8 +223,10 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
       initRetries: options.initRetries,
     })
 
+    let timedOut = false
     const timeoutPromise = new Promise<never>((_, reject) => {
       timeoutTimer = setTimeout(() => {
+        timedOut = true
         reject(
           new SDKError('Control-plane request timed out', 'NETWORK_ERROR', {
             reason: 'timeout',
@@ -217,11 +239,13 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
 
     const startupPromise = (async () => {
       const response = await remoteClient.initialize()
-      if (isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped') {
+      const cancelled = () => timedOut || isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped'
+      if (cancelled()) {
         return undefined
       }
-      return await activateSDK(remoteClient, response, options, 'cold_start')
+      return await activateSDK(remoteClient, response, options, 'cold_start', cancelled)
     })()
+    startupPromise.catch(() => undefined)
 
     return await Promise.race([startupPromise, timeoutPromise])
   } catch (error) {
@@ -241,13 +265,17 @@ export async function activateSDK(
   response: InitResponse,
   options: SDKInitOptions,
   mode: 'cold_start' | 'recovery' | 'manual' = 'cold_start',
+  isCancelled?: () => boolean,
 ): Promise<Readonly<RemoteConfigResponse> | undefined> {
   const logger = getLogger()
   const manager = ConfigManager.getInstance()
 
-  if (isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped') {
-    return undefined
-  }
+  // A deadline can reset the singleton while a plugin or detector is pending.
+  // Never let the previous activation install hooks into its replacement.
+  const cancelled = () => isCancelled?.() || isSDKShuttingDown()
+    || client.getState() === 'stopping' || client.getState() === 'stopped'
+    || ConfigManager.getCurrent() !== manager
+  if (cancelled()) return undefined
 
   try {
     assertRemoteConfig(response.config)
@@ -285,6 +313,7 @@ export async function activateSDK(
       undefined,
       config.limits,
     )
+    if (cancelled()) return undefined
     if (config.killswitches.disableTransport || config.killswitches.disableSDK) transportRouter.disable()
 
     killswitchEngine.registerSubsystem('disableTransport', {
@@ -316,6 +345,7 @@ export async function activateSDK(
     eventQueue.configure(config.limits.maxQueueSize)
 
     if (options.plugins?.length) await initializePlugins(options.plugins, config, client.metadata)
+    if (cancelled()) return undefined
     const eventProcessors = options.eventProcessors ?? []
     if (eventProcessors.length > MAX_EVENT_PROCESSORS) {
       logger.warn('Ignoring event processors beyond the configured maximum', {
@@ -337,6 +367,7 @@ export async function activateSDK(
     if (options.handleSignals !== false) {
       registerSignalHandlers()
     }
+    getSessionManager()
     errorDeduplicator.start()
     metricsRegistry.start()
     configureAdaptivePressure(config)
@@ -346,12 +377,17 @@ export async function activateSDK(
     const payloadScrubberPromise = configurePayloadScrubber(config)
     void payloadScrubberPromise.catch(() => {})
 
-    const resources = detectResources(client.metadata.sdkVersion)
+    const resources = await detectResourcesAsync(client.metadata.sdkVersion, fetch, {
+      enabled: options.resourceDetection?.cloudMetadata !== false && !client.resource?.['cloud.region'],
+      timeoutMs: options.resourceDetection?.timeoutMs ?? 300,
+    })
+    if (cancelled()) return undefined
+    client.setDetectedResource(sanitizeResourceAttributes(resources))
 
     const startTracing = async (): Promise<void> => {
       const active = manager.getConfig()
       if (active.killswitches.disableTracing) return
-      initTracer(active, resources)
+      initTracer(active, (client.resource ?? resources) as ResourceAttributes)
       registerAutoInstrumentations()
       await waitForPendingInstrumentations()
     }
@@ -361,10 +397,11 @@ export async function activateSDK(
     }
 
     await featureController.register('tracing', startTracing, stopTracing)
+    if (cancelled()) return undefined
     killswitchEngine.registerSubsystem('disableTracing', {
       shutdown: stopTracing,
       startup: () => {
-        if (featureController.isEnabled('tracing')) startTracing()
+        if (featureController.isEnabled('tracing')) return startTracing()
       },
     })
 
@@ -382,7 +419,7 @@ export async function activateSDK(
           percentiles: [50, 75, 90, 95, 99],
           cardinalityLimit: active.metrics?.cardinalityLimit ?? 2_000,
         },
-        resources,
+        (client.resource ?? resources) as ResourceAttributes,
       )
     }
     RuntimeMetricsSubsystem.getInstance().configure(config)
@@ -391,6 +428,7 @@ export async function activateSDK(
       await otelMetrics.shutdown()
     }
     await featureController.register('metrics', startMetrics, stopMetrics)
+    if (cancelled()) return undefined
     killswitchEngine.registerSubsystem('disableMetrics', {
       shutdown: stopMetrics,
       startup: () => {
@@ -406,6 +444,7 @@ export async function activateSDK(
       },
       () => resetGlobalErrorHandlers(),
     )
+    if (cancelled()) return undefined
     killswitchEngine.registerSubsystem('disableErrors', {
       shutdown: () => resetGlobalErrorHandlers(),
       startup: () => {
@@ -426,6 +465,7 @@ export async function activateSDK(
       },
       () => LoggingSubsystem.reset(),
     )
+    if (cancelled()) return undefined
     killswitchEngine.registerSubsystem('disableLogs', {
       shutdown: () => LoggingSubsystem.getInstance()?.stop(),
       startup: () => {
@@ -451,6 +491,7 @@ export async function activateSDK(
         ProfilingSubsystem.reset()
       },
     )
+    if (cancelled()) return undefined
     killswitchEngine.registerSubsystem('disableProfiling', {
       shutdown: async () => { await ProfilingSubsystem.getInstance()?.stop() },
       startup: async () => {
@@ -464,6 +505,7 @@ export async function activateSDK(
       () => CronSubsystem.reset(),
     )
 
+    if (cancelled()) return undefined
     manager.setApplier(new ConfigApplier({
       identity: async ({ previous, current }) => {
         client.applyRemoteIdentity(current)
@@ -475,7 +517,7 @@ export async function activateSDK(
         if (previous.features.tracing && current.features.tracing
           && !previous.killswitches.disableTracing && !current.killswitches.disableTracing) {
           await stopTracing()
-          startTracing()
+          await startTracing()
         }
         if (previous.features.metrics && current.features.metrics
           && !previous.killswitches.disableMetrics && !current.killswitches.disableMetrics) {
@@ -565,7 +607,7 @@ export async function activateSDK(
       },
       offlineQueue: ({ current }) => {
         if (options.offlineQueue !== false && typeof options.offlineQueue !== 'object') {
-          persistentStorage.configure({
+          persistentStorage.updateLimits({
             enabled: current.offlineQueue?.enabled ?? true,
             maxFileSizeBytes: current.offlineQueue?.maxFileSizeBytes,
             maxEvents: current.offlineQueue?.maxEvents,
@@ -597,19 +639,19 @@ export async function activateSDK(
 
     // Only now may capture paths leave the pre-init buffer.
     await payloadScrubberPromise
-    // Final shutdown check before marking initialized
-    if (isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped') {
-      return undefined
-    }
+    // Final shutdown/timeout check before marking initialized
+    if (cancelled()) return undefined
 
     const persistedEvents = await persistedEventsPromise
+    if (cancelled()) return undefined
     registerExitPersistenceHandler()
     client.markInitialized()
+    persistentStorage.watchVolume(events => replayBufferedEvents(events, transportRouter))
     filterBufferedEvents(config)
     // Do not make application readiness wait for queued network delivery. The
     // persistent store keeps replayed items durable until the server ACKs them.
     setImmediate(() => {
-      void replayBufferedEvents(persistedEvents).catch(error => {
+      void replayBufferedEvents(persistedEvents, transportRouter).catch(error => {
         logger.warn('Background offline event replay failed; events remain eligible for a later replay', { error })
       })
     })
@@ -629,6 +671,7 @@ export async function activateSDK(
     })
     return manager.getConfig()
   } catch (error) {
+    if (cancelled()) return undefined
     logger.error('Telemetry activation failed; entering dormant state', { error })
     await enterDormantState(error, options)
     return undefined
@@ -714,14 +757,18 @@ function filterBufferedEvents(config: Readonly<RemoteConfigResponse>): void {
   })
 }
 
-async function replayBufferedEvents(persisted: readonly unknown[]): Promise<void> {
-  const router = TransportRouter.getInstance()
+async function replayBufferedEvents(persisted: readonly unknown[], router: TransportRouter): Promise<void> {
+  if (TransportRouter.getInstance() !== router) return
   const killswitch = KillswitchEngine.getInstance()
 
   if (router && !killswitch?.isSDKDisabled() && persisted.length > 0) {
     let chunkCount = 0
+    let deferredCount = 0
     for (let index = 0; index < persisted.length; index++) {
-      if (isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped') return
+      // Yield before admission so full/disabled routes cannot skip this boundary
+      // via continue and monopolize the event loop while replaying old files.
+      if (index > 0 && index % 100 === 0) await new Promise<void>(resolve => setImmediate(resolve))
+      if (TransportRouter.getInstance() !== router || isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped') return
       const ev = persisted[index] as import('../types/event.js').SDKEvent | undefined
       if (ev && typeof ev === 'object' && 'type' in ev) {
         if (!router.send(ev)) {
@@ -730,10 +777,14 @@ async function replayBufferedEvents(persisted: readonly unknown[]): Promise<void
           // admission so startup can continue through large offline queues.
           await router.flushAll()
           if (!router.send(ev)) {
-            getLogger().warn('Offline event replay deferred because the transport queue is full', {
-              eventId: ev.eventId,
-              eventType: ev.type,
-            })
+            deferredCount++
+            if (deferredCount === 1 || deferredCount % 1000 === 0) {
+              getLogger().warn('Offline event replay deferred because the transport queue is full', {
+                eventId: ev.eventId,
+                eventType: ev.type,
+                deferredCount,
+              })
+            }
             continue
           }
         }
@@ -743,13 +794,10 @@ async function replayBufferedEvents(persisted: readonly unknown[]): Promise<void
         await router.flushAll()
         chunkCount = 0
       }
-      if ((index + 1) % 100 === 0) {
-        await new Promise<void>(resolve => setImmediate(resolve))
-      }
     }
   }
 
-  if (isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped') return
+  if (TransportRouter.getInstance() !== router || isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped') return
   const buffered = eventQueue.drainAll()
   for (let index = 0; index < buffered.length; index++) {
     const accepted = processEvent(buffered[index] as import('../types/event.js').SDKEvent)

@@ -49,13 +49,16 @@ __export(internals_exports, {
   assertRemoteConfig: () => import_config_validator.assertRemoteConfig,
   classifyError: () => import_error_classifier.classifyError,
   client: () => import_client.client,
+  createPinoHooks: () => import_pino.createPinoHooks,
   createPinoStream: () => import_pino.createPinoStream,
   createWinstonTransport: () => import_winston.createWinstonTransport,
   detectOtelResource: () => import_resource_detector.detectOtelResource,
   detectResources: () => import_resource_detector.detectResources,
+  detectResourcesAsync: () => import_resource_detector.detectResourcesAsync,
   diffConfigs: () => import_config_differ.diffConfigs,
   enqueueEvent: () => import_event_pipeline.enqueueEvent,
   errorDeduplicator: () => import_deduplicator.errorDeduplicator,
+  getAsyncHookStats: () => import_observe_async_result.getAsyncHookStats,
   getLogFormat: () => import_logger.getLogFormat,
   getLogger: () => import_logger.getLogger,
   getLoggerWriterStats: () => import_logger.getLoggerWriterStats,
@@ -112,6 +115,7 @@ var import_logger = require("./utils/logger.js");
 var import_logging_subsystem2 = require("./subsystems/logging-subsystem.js");
 var import_winston = require("./instrumentation/winston.js");
 var import_pino = require("./instrumentation/pino.js");
+var import_observe_async_result = require("./utils/observe-async-result.js");
 var import_config = require("./types/config.js");
 var import_runtime_metrics_subsystem = require("./subsystems/runtime-metrics-subsystem.js");
 // Annotate the CommonJS export names for ESM import in node:
@@ -147,13 +151,16 @@ var import_runtime_metrics_subsystem = require("./subsystems/runtime-metrics-sub
   assertRemoteConfig,
   classifyError,
   client,
+  createPinoHooks,
   createPinoStream,
   createWinstonTransport,
   detectOtelResource,
   detectResources,
+  detectResourcesAsync,
   diffConfigs,
   enqueueEvent,
   errorDeduplicator,
+  getAsyncHookStats,
   getLogFormat,
   getLogger,
   getLoggerWriterStats,

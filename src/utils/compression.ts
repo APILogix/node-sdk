@@ -40,6 +40,10 @@ export async function compress(
   data: Buffer | string | Uint8Array,
   algorithm: CompressionAlgorithm
 ): Promise<{ buffer: Buffer; algorithm: CompressionAlgorithm; originalSize: number; compressedSize: number }> {
+  let fallbackStr = ''
+  if (data != null && typeof data !== 'string' && !Buffer.isBuffer(data) && !(data instanceof Uint8Array)) {
+    try { fallbackStr = String(data) } catch { fallbackStr = '' }
+  }
   const buf = Buffer.isBuffer(data)
     ? data
     : typeof data === 'string'
@@ -48,7 +52,7 @@ export async function compress(
         ? Buffer.from(data.buffer, data.byteOffset, data.byteLength)
         : data == null
           ? Buffer.alloc(0)
-          : Buffer.from(String(data))
+          : Buffer.from(fallbackStr, 'utf8')
 
   const originalSize = buf.length
 

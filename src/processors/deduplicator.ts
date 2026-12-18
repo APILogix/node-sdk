@@ -86,32 +86,35 @@ class ErrorDeduplicator {
   }
 
   /**
-   * Check if an error fingerprint should be suppressed.
-   * Returns true if the error is a duplicate within the suppression window.
-   *
-   * Map insertion order is preserved by ECMAScript spec, so we can rely on
-   * `entries.keys().next()` to give us the oldest entry (insertion order),
-   * which correlates closely with `lastSeen` because we re-insert on
-   * window expiry. This makes eviction O(k) instead of O(n log n).
+   * Check if an error fingerprint should be suppressed and track occurrence counts.
    */
-  isDuplicate(fingerprint: string): boolean {
+  checkDuplicate(fingerprint: string): { isDuplicate: boolean; occurrenceCount: number } {
     const now = epochMs()
     const existing = this.entries.get(fingerprint) // automatically moves to back
 
     if (!existing) {
       this.entries.set(fingerprint, { firstSeen: now, lastSeen: now, count: 1 })
-      return false
+      return { isDuplicate: false, occurrenceCount: 1 }
     }
 
     if (now - existing.firstSeen > this.suppressionWindowMs) {
+      const prevCount = existing.count
       this.entries.set(fingerprint, { firstSeen: now, lastSeen: now, count: 1 })
-      return false
+      return { isDuplicate: false, occurrenceCount: prevCount }
     }
 
     existing.lastSeen = now
     existing.count += 1
     this.suppressedCount += 1
-    return true
+    return { isDuplicate: true, occurrenceCount: existing.count }
+  }
+
+  /**
+   * Check if an error fingerprint should be suppressed.
+   * Returns true if the error is a duplicate within the suppression window.
+   */
+  isDuplicate(fingerprint: string): boolean {
+    return this.checkDuplicate(fingerprint).isDuplicate
   }
 
   delete(fingerprint: string): boolean {

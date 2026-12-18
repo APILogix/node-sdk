@@ -1,5 +1,5 @@
-const { pathToFileURL } = require('node:url');
 "use strict";
+const { pathToFileURL } = require('node:url');
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -103,7 +103,9 @@ function patchPgPoolConnectOnce(force = true) {
           callback(err, client, release);
         });
       }
-      return origConnect.call(this).then(
+      const connectResult = origConnect.call(this);
+      if (!connectResult || typeof connectResult.then !== "function") return connectResult;
+      return connectResult.then(
         (client) => {
           const endHr = process.hrtime.bigint();
           const durationMs = Number(endHr - startHr) / 1e6;

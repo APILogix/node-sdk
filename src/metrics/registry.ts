@@ -81,6 +81,7 @@ class MetricsRegistry {
     private readonly defaultMaxCardinality: number
     private initialized = false
     private totalFlushed = 0
+    private totalRecorded = 0
     private totalDropped = 0
     private registeredMetrics = new Set<string>()
 
@@ -122,7 +123,7 @@ class MetricsRegistry {
 
         if (otelMetrics.isInitialized()) {
             otelMetrics.recordHistogram(name, value, sanitized, options.unit)
-            this.totalFlushed++
+            this.totalRecorded++
         } else {
             getLogger().debug('Histogram recorded but OTel metrics not initialized', { name })
         }
@@ -147,7 +148,7 @@ class MetricsRegistry {
 
         if (otelMetrics.isInitialized()) {
             otelMetrics.incrementCounter(name, value, sanitized, options.unit)
-            this.totalFlushed++
+            this.totalRecorded++
         }
     }
 
@@ -170,7 +171,7 @@ class MetricsRegistry {
 
         if (otelMetrics.isInitialized()) {
             otelMetrics.addUpDownCounter(name, value, sanitized, options.unit)
-            this.totalFlushed++
+            this.totalRecorded++
         }
     }
 
@@ -193,7 +194,7 @@ class MetricsRegistry {
 
         if (otelMetrics.isInitialized()) {
             otelMetrics.setGauge(name, value, sanitized, options.unit)
-            this.totalFlushed++
+            this.totalRecorded++
         }
     }
 
@@ -204,6 +205,7 @@ class MetricsRegistry {
         if (otelMetrics.isInitialized()) {
             try {
                 await otelMetrics.flush(internalTelemetry)
+                this.totalFlushed++
             } catch {
                 // Best-effort: the next normal flush cycle will retry.
             }
@@ -214,6 +216,7 @@ class MetricsRegistry {
         initialized: boolean
         registeredMetrics: number
         totalFlushed: number
+        totalRecorded: number
         totalDropped: number
         cardinalityStats: ReturnType<typeof cardinalityGovernor.getStats>
         otelStats?: {
@@ -228,6 +231,7 @@ class MetricsRegistry {
             initialized: this.initialized,
             registeredMetrics: this.registeredMetrics.size,
             totalFlushed: this.totalFlushed,
+            totalRecorded: this.totalRecorded,
             totalDropped: this.totalDropped,
             cardinalityStats: cardinalityGovernor.getStats(),
             otelStats: otelStats.initialized
@@ -244,6 +248,7 @@ class MetricsRegistry {
     reset(): void {
         this.registeredMetrics.clear()
         this.totalFlushed = 0
+        this.totalRecorded = 0
         this.totalDropped = 0
         cardinalityGovernor.reset()
     }

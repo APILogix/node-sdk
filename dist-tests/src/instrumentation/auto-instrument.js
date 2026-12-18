@@ -23,6 +23,8 @@
 // ─── Lightweight SDK-internal imports only (no OTel packages) ───────────────
 // These are fast to load and needed for type safety and guard logic.
 import { createRequire } from 'node:module';
+import { checkNodeRuntime, requireWithDiagnostics } from '../utils/lazy-require.js';
+import { deferModuleInstrumentation } from './safe-wrapper.js';
 import { client } from '../core/client.js';
 import { getLogger } from '../utils/logger.js';
 import { ConfigManager } from '../core/config-manager.js';
@@ -41,7 +43,7 @@ import { SUPPRESS_INNER_HTTP_LYNKTRACE, SUPPRESS_INNER_HTTP } from './axios.js';
 // registerAutoInstrumentations() is actually called — not at import time.
 const _req = createRequire(import.meta.url);
 function lazyRequire(specifier) {
-    return _req(specifier);
+    return requireWithDiagnostics(_req, specifier);
 }
 // Lazy access to OTel API & Instrumentations
 function getRegisterInstrumentations() {
@@ -393,6 +395,7 @@ function resolveInstrumentationOptions() {
     const grpcEnabled = isPluginActive('grpc');
     const nestjsEnabled = isPluginActive('nestjs');
     const dnsEnabled = isPluginActive('dns', false);
+    const nodemailerEnabled = isPluginActive('nodemailer');
     return {
         http: httpEnabled && automaticTracingAllowed,
         https: httpsEnabled && automaticTracingAllowed,
@@ -442,6 +445,7 @@ function resolveInstrumentationOptions() {
         grpc: grpcEnabled && automaticTracingAllowed,
         nestjs: nestjsEnabled && automaticTracingAllowed,
         dns: dnsEnabled && automaticTracingAllowed,
+        nodemailer: nodemailerEnabled && automaticTracingAllowed,
         eventEmitterPatch: eventEmitterPatchEnabled && contextBindingAllowed,
         fastifyConfig: {
             captureHooks: fastifyConfig.captureHooks,
@@ -449,6 +453,52 @@ function resolveInstrumentationOptions() {
         },
         captureConfig,
     };
+}
+// Ordinary init can yield between cold module loads. Keep the explicit preload
+// synchronous, and install the hooks together so no partial registry is visible.
+// Load the SDK adapters before the ESM interceptor can wrap their own imports.
+let adaptersLoaded = false;
+export async function prepareBootstrap(cancelled) {
+    const g = getGlobalState();
+    if (adaptersLoaded || !checkNodeRuntime() || g[INSTRUMENTATION_GUARD] || g[INSTRUMENTATION_GUARD_LEGACY])
+        return false;
+    // pg imports the SDK tracer. Use the existing ESM module graph instead of
+    // synchronously traversing it again through createRequire.
+    try {
+        _pgMod ??= await import('./pg.js');
+    }
+    catch { /* retry at registration */ }
+    await new Promise(resolve => setImmediate(resolve));
+    let slice = performance.now();
+    for (const load of [
+        getRegisterInstrumentations, getHttpInstrumentation, getExpressInstrumentation,
+        getFastifyOtelInstrumentation, getUndiciInstrumentation, getGraphqlMod,
+        getPrismaMod, getMongodbMod, getMongooseMod, getRedisMod, getBullmqMod,
+        getMysqlMod, getNodemailerMod, getNestjsMod, getDynamodbMod, getCassandraMod,
+        getElasticsearchMod, getMssqlMod, getSqliteMod, getTypeormMod, getDrizzleMod,
+        getMikroOrmMod, getSequelizeMod, getKnexMod, getKafkaMod, getAmqplibMod,
+        getSqsSnsMod, getPubsubMod, getGrpcMod, getDnsMod,
+    ]) {
+        if (cancelled())
+            return false;
+        try {
+            load();
+        }
+        catch { /* Registration reports individual adapter failures. */ }
+        if (performance.now() - slice >= 8) {
+            await new Promise(resolve => setImmediate(resolve));
+            slice = performance.now();
+        }
+    }
+    if (cancelled())
+        return false;
+    try {
+        registerEsmLoaderHooks();
+    }
+    catch { /* registration retries below */ }
+    await new Promise(resolve => setImmediate(resolve));
+    adaptersLoaded = true;
+    return true;
 }
 function isModuleAlreadyInstrumented(name) {
     try {
@@ -469,7 +519,7 @@ function isModuleAlreadyInstrumented(name) {
         }
         if (name === 'express') {
             if (typeof require !== 'undefined' && require.cache) {
-                const expPath = Object.keys(require.cache).find(k => k.includes('express/lib/application.js'));
+                const expPath = Object.keys(require.cache).find(k => k.replace(/\\/g, '/').includes('express/lib/application.js'));
                 if (expPath) {
                     const app = require.cache[expPath]?.exports;
                     if (app?.use?.__wrapped || app?.handle?.__wrapped)
@@ -558,44 +608,6 @@ function createHttpInstrumentationInstance(httpEnabled, httpsEnabled) {
                     span.setAttribute('lynktrace.http.socket_state', 'destroyed');
                     span.setAttribute('pulse.http.socket_state', 'destroyed');
                 }
-                // P0.3: Root HTTP Server Span Lifecycle Coordination
-                // Ensure root HTTP server span remains open until all request-scoped async operations
-                // (database queries, external calls, async route handler continuation) complete.
-                const spanAny = span;
-                const isServerSpan = spanAny['kind'] === SpanKind.SERVER || (!('getHeader' in request) && 'socket' in request);
-                if (isServerSpan && typeof span.end === 'function') {
-                    const ctx = span.spanContext();
-                    const traceId = ctx?.traceId;
-                    if (traceId) {
-                        const originalEnd = span.end.bind(span);
-                        let ended = false;
-                        span.end = function lynktraceInterceptedRootSpanEnd(...args) {
-                            if (ended)
-                                return;
-                            const aggregator = getTraceAggregator();
-                            const activeCount = aggregator.getActiveSpanCount(traceId);
-                            const executeEnd = (delayed = false) => {
-                                if (ended)
-                                    return;
-                                ended = true;
-                                // If delayed waiting for active children, omit stale responseEndTime in args
-                                // so OpenTelemetry stamps the actual current monotonic timestamp.
-                                if (delayed) {
-                                    originalEnd.apply(this);
-                                }
-                                else {
-                                    originalEnd.apply(this, args.length > 0 ? args : undefined);
-                                }
-                            };
-                            if (activeCount > 1) {
-                                aggregator.waitForActiveChildren(traceId, () => executeEnd(true), 10000);
-                            }
-                            else {
-                                executeEnd(false);
-                            }
-                        };
-                    }
-                }
             }
             catch {
                 // Never crash from a hook — isolated by design
@@ -665,6 +677,8 @@ function createUndiciInstrumentationInstance() {
  * Upgrades bootstrap hooks in-place without unregistering or losing loaded module monkey-patches.
  */
 export function registerAutoInstrumentations() {
+    if (!checkNodeRuntime())
+        return;
     const g = getGlobalState();
     const isGuarded = (g[INSTRUMENTATION_GUARD] || g[INSTRUMENTATION_GUARD_LEGACY]) && !(g[BOOTSTRAP_GUARD] || g[BOOTSTRAP_GUARD_LEGACY]);
     if (isGuarded)
@@ -692,11 +706,21 @@ export function registerAutoInstrumentations() {
                 catch { }
             }
             // 2. Reflect enabled/disabled status from remote config
-            const isEnabled = name === 'mongoose'
-                ? Boolean(resolved.mongodb)
-                : name === 'ioredis'
-                    ? Boolean(resolved.redis)
-                    : Boolean(resolved[name]);
+            const isEnabled = name === 'http'
+                ? Boolean(resolved.http || resolved.https)
+                : name === 'mongoose'
+                    ? Boolean(resolved.mongodb)
+                    : name === 'ioredis'
+                        ? Boolean(resolved.redis)
+                        : name === 'sqs_sns'
+                            ? Boolean(resolved.sqs || resolved.sns)
+                            : Boolean(resolved[name]);
+            if (name === 'sqs_sns' && typeof inst.updateConfig === 'function') {
+                try {
+                    inst.updateConfig(resolved.sqs, resolved.sns);
+                }
+                catch { }
+            }
             if (!isEnabled) {
                 if (typeof inst.disable === 'function') {
                     try {
@@ -707,7 +731,8 @@ export function registerAutoInstrumentations() {
                 }
             }
             else {
-                if (typeof inst.enable === 'function' && typeof inst.isEnabled === 'function' && !inst.isEnabled()) {
+                if (typeof inst.enable === 'function' &&
+                    (typeof inst.isEnabled !== 'function' || !inst.isEnabled())) {
                     try {
                         ;
                         inst.enable();
@@ -759,6 +784,10 @@ export function registerAutoInstrumentations() {
                 captureResponseData: resolved.captureConfig.response,
             }, resolved.captureConfig);
             if (axiosInstrumentation) {
+                if (!Array.isArray(g[TEARDOWN_REGISTRY])) {
+                    g[TEARDOWN_REGISTRY] = Array.isArray(g[TEARDOWN_REGISTRY_LEGACY]) ? g[TEARDOWN_REGISTRY_LEGACY] : [];
+                }
+                g[TEARDOWN_REGISTRY_LEGACY] = g[TEARDOWN_REGISTRY];
                 g[TEARDOWN_REGISTRY].push(axiosInstrumentation.teardown);
                 registry.axios = axiosInstrumentation;
                 pendingAsyncSetup = axiosInstrumentation.setup().catch((err) => {
@@ -767,9 +796,15 @@ export function registerAutoInstrumentations() {
             }
         }
         if (resolved.eventEmitterPatch) {
-            patchEventEmitter();
+            try {
+                patchEventEmitter();
+            }
+            catch { }
         }
-        installHttpLifecycleGuard();
+        try {
+            installHttpLifecycleGuard();
+        }
+        catch { }
         logger.info('Auto-instrumentations upgraded from bootstrap with remote config', {
             count: Object.keys(registry).length,
             mongodb: resolved.mongodb,
@@ -783,8 +818,14 @@ export function registerAutoInstrumentations() {
     g[INSTRUMENTATION_GUARD_LEGACY] = true;
     delete g[BOOTSTRAP_GUARD];
     delete g[BOOTSTRAP_GUARD_LEGACY];
-    g[TEARDOWN_REGISTRY] = [];
-    g[TEARDOWN_REGISTRY_LEGACY] = g[TEARDOWN_REGISTRY];
+    const existingTeardowns = [
+        ...(Array.isArray(g[TEARDOWN_REGISTRY]) ? g[TEARDOWN_REGISTRY] : []),
+        ...(Array.isArray(g[TEARDOWN_REGISTRY_LEGACY]) && g[TEARDOWN_REGISTRY_LEGACY] !== g[TEARDOWN_REGISTRY]
+            ? g[TEARDOWN_REGISTRY_LEGACY]
+            : []),
+    ];
+    g[TEARDOWN_REGISTRY] = existingTeardowns;
+    g[TEARDOWN_REGISTRY_LEGACY] = existingTeardowns;
     try {
         registerEsmLoaderHooks();
     }
@@ -801,9 +842,15 @@ export function registerAutoInstrumentations() {
             const inst = factory();
             if (inst)
                 registry[name] = inst;
+            else {
+                const stop = deferModuleInstrumentation(name, factory, () => { });
+                g[TEARDOWN_REGISTRY].push(stop);
+                if (stop.isEnabled)
+                    registry[name] = stop;
+            }
         }
         catch (err) {
-            logger.debug(`Auto-instrumentation creation skipped for ${name}`, { error: String(err) });
+            logger.error(`[AutoInstrument] Failed to register auto-instrumentation '${name}': ${err?.message}`, { instrumentation: name, error: err, nodeVersion: process.version });
         }
     };
     if (resolved.http || resolved.https) {
@@ -868,7 +915,9 @@ export function registerAutoInstrumentations() {
     if (resolved.mysql2) {
         safeRegister('mysql2', () => getMysqlMod().createMySQLInstrumentation(true, { captureQueries: resolved.mysql2Config.captureQueries }, resolved.captureConfig));
     }
-    safeRegister('nodemailer', () => getNodemailerMod().createNodemailerInstrumentation(true, {}, resolved.captureConfig));
+    if (resolved.nodemailer) {
+        safeRegister('nodemailer', () => getNodemailerMod().createNodemailerInstrumentation(true, {}, resolved.captureConfig));
+    }
     if (resolved.dynamodb) {
         safeRegister('dynamodb', () => getDynamodbMod().createDynamoDBInstrumentation(true, resolved.dynamodbConfig, resolved.captureConfig));
     }
@@ -975,6 +1024,8 @@ export function registerAutoInstrumentations() {
  *   importing `@lynktrace/node` can never crash host application startup.
  */
 export function registerBootstrapAutoInstrumentations() {
+    if (!checkNodeRuntime())
+        return;
     const g = getGlobalState();
     if (g[INSTRUMENTATION_GUARD] || g[INSTRUMENTATION_GUARD_LEGACY])
         return;
@@ -1010,9 +1061,15 @@ export function registerBootstrapAutoInstrumentations() {
                 const inst = factory();
                 if (inst)
                     registry[name] = inst;
+                else {
+                    const stop = deferModuleInstrumentation(name, factory, () => { });
+                    g[TEARDOWN_REGISTRY].push(stop);
+                    if (stop.isEnabled)
+                        registry[name] = stop;
+                }
             }
             catch (err) {
-                logger.debug(`Bootstrap auto-instrumentation skipped for ${name}`, { error: String(err) });
+                logger.error(`[AutoInstrument] Failed to register bootstrap auto-instrumentation '${name}': ${err?.message}`, { instrumentation: name, error: err, nodeVersion: process.version });
             }
         };
         safeRegister('http', () => createHttpInstrumentationInstance(true, true));

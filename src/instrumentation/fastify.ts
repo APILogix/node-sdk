@@ -223,10 +223,17 @@ export function lynktraceFastifyPlugin(
       }
       request.pulse = request.lynktrace
 
+      let doneCalled = false
+      const safeHookDone = () => {
+        if (doneCalled) return
+        doneCalled = true
+        hookDone()
+      }
+
       const runHook = () => {
         withContext(store, () => {
-          attachRequestContextToActiveSpan(store)
-          hookDone()
+          try { attachRequestContextToActiveSpan(store) } catch {}
+          safeHookDone()
         })
       }
 
@@ -248,17 +255,28 @@ export function lynktraceFastifyPlugin(
       return
     }
 
+    let doneCalled = false
+    const safeHookDone = () => {
+      if (doneCalled) return
+      doneCalled = true
+      hookDone()
+    }
+
     const runInScope = () => {
       withContext(state.store, () => {
-        attachRequestContextToActiveSpan(state.store)
-        hookDone()
+        try { attachRequestContextToActiveSpan(state.store) } catch {}
+        safeHookDone()
       })
     }
 
-    if (state.createdServerSpan && state.activeSpan) {
-      context.with(trace.setSpan(context.active(), state.activeSpan), runInScope)
-    } else {
-      runInScope()
+    try {
+      if (state.createdServerSpan && state.activeSpan) {
+        context.with(trace.setSpan(context.active(), state.activeSpan), runInScope)
+      } else {
+        runInScope()
+      }
+    } catch {
+      safeHookDone()
     }
   })
 
@@ -296,148 +314,159 @@ export function lynktraceFastifyPlugin(
   })
 
   fastify.addHook('preSerialization', (request, reply, payload, hookDone) => {
-    const state = request.lynktrace ?? request.pulse
-    if (state) {
-      const actualStatusCode = (payload as unknown as { statusCode?: number })?.statusCode
-        ?? reply.statusCode
-        ?? reply.raw?.statusCode
-        ?? 200
-      if (shouldCaptureFastifyError(actualStatusCode, payload instanceof Error, options.captureValidationErrors === true)
-        && (payload instanceof Error || (payload && typeof payload === 'object' && (payload as Record<string, unknown>).message))) {
-        withContext(state.store, () => {
-          try {
-            if (state.store.extra) {
-              ;(state.store.extra as Record<string, unknown>).mechanism = 'fastify.onError'
-              ;(state.store.extra as Record<string, unknown>).handled = true
-              ;(state.store.extra as Record<string, unknown>).statusCode = actualStatusCode
-              ;(state.store.extra as Record<string, unknown>).getStatusCode = () => actualStatusCode
-              ;(state.store.extra as Record<string, unknown>).fastifyErrorCaptured = true
+    try {
+      const state = request.lynktrace ?? request.pulse
+      if (state) {
+        const actualStatusCode = (payload as unknown as { statusCode?: number })?.statusCode
+          ?? reply.statusCode
+          ?? reply.raw?.statusCode
+          ?? 200
+        if (shouldCaptureFastifyError(actualStatusCode, payload instanceof Error, options.captureValidationErrors === true)
+          && (payload instanceof Error || (payload && typeof payload === 'object' && (payload as Record<string, unknown>).message))) {
+          withContext(state.store, () => {
+            try {
+              if (state.store.extra) {
+                ;(state.store.extra as Record<string, unknown>).mechanism = 'fastify.onError'
+                ;(state.store.extra as Record<string, unknown>).handled = true
+                ;(state.store.extra as Record<string, unknown>).statusCode = actualStatusCode
+                ;(state.store.extra as Record<string, unknown>).getStatusCode = () => actualStatusCode
+                ;(state.store.extra as Record<string, unknown>).fastifyErrorCaptured = true
+              }
+              attachRequestContextToActiveSpan(state.store)
+              captureException(payload instanceof Error ? payload : new Error(String((payload as Record<string, unknown>).message)))
+            } catch (err) {
+              getLogger().error('lynktraceFastifyPlugin preSerialization error capture failed', { error: err })
             }
-            attachRequestContextToActiveSpan(state.store)
-            captureException(payload instanceof Error ? payload : new Error(String((payload as Record<string, unknown>).message)))
-          } catch (err) {
-            getLogger().error('lynktraceFastifyPlugin preSerialization error capture failed', { error: err })
-          }
-        })
+          })
+        }
       }
-    }
+    } catch {}
     hookDone(null, payload)
   })
 
   fastify.addHook('onError', (request, reply, error, hookDone) => {
-    const state = request.lynktrace ?? request.pulse
-    if (!state) {
-      if (typeof hookDone === 'function') hookDone()
-      return
-    }
-
-    const errStatusCode = (error as unknown as { statusCode?: number; status?: number })?.statusCode
-      ?? (error as unknown as { statusCode?: number; status?: number })?.status
-      ?? (reply.statusCode && reply.statusCode !== 200 ? reply.statusCode : undefined)
-      ?? (reply.raw?.statusCode && reply.raw.statusCode !== 200 ? reply.raw.statusCode : undefined)
-      ?? 500
-
-    if (!shouldCaptureFastifyError(errStatusCode, true, options.captureValidationErrors === true)) {
-      hookDone()
-      return
-    }
-
-    withContext(state.store, () => {
-      try {
-        if (state.store.extra) {
-          ;(state.store.extra as Record<string, unknown>).mechanism = 'fastify.onError'
-          ;(state.store.extra as Record<string, unknown>).handled = true
-          ;(state.store.extra as Record<string, unknown>).statusCode = errStatusCode
-          ;(state.store.extra as Record<string, unknown>).getStatusCode = () => errStatusCode
-          ;(state.store.extra as Record<string, unknown>).fastifyErrorCaptured = true
-        }
-        attachRequestContextToActiveSpan(state.store)
-        captureException(error)
-        const currentActiveSpan = trace.getActiveSpan() ?? state.activeSpan
-        if (currentActiveSpan) {
-          try {
-            currentActiveSpan.recordException(error)
-            currentActiveSpan.setStatus({ code: SpanStatusCode.ERROR, message: error.message })
-          } catch { /* fail-open */ }
-        }
-      } catch (err) {
-        getLogger().error('lynktraceFastifyPlugin error capture failed', { error: err })
+    try {
+      const state = request.lynktrace ?? request.pulse
+      if (!state) {
+        if (typeof hookDone === 'function') hookDone()
+        return
       }
-      if (typeof hookDone === 'function') hookDone()
-    })
+
+      const errStatusCode = (error as unknown as { statusCode?: number; status?: number })?.statusCode
+        ?? (error as unknown as { statusCode?: number; status?: number })?.status
+        ?? (reply.statusCode && reply.statusCode !== 200 ? reply.statusCode : undefined)
+        ?? (reply.raw?.statusCode && reply.raw.statusCode !== 200 ? reply.raw.statusCode : undefined)
+        ?? 500
+
+      if (!shouldCaptureFastifyError(errStatusCode, true, options.captureValidationErrors === true)) {
+        if (typeof hookDone === 'function') hookDone()
+        return
+      }
+
+      withContext(state.store, () => {
+        try {
+          if (state.store.extra) {
+            ;(state.store.extra as Record<string, unknown>).mechanism = 'fastify.onError'
+            ;(state.store.extra as Record<string, unknown>).handled = true
+            ;(state.store.extra as Record<string, unknown>).statusCode = errStatusCode
+            ;(state.store.extra as Record<string, unknown>).getStatusCode = () => errStatusCode
+            ;(state.store.extra as Record<string, unknown>).fastifyErrorCaptured = true
+          }
+          attachRequestContextToActiveSpan(state.store)
+          captureException(error)
+          const currentActiveSpan = trace.getActiveSpan() ?? state.activeSpan
+          if (currentActiveSpan) {
+            try {
+              currentActiveSpan.recordException(error)
+              currentActiveSpan.setStatus({ code: SpanStatusCode.ERROR, message: error?.message ?? String(error) })
+            } catch { /* fail-open */ }
+          }
+        } catch (err) {
+          getLogger().error('lynktraceFastifyPlugin error capture failed', { error: err })
+        }
+      })
+    } catch {}
+    if (typeof hookDone === 'function') hookDone()
   })
 
   fastify.addHook('onSend', (request, reply, payload, hookDone) => {
-    const state = request.lynktrace ?? request.pulse
-    const statusCode = reply.statusCode ?? reply.raw?.statusCode ?? 200
+    try {
+      const state = request.lynktrace ?? request.pulse
+      const statusCode = reply.statusCode ?? reply.raw?.statusCode ?? 200
 
-    // BUG-18: Fast-path for non-error responses (< 400).
-    // Avoid expensive Buffer stringification and JSON.parse on every 200 OK.
-    if (statusCode < 400 && !(payload instanceof Error)) {
-      hookDone(null, payload)
-      return
-    }
+      // BUG-18: Fast-path for non-error responses (< 400).
+      // Avoid expensive Buffer stringification and JSON.parse on every 200 OK.
+      if (statusCode < 400 && !(payload instanceof Error)) {
+        hookDone(null, payload)
+        return
+      }
 
-    if (state && !(state.store.extra as Record<string, unknown> | undefined)?.['fastifyErrorCaptured']) {
-      let errToCapture: Error | null = null
-      let effectiveStatusCode = statusCode
+      if (state && !(state.store.extra as Record<string, unknown> | undefined)?.['fastifyErrorCaptured']) {
+        let errToCapture: Error | null = null
+        let effectiveStatusCode = statusCode
 
-      if (payload instanceof Error) {
-        errToCapture = payload
-        effectiveStatusCode = (payload as unknown as { statusCode?: number }).statusCode ?? effectiveStatusCode
-      } else {
-        let payloadStr = ''
-        if (typeof payload === 'string') {
-          payloadStr = payload
-        } else if (Buffer.isBuffer(payload)) {
-          payloadStr = payload.toString('utf8')
-        } else if (payload && typeof payload === 'object') {
-          const obj = payload as Record<string, unknown>
-          if (typeof obj['statusCode'] === 'number') {
-            effectiveStatusCode = obj['statusCode'] as number
+        if (payload instanceof Error) {
+          errToCapture = payload
+          effectiveStatusCode = (payload as unknown as { statusCode?: number }).statusCode ?? effectiveStatusCode
+        } else {
+          let payloadStr = ''
+          const MAX_ERROR_PAYLOAD_BYTES = 64 * 1024
+          if (typeof payload === 'string') {
+            if (payload.length <= MAX_ERROR_PAYLOAD_BYTES) {
+              payloadStr = payload
+            }
+          } else if (Buffer.isBuffer(payload)) {
+            if (payload.byteLength <= MAX_ERROR_PAYLOAD_BYTES) {
+              payloadStr = payload.toString('utf8')
+            }
+          } else if (payload && typeof payload === 'object') {
+            const obj = payload as Record<string, unknown>
+            if (typeof obj['statusCode'] === 'number') {
+              effectiveStatusCode = obj['statusCode'] as number
+            }
+            if (typeof obj['message'] === 'string' && effectiveStatusCode >= 400) {
+              errToCapture = new Error(String(obj['message']))
+            }
           }
-          if (typeof obj['message'] === 'string' && effectiveStatusCode >= 400) {
-            errToCapture = new Error(String(obj['message']))
+
+          if (payloadStr) {
+            try {
+              const parsed = JSON.parse(payloadStr) as Record<string, unknown>
+              if (parsed && typeof parsed === 'object') {
+                if (typeof parsed['statusCode'] === 'number') {
+                  effectiveStatusCode = parsed['statusCode'] as number
+                }
+                if (typeof parsed['message'] === 'string' && effectiveStatusCode >= 400) {
+                  errToCapture = new Error(parsed['message'] as string)
+                }
+              }
+            } catch {}
           }
         }
 
-        if (payloadStr) {
-          try {
-            const parsed = JSON.parse(payloadStr) as Record<string, unknown>
-            if (parsed && typeof parsed === 'object') {
-              if (typeof parsed['statusCode'] === 'number') {
-                effectiveStatusCode = parsed['statusCode'] as number
+        if (errToCapture && shouldCaptureFastifyError(
+          effectiveStatusCode,
+          payload instanceof Error,
+          options.captureValidationErrors === true,
+        )) {
+          withContext(state.store, () => {
+            try {
+              if (state.store.extra) {
+                ;(state.store.extra as Record<string, unknown>).mechanism = 'fastify.onError'
+                ;(state.store.extra as Record<string, unknown>).handled = true
+                ;(state.store.extra as Record<string, unknown>).statusCode = effectiveStatusCode
+                ;(state.store.extra as Record<string, unknown>).getStatusCode = () => effectiveStatusCode
+                ;(state.store.extra as Record<string, unknown>).fastifyErrorCaptured = true
               }
-              if (typeof parsed['message'] === 'string' && effectiveStatusCode >= 400) {
-                errToCapture = new Error(parsed['message'] as string)
-              }
+              attachRequestContextToActiveSpan(state.store)
+              captureException(errToCapture)
+            } catch (err) {
+              getLogger().error('lynktraceFastifyPlugin onSend error capture failed', { error: err })
             }
-          } catch {}
+          })
         }
       }
-
-      if (errToCapture && shouldCaptureFastifyError(
-        effectiveStatusCode,
-        payload instanceof Error,
-        options.captureValidationErrors === true,
-      )) {
-        withContext(state.store, () => {
-          try {
-            if (state.store.extra) {
-              ;(state.store.extra as Record<string, unknown>).mechanism = 'fastify.onError'
-              ;(state.store.extra as Record<string, unknown>).handled = true
-              ;(state.store.extra as Record<string, unknown>).statusCode = effectiveStatusCode
-              ;(state.store.extra as Record<string, unknown>).getStatusCode = () => effectiveStatusCode
-              ;(state.store.extra as Record<string, unknown>).fastifyErrorCaptured = true
-            }
-            attachRequestContextToActiveSpan(state.store)
-            captureException(errToCapture)
-          } catch (err) {
-            getLogger().error('lynktraceFastifyPlugin onSend error capture failed', { error: err })
-          }
-        })
-      }
-    }
+    } catch {}
     hookDone(null, payload)
   })
 
@@ -471,13 +500,14 @@ function captureFastifyCompletion(
   const route = normalizeRoute(request)
   const method = request.method
 
+  const reqUrl = String(request.url ?? '')
   // Release request/reply closure references from context extra (BUG-11)
   if (state.store.extra) {
     const extra = state.store.extra as Record<string, unknown>
     extra.statusCode = statusCode
     extra.getStatusCode = () => statusCode
     extra.getMethod = () => method
-    extra.getUrl = () => request.url
+    extra.getUrl = () => reqUrl
     extra.getRoute = () => route
   }
 
@@ -517,24 +547,10 @@ function captureFastifyCompletion(
   }
 
   if (state.createdServerSpan && state.activeSpan) {
-    const serverSpan = state.activeSpan
-    const traceId = serverSpan.spanContext().traceId
-    let ended = false
-    const endFastifySpan = () => {
-      if (ended) return
-      ended = true
-      try {
-        serverSpan.end()
-      } catch (endErr) {
-        getLogger().error('Failed to end Fastify server span', { error: endErr })
-      }
-    }
-
-    const aggregator = getTraceAggregator()
-    if (aggregator.getActiveSpanCount(traceId) > 1) {
-      aggregator.waitForActiveChildren(traceId, endFastifySpan, 10000)
-    } else {
-      endFastifySpan()
+    try {
+      state.activeSpan.end()
+    } catch (endErr) {
+      getLogger().error('Failed to end Fastify server span', { error: endErr })
     }
   }
 
@@ -544,11 +560,6 @@ function captureFastifyCompletion(
     withContext(state.store, () => {
       try {
         const bodySnapshot = captureBodySnapshot(rawBody, state.captureBody)
-        if (currentActiveSpan && bodySnapshot.bodySize !== undefined) {
-          try {
-            currentActiveSpan.setAttribute('http.request.body.size', bodySnapshot.bodySize)
-          } catch {}
-        }
 
         captureRequest({
           type: 'request',

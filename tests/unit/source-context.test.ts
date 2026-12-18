@@ -4,7 +4,7 @@ import { attachSourceContext, resetSourceContextCache } from '../../src/processo
 import { parseStack } from '../../src/processors/stack-parser.js'
 import type { StackFrame } from '../../src/types/event.js'
 import { fileURLToPath } from 'node:url'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 const currentFile = fileURLToPath(import.meta.url)
@@ -30,6 +30,7 @@ describe('Source Context Processor', () => {
   })
 
   it('does not read a neutral-name file from a fabricated or stale stack frame', async () => {
+    await mkdir(join(process.cwd(), '.tmp'), { recursive: true })
     const directory = await mkdtemp(join(process.cwd(), '.tmp', 'source-context-security-'))
     const databaseFile = join(directory, 'database.js')
     await writeFile(databaseFile, 'const canary = "CANARY_SOURCE_LEAK";\n', 'utf8')

@@ -114,63 +114,63 @@ const PROPOSED_REMOTE_CONFIG = {
     },
     routes: {
       logs: {
-        url: 'http://localhost:5000/api/v1/logs',
+        url: 'http://localhost:8000/api/v1/logs',
         priority: 'normal' as const,
         batchSize: 200,
         timeoutMs: 5000,
         flushIntervalMs: 10000,
       },
       crons: {
-        url: 'http://localhost:5000/api/v1/checkins',
+        url: 'http://localhost:8000/api/v1/checkins',
         priority: 'high' as const,
         batchSize: 1,
         timeoutMs: 5000,
         flushIntervalMs: 0,
       },
       spans: {
-        url: 'http://localhost:5000/api/v1/spans',
+        url: 'http://localhost:8000/api/v1/spans',
         priority: 'normal' as const,
         batchSize: 500,
         timeoutMs: 5000,
         flushIntervalMs: 5000,
       },
       errors: {
-        url: 'http://localhost:5000/api/v1/errors',
+        url: 'http://localhost:8000/api/v1/errors',
         priority: 'critical' as const,
         batchSize: 100,
         timeoutMs: 5000,
         flushIntervalMs: 1000,
       },
       events: {
-        url: 'http://localhost:5000/api/v1/events',
+        url: 'http://localhost:8000/api/v1/events',
         priority: 'high' as const,
         batchSize: 100,
         timeoutMs: 5000,
         flushIntervalMs: 2000,
       },
       traces: {
-        url: 'http://localhost:5000/api/v1/traces',
+        url: 'http://localhost:8000/api/v1/traces',
         priority: 'high' as const,
         batchSize: 500,
         timeoutMs: 5000,
         flushIntervalMs: 5000,
       },
       metrics: {
-        url: 'http://localhost:5000/api/v1/metrics',
+        url: 'http://localhost:8000/api/v1/metrics',
         priority: 'normal' as const,
         batchSize: 1000,
         timeoutMs: 5000,
         flushIntervalMs: 10000,
       },
       profiles: {
-        url: 'http://localhost:5000/api/v1/profiles',
+        url: 'http://localhost:8000/api/v1/profiles',
         priority: 'low' as const,
         batchSize: 5,
         timeoutMs: 15000,
         flushIntervalMs: 30000,
       },
       requests: {
-        url: 'http://localhost:5000/api/v1/requests',
+        url: 'http://localhost:8000/api/v1/requests',
         priority: 'high' as const,
         batchSize: 500,
         timeoutMs: 5000,
@@ -364,8 +364,8 @@ describe('Simplified Remote Configuration (v3.2.0)', () => {
     assert.equal((normalized.entitlements as any).sessionReplay, undefined)
   })
 
-  it('strictly enforces that init() options do not have projectId, environment, or release', () => {
-    // SDKInitOptions only requires apiKey; projectId, environment, and release come exclusively from remote config
+  it('accepts local deployment context while keeping projectId and release remote-controlled', () => {
+    // Local environment is a telemetry label; project/release identity remains remote-controlled.
     const options = {
       apiKey: 'test-api-key-1234567890abcdef',
     }
@@ -374,7 +374,7 @@ describe('Simplified Remote Configuration (v3.2.0)', () => {
 
     // Remote-managed policy fields are strictly rejected in init options
     assert.equal(sdkInitOptionsSchema.safeParse({ apiKey: 'key', projectId: 'proj' }).success, false)
-    assert.equal(sdkInitOptionsSchema.safeParse({ apiKey: 'key', environment: 'production' }).success, false)
+    assert.equal(sdkInitOptionsSchema.safeParse({ apiKey: 'key', environment: 'production' }).success, true)
     assert.equal(sdkInitOptionsSchema.safeParse({ apiKey: 'key', release: '1.0.0' }).success, false)
   })
 })
