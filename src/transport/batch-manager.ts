@@ -553,10 +553,12 @@ export class BatchManager {
           ...(dispatcher ? { dispatcher } : {}),
         } as RequestInit
         const { url, fallbackUrl } = this.options.definition
-        const response = fallbackUrl
-          ? await sendWithFallback(this.fetchImpl, url, fallbackUrl, request, controller.signal,
-            Math.min(this.options.socketTimeoutMs, deadline === undefined ? Infinity : Math.max(1, deadline - Date.now())), events.length)
-          : await this.fetchImpl(url, request)
+        const response = await otelContext.with(suppressTracing(otelContext.active()), () =>
+          fallbackUrl
+            ? sendWithFallback(this.fetchImpl, url, fallbackUrl, request, controller.signal,
+              Math.min(this.options.socketTimeoutMs, deadline === undefined ? Infinity : Math.max(1, deadline - Date.now())), events.length)
+            : this.fetchImpl(url, request)
+        )
 
         const latency = Date.now() - startedAt
 

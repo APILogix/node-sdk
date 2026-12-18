@@ -45,7 +45,6 @@ import {
     W3CTraceContextPropagator,
     CompositePropagator,
     W3CBaggagePropagator,
-    suppressTracing,
 } from '@opentelemetry/core'
 import { TRACING_DEFAULTS } from '../constants/internal-defaults.js'
 import { LynkTraceSpan, boundSpanAttributes, type SpanOptions, type SpanLink, type SpanKindName } from './span.js'
@@ -82,8 +81,6 @@ let ownsProvider = false
 let attachedProcessors: SpanProcessor[] = []
 const TRACER_PROVIDER_SYMBOL = Symbol.for('lynktrace.otel.tracer-provider')
 const LEGACY_TRACER_PROVIDER_SYMBOL = Symbol.for('pulse-sdk.otel.tracer-provider')
-const LYNKTRACE_INTERNAL_CONTEXT_KEY = Symbol.for('lynktrace.internal-context')
-const PULSE_INTERNAL_CONTEXT_KEY = Symbol.for('pulse-sdk.internal-context')
 
 function getExistingGlobalProvider(): any | null {
     const tp = otelTrace.getTracerProvider()
@@ -169,20 +166,18 @@ function convertSpanEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['span
 // Span aggregation and standalone export share the conversion made at onEnd.
 // The transport already batches by route. A second 512-span queue here used
 // to retain ReadableSpans and flood the pending event limit on flush.
-const suppressedContexts = new WeakMap<Context, Context>()
+// Reentrancy guard prevents recursive standalone export without cloning the
+// active OTel BaseContext/AsyncContextFrame on every span. Outbound transport
+// fetches suppress tracing per batch inside BatchManager.sendBatch().
+let exportingStandalone = false
 function exportStandalone(event: Record<string, unknown>): void {
-    if (!event.isSampled || SamplingEngine.getInstance()?.standaloneSpansDisabled()) return
-    const ctx = otelContext.active()
-    if (ctx.getValue(LYNKTRACE_INTERNAL_CONTEXT_KEY) || ctx.getValue(PULSE_INTERNAL_CONTEXT_KEY)) return
-    // OTel contexts are immutable. Never reuse a derived context by trace ID,
-    // since sibling spans can have different baggage and request stores.
-    let safe = suppressedContexts.get(ctx)
-    if (!safe) {
-        safe = suppressTracing(ctx.setValue(LYNKTRACE_INTERNAL_CONTEXT_KEY, true)
-            .setValue(PULSE_INTERNAL_CONTEXT_KEY, true))
-        suppressedContexts.set(ctx, safe)
+    if (exportingStandalone || !event.isSampled || SamplingEngine.getInstance()?.standaloneSpansDisabled()) return
+    exportingStandalone = true
+    try {
+        processFinishedSpan(event)
+    } finally {
+        exportingStandalone = false
     }
-    otelContext.with(safe, processFinishedSpan, undefined, event)
 }
 
 /**
