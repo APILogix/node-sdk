@@ -22,23 +22,33 @@ describe('SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety', () => {
     assert.equal(process.listenerCount('SIGINT'), sigintBefore)
   })
 
-  it('exits with code 143 on SIGTERM when Pulse is the only handler in a process', (t, done) => {
+  it('flushes and shuts down without calling process.exit when SDK is the only handler in a process', (t, done) => {
     const child = spawn(process.execPath, [
       '--input-type=module',
       '-e',
       `
       import { registerSignalHandlers } from './dist/core/lifecycle.js'
       registerSignalHandlers()
-      // Keep process alive
+      const origExit = process.exit
+      let exitCalled = false
+      process.exit = ((code) => { exitCalled = true; return origExit.call(process, code) })
       const keepAlive = setInterval(() => {}, 1000)
       setTimeout(() => {
         process.emit('SIGTERM', 'SIGTERM')
+        setTimeout(() => {
+          console.log('EXIT_CALLED:' + exitCalled + ' LISTENERS:' + process.listenerCount('SIGTERM'))
+          clearInterval(keepAlive)
+        }, 250)
       }, 50)
       `
     ], { stdio: ['pipe', 'pipe', 'pipe'] })
 
+    let stdout = ''
+    child.stdout.on('data', (data) => { stdout += data.toString() })
     child.on('exit', (code) => {
-      assert.equal(code, 143, `Expected exit code 143, got ${code}`)
+      assert.ok(stdout.includes('EXIT_CALLED:false'), `SDK must not call process.exit on SIGTERM; stdout=${stdout}`)
+      assert.ok(stdout.includes('LISTENERS:0'), `SDK must clean up its SIGTERM listener; stdout=${stdout}`)
+      assert.equal(code, 0)
       done()
     })
   })

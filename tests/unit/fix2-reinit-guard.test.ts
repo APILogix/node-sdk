@@ -1,0 +1,101 @@
+import { afterEach, describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import {
+  registerAutoInstrumentations,
+  registerBootstrapAutoInstrumentations,
+  resetAutoInstrumentations,
+} from '../../src/instrumentation/auto-instrument.js'
+import { ConfigManager } from '../../src/core/config-manager.js'
+import { RemoteConfigClient } from '../../src/core/remote-config-client.js'
+import { EntitlementGate } from '../../src/core/entitlement-gate.js'
+import { normalizeRemoteConfig } from '../../src/core/config-validator.js'
+import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
+
+const req = createRequire(import.meta.url)
+const MARKER = Symbol.for('lynktrace.instrumented')
+const REGISTRY_SYM = Symbol.for('lynktrace.auto-instrumentation.registry')
+
+function installConfig(overrides: Record<string, unknown> = {}) {
+  const cfg = normalizeRemoteConfig({ ...TEST_REMOTE_CONFIG, ...overrides })
+  const client = new RemoteConfigClient({ apiKey: 'test-api-key-1234567890abcdef' })
+  ConfigManager.getInstance().initialize(client, cfg)
+  EntitlementGate.initialize(cfg.entitlements)
+  return cfg
+}
+
+describe('Fix 2: SDK-owned instrumentation re-init guard', () => {
+  afterEach(() => {
+    resetAutoInstrumentations()
+    ConfigManager.reset()
+    EntitlementGate.reset()
+  })
+
+  it('handles double-init idempotently without duplicate http registration', () => {
+    installConfig()
+    registerAutoInstrumentations()
+    const first = (globalThis as any)[REGISTRY_SYM]
+    assert.ok(first?.http, 'first init must activate http')
+    const httpMod = req('node:http') as Record<symbol, unknown>
+    assert.equal(httpMod[MARKER], true, 'SDK marker must be set on node:http')
+
+    registerAutoInstrumentations()
+    const second = (globalThis as any)[REGISTRY_SYM]
+    assert.equal(second, first, 'double-init must retain existing registry without re-registering')
+  })
+
+  it('clears SDK marker on reset and re-instruments http on reset-then-re-init even if __wrapped stays truthy', () => {
+    const httpMod = req('node:http') as { request: { __wrapped?: boolean | undefined } } & Record<symbol, unknown>
+    const hadWrapped = Object.prototype.hasOwnProperty.call(httpMod.request, '__wrapped')
+    const prevWrapped = httpMod.request.__wrapped
+    try {
+      installConfig()
+      registerAutoInstrumentations()
+      assert.equal(httpMod[MARKER], true)
+      assert.ok((globalThis as any)[REGISTRY_SYM]?.http)
+
+      resetAutoInstrumentations()
+      assert.equal(httpMod[MARKER], undefined, 'reset must clear SDK-owned marker')
+
+      // Simulate Node v26.15.1 leaving private shimmer __wrapped truthy after reset
+      httpMod.request.__wrapped = true
+
+      ConfigManager.reset()
+      EntitlementGate.reset()
+      installConfig()
+      registerAutoInstrumentations()
+      assert.ok((globalThis as any)[REGISTRY_SYM]?.http, 're-init must not skip http due to stale __wrapped')
+      assert.equal(httpMod[MARKER], true, 'SDK marker must be re-applied on re-init')
+    } finally {
+      if (hadWrapped) httpMod.request.__wrapped = prevWrapped
+      else delete httpMod.request.__wrapped
+    }
+  })
+
+  it('supports bootstrap -> hot-reload upgrade -> reset -> re-init with updated config', () => {
+    registerBootstrapAutoInstrumentations()
+    const boot = (globalThis as any)[REGISTRY_SYM]
+    assert.ok(boot?.http, 'bootstrap must register http')
+
+    installConfig({
+      instrumentation: { ...TEST_REMOTE_CONFIG.instrumentation, redis: false, bullmq: false },
+    })
+    registerAutoInstrumentations()
+    const upgraded = (globalThis as any)[REGISTRY_SYM]
+    assert.ok(upgraded?.http, 'hot-reload upgrade must keep http active')
+    assert.equal(upgraded.redis?.isEnabled?.(), false, 'disabled redis must be disabled in-place on upgrade')
+    assert.equal(upgraded.bullmq?.isEnabled?.(), false, 'disabled bullmq must be disabled in-place on upgrade')
+
+    resetAutoInstrumentations()
+    ConfigManager.reset()
+    EntitlementGate.reset()
+
+    installConfig({
+      instrumentation: { ...TEST_REMOTE_CONFIG.instrumentation, http: true, https: true, express: { enabled: true } },
+    })
+    registerAutoInstrumentations()
+    const reloaded = (globalThis as any)[REGISTRY_SYM]
+    assert.ok(reloaded?.http, 'post-reset hot-reload must re-activate http')
+    assert.ok(reloaded?.express, 'post-reset hot-reload must re-activate express')
+  })
+})
