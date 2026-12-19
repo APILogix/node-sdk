@@ -55,7 +55,7 @@ it('F-03: empty and throwing HALF_OPEN pumps release the probe; the next batch h
     definition: { route: 'events', method: 'POST', contentType: 'application/json', url: 'http://example.test' },
     fetchImpl: async () => new Response('{}'),
     apiKey: 'test',
-    maxBatchSize: 10,
+    maxBatchSize: 1,
     minBatchSize: 1,
     maxWaitTimeMs: 10_000,
     maxPayloadBytes: 100_000,
@@ -70,14 +70,14 @@ it('F-03: empty and throwing HALF_OPEN pumps release the probe; the next batch h
   assert.equal(health.canSend('events'), true)
   health.cancelProbe('events')
   queue.enqueue(event('probe'))
-  const drain = queue.drain.bind(queue)
-  queue.drain = () => {
+  const drainForSendByBytes = queue.drainForSendByBytes.bind(queue)
+  queue.drainForSendByBytes = () => {
     throw new Error('drain failure')
   }
   assert.throws(() => (manager as any).pump(), /drain failure/)
   assert.equal(health.canSend('events'), true)
   health.cancelProbe('events')
-  queue.drain = drain
+  queue.drainForSendByBytes = drainForSendByBytes
   await manager.flush(300)
   assert.equal(manager.getStats().totalSent, 1)
   assert.equal(health.getSnapshot('events').circuitState, 'CLOSED')

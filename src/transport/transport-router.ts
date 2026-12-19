@@ -10,13 +10,31 @@ import type { ConfigDiff, LimitsConfig, RemoteConfigResponse, TransportRemoteCon
 import type { SDKEvent } from '../types/event.js'
 import type { MultiRouteTransportHealth, RouteTransportHealth } from '../types/transport.js'
 import { getLogger } from '../utils/logger.js'
-import { BatchManager, type BatchManagerStats } from './batch-manager.js'
+import { BatchManager, PostRateLimiter, type BatchManagerStats, type FlushReason, type FlushReasonCounts } from './batch-manager.js'
 import { ConnectionManager } from './connection-manager.js'
 import { HealthMonitor } from './health-monitor.js'
 import { RouteRegistry, TransportConfigurationError, type EnterpriseRoute } from './route-registry.js'
 import { TransportEventQueue, type QueueDropInfo, type QueuePriority } from './transport-event-queue.js'
 import { validateApiKey } from '../core/api-key.js'
 import { SerializationPool } from './serialization-pool.js'
+import { SAFETY_CEILINGS } from '../constants/limits.js'
+
+export interface ResolvedRouteTransportConfig {
+  readonly route: EnterpriseRoute
+  readonly batchSize: number
+  readonly rawBatchSize: number
+  readonly maxBatchBytes: number
+  readonly maxPayloadBytes: number
+  readonly flushIntervalMs: number
+  readonly rawFlushIntervalMs: number
+  readonly immediate: boolean
+  readonly clamped: boolean
+  readonly clampReasons: readonly string[]
+}
+
+export interface TransportRouterOptions {
+  readonly maxPostsPerSecond?: number
+}
 
 interface TransportRuntime {
   readonly registry: RouteRegistry
@@ -24,6 +42,7 @@ interface TransportRuntime {
   readonly healthMonitor: HealthMonitor
   readonly batchManagers: Map<EnterpriseRoute, BatchManager>
   readonly queues: Map<EnterpriseRoute, TransportEventQueue>
+  readonly resolvedRoutes: Record<EnterpriseRoute, ResolvedRouteTransportConfig>
 }
 
 /** Map the wire priority onto the queue's three-tier priority. */
@@ -34,26 +53,83 @@ function toQueuePriority(priority: 'critical' | 'high' | 'normal' | 'low' | unde
   return undefined
 }
 
-const MIN_BATCH_SIZE: Readonly<Record<EnterpriseRoute, number>> = Object.freeze({
+export const IMMEDIATE_ROUTES: ReadonlySet<EnterpriseRoute> = new Set(['errors', 'crons'])
+export const MIN_FLUSH_INTERVAL_MS = 1_000
+export const DEFAULT_MAX_POSTS_PER_SECOND = 5
+
+/** Minimum batchSize floor for non-immediate routes so remote config cannot force micro-batch storms. */
+const MIN_BATCH_SIZE_FLOOR: Readonly<Record<EnterpriseRoute, number>> = Object.freeze({
   errors: 1,
-  events: 1,
-  traces: 10,
-  spans: 10,
-  metrics: 50,
-  logs: 10,
+  events: 10,
+  traces: 100,
+  spans: 100,
+  metrics: 100,
+  logs: 50,
   profiles: 1,
   crons: 1,
-  requests: 10,
+  requests: 100,
 })
+
+function emptyFlushReasons(): FlushReasonCounts {
+  return { size: 0, bytes: 0, timer: 0, shutdown: 0, immediate: 0, other: 0 }
+}
+
+function clampRouteConfig(
+  route: EnterpriseRoute,
+  batchSize: number,
+  flushIntervalMs: number,
+  maxPayloadBytes: number,
+): ResolvedRouteTransportConfig {
+  const immediate = IMMEDIATE_ROUTES.has(route)
+  const clampReasons: string[] = []
+  let resolvedBatchSize = Math.floor(batchSize)
+  const minFloor = MIN_BATCH_SIZE_FLOOR[route]
+  if (resolvedBatchSize < minFloor) {
+    resolvedBatchSize = minFloor
+    clampReasons.push('batchSize_below_floor')
+  }
+  if (resolvedBatchSize > SAFETY_CEILINGS.batchSize) {
+    resolvedBatchSize = SAFETY_CEILINGS.batchSize
+    clampReasons.push('batchSize_above_ceiling')
+  }
+
+  let resolvedFlushIntervalMs = Math.floor(flushIntervalMs)
+  if (!immediate && resolvedFlushIntervalMs < MIN_FLUSH_INTERVAL_MS) {
+    resolvedFlushIntervalMs = MIN_FLUSH_INTERVAL_MS
+    clampReasons.push('flushIntervalMs_below_min')
+  }
+  if (resolvedFlushIntervalMs > SAFETY_CEILINGS.flushIntervalMs) {
+    resolvedFlushIntervalMs = SAFETY_CEILINGS.flushIntervalMs
+    clampReasons.push('flushIntervalMs_above_ceiling')
+  }
+
+  const maxBatchBytes = Math.max(1, Math.min(maxPayloadBytes - 1, Math.floor(maxPayloadBytes * 0.9)))
+  return {
+    route,
+    batchSize: resolvedBatchSize,
+    rawBatchSize: batchSize,
+    maxBatchBytes,
+    maxPayloadBytes,
+    flushIntervalMs: resolvedFlushIntervalMs,
+    rawFlushIntervalMs: flushIntervalMs,
+    immediate,
+    clamped: clampReasons.length > 0,
+    clampReasons,
+  }
+}
 
 export class TransportRouter {
   private static instance: TransportRouter | null = null
+  private static readonly clampWarnedKeys = new Set<string>()
+  private static lastResolvedConfigLogKey: string | null = null
 
   private registry: RouteRegistry
   private connectionManager: ConnectionManager
   private healthMonitor: HealthMonitor
   private batchManagers: Map<EnterpriseRoute, BatchManager>
   private queues: Map<EnterpriseRoute, TransportEventQueue>
+  private resolvedRoutes: Record<EnterpriseRoute, ResolvedRouteTransportConfig>
+  private readonly postRateLimiter: PostRateLimiter
   private reconfiguration: Promise<void> = Promise.resolve()
   private disabled = false
   private destroyed = false
@@ -65,13 +141,17 @@ export class TransportRouter {
     private readonly apiKey: string,
     private readonly fetchImpl: typeof fetch,
     limitsConfig: LimitsConfig,
+    options?: TransportRouterOptions,
   ) {
+    this.postRateLimiter = new PostRateLimiter(options?.maxPostsPerSecond ?? DEFAULT_MAX_POSTS_PER_SECOND)
     const runtime = this.buildRuntime(transportConfig, limitsConfig)
     this.registry = runtime.registry
     this.healthMonitor = runtime.healthMonitor
     this.connectionManager = runtime.connectionManager
     this.queues = runtime.queues
     this.batchManagers = runtime.batchManagers
+    this.resolvedRoutes = runtime.resolvedRoutes
+    this.logResolvedConfigOnce()
   }
 
   /**
@@ -90,6 +170,7 @@ export class TransportRouter {
     apiKey: string,
     fetchImpl?: typeof fetch,
     limitsConfig?: LimitsConfig,
+    options?: TransportRouterOptions,
   ): Promise<TransportRouter> {
     validateApiKey(apiKey)
     if (!limitsConfig) {
@@ -106,7 +187,7 @@ export class TransportRouter {
       TransportRouter.instance = null
     }
     SerializationPool.initialize(1)
-    const router = new TransportRouter(config, apiKey, fetchImpl ?? fetch, limitsConfig)
+    const router = new TransportRouter(config, apiKey, fetchImpl ?? fetch, limitsConfig, options)
     router.sendBatch(residual)
     TransportRouter.instance = router
     return router
@@ -203,6 +284,8 @@ export class TransportRouter {
       this.healthMonitor = candidate.healthMonitor
       this.batchManagers = candidate.batchManagers
       this.queues = candidate.queues
+      this.resolvedRoutes = candidate.resolvedRoutes
+      this.logResolvedConfigOnce()
 
       // Quiesce detached managers. Failed/in-flight batches are returned to
       // their old queues by BatchManager.shutdown(), then migrated exactly once.
@@ -272,16 +355,31 @@ export class TransportRouter {
     queuedEvents: Readonly<Record<EnterpriseRoute, number>>
     batchedEvents: Readonly<Record<EnterpriseRoute, number>>
     droppedEvents: readonly QueueDropInfo[]
+    flushReasons: Readonly<Record<EnterpriseRoute, FlushReasonCounts>>
+    resolvedRoutes: Readonly<Record<EnterpriseRoute, ResolvedRouteTransportConfig>>
+    maxPostsPerSecond: number
   } {
     const inFlightSends: Record<EnterpriseRoute, number> = { errors: 0, events: 0, traces: 0, spans: 0, metrics: 0, logs: 0, profiles: 0, crons: 0, requests: 0 }
     const queuedEvents: Record<EnterpriseRoute, number> = { errors: 0, events: 0, traces: 0, spans: 0, metrics: 0, logs: 0, profiles: 0, crons: 0, requests: 0 }
     const batchedEvents: Record<EnterpriseRoute, number> = { errors: 0, events: 0, traces: 0, spans: 0, metrics: 0, logs: 0, profiles: 0, crons: 0, requests: 0 }
+    const flushReasons: Record<EnterpriseRoute, FlushReasonCounts> = {
+      errors: emptyFlushReasons(),
+      events: emptyFlushReasons(),
+      traces: emptyFlushReasons(),
+      spans: emptyFlushReasons(),
+      metrics: emptyFlushReasons(),
+      logs: emptyFlushReasons(),
+      profiles: emptyFlushReasons(),
+      crons: emptyFlushReasons(),
+      requests: emptyFlushReasons(),
+    }
 
     for (const route of this.registry.routes()) {
       const stats = this.batchManagers.get(route)?.stats()
       inFlightSends[route] = stats?.inFlightSends ?? 0
       queuedEvents[route] = stats?.queuedEvents ?? 0
       batchedEvents[route] = stats?.batchedEvents ?? 0
+      if (stats?.flushReasons) flushReasons[route] = { ...stats.flushReasons }
     }
 
     return {
@@ -289,12 +387,15 @@ export class TransportRouter {
       queuedEvents,
       batchedEvents,
       droppedEvents: [...this.dropped],
+      flushReasons,
+      resolvedRoutes: { ...this.resolvedRoutes },
+      maxPostsPerSecond: this.postRateLimiter.maxPostsPerSecond,
     }
   }
 
-  async flushAll(timeoutMs = 4_000): Promise<void> {
+  async flushAll(timeoutMs = 4_000, reason: FlushReason = 'other'): Promise<void> {
     await this.reconfiguration
-    await Promise.allSettled([...this.batchManagers.values()].map(manager => manager.flush(timeoutMs)))
+    await Promise.allSettled([...this.batchManagers.values()].map(manager => manager.flush(timeoutMs, reason)))
   }
 
   /**
@@ -395,6 +496,7 @@ export class TransportRouter {
     const connectionManager = this.createConnectionManager(config)
     const queues = new Map<EnterpriseRoute, TransportEventQueue>()
     const batchManagers = new Map<EnterpriseRoute, BatchManager>()
+    const resolvedRoutes = {} as Record<EnterpriseRoute, ResolvedRouteTransportConfig>
     const overflowStrategy = config.queue.overflowStrategy
 
     for (const route of registry.routes()) {
@@ -402,6 +504,24 @@ export class TransportRouter {
       const priority = toQueuePriority(routeRemote.priority)
       if (!priority) throw new TransportConfigurationError('Route priority is invalid', { route })
       const maxSize = config.queue.maxSize
+      const resolved = clampRouteConfig(route, routeRemote.batchSize, routeRemote.flushIntervalMs, limits.maxPayloadSize)
+      resolvedRoutes[route] = resolved
+      if (resolved.clamped) {
+        const warnKey = `${route}:${resolved.rawBatchSize}:${resolved.rawFlushIntervalMs}:${resolved.batchSize}:${resolved.flushIntervalMs}`
+        if (!TransportRouter.clampWarnedKeys.has(warnKey)) {
+          TransportRouter.clampWarnedKeys.add(warnKey)
+          getLogger().warn('[TransportRouter] Clamped out-of-range transport config', {
+            route,
+            rawBatchSize: resolved.rawBatchSize,
+            batchSize: resolved.batchSize,
+            rawFlushIntervalMs: resolved.rawFlushIntervalMs,
+            flushIntervalMs: resolved.flushIntervalMs,
+            maxBatchBytes: resolved.maxBatchBytes,
+            maxPayloadBytes: resolved.maxPayloadBytes,
+            reasons: resolved.clampReasons,
+          })
+        }
+      }
       // Authoritative Enterprise Compression Policy:
       // - 'crons' is NEVER compressed ('none') — tiny single check-ins (~150B); avoids negative gzip expansion.
       // - All other telemetry routes ('traces', 'spans', 'requests', 'metrics', 'logs', 'profiles', 'errors', 'events')
@@ -410,8 +530,10 @@ export class TransportRouter {
 
       getLogger().debug('[TransportRouter] Configured route', {
         route,
-        batchSize: routeRemote.batchSize,
-        flushIntervalMs: routeRemote.flushIntervalMs,
+        batchSize: resolved.batchSize,
+        flushIntervalMs: resolved.flushIntervalMs,
+        maxBatchBytes: resolved.maxBatchBytes,
+        immediate: resolved.immediate,
         timeoutMs: routeRemote.timeoutMs,
         configuredCompression: routeRemote.compression,
         effectiveCompression,
@@ -433,10 +555,12 @@ export class TransportRouter {
         queue,
         connectionManager,
         healthMonitor,
-        maxBatchSize: routeRemote.batchSize,
-        minBatchSize: Math.min(MIN_BATCH_SIZE[route], routeRemote.batchSize),
-        maxWaitTimeMs: routeRemote.flushIntervalMs,
+        maxBatchSize: resolved.batchSize,
+        maxBatchBytes: resolved.maxBatchBytes,
+        maxWaitTimeMs: resolved.flushIntervalMs,
         maxPayloadBytes: limits.maxPayloadSize,
+        immediate: resolved.immediate,
+        postRateLimiter: this.postRateLimiter,
         socketTimeoutMs: routeRemote.timeoutMs,
         compression: effectiveCompression,
         keepAlive: config.keepAlive,
@@ -448,7 +572,29 @@ export class TransportRouter {
       batchManagers.set(route, manager)
     }
 
-    return { registry, healthMonitor, connectionManager, queues, batchManagers }
+    return { registry, healthMonitor, connectionManager, queues, batchManagers, resolvedRoutes }
+  }
+
+  private logResolvedConfigOnce(): void {
+    const summary = Object.fromEntries(
+      Object.entries(this.resolvedRoutes).map(([route, cfg]) => [
+        route,
+        {
+          batchSize: cfg.batchSize,
+          flushIntervalMs: cfg.flushIntervalMs,
+          maxBatchBytes: cfg.maxBatchBytes,
+          immediate: cfg.immediate,
+          ...(cfg.clamped ? { clamped: true, rawBatchSize: cfg.rawBatchSize, rawFlushIntervalMs: cfg.rawFlushIntervalMs } : {}),
+        },
+      ]),
+    )
+    const key = JSON.stringify({ maxPostsPerSecond: this.postRateLimiter.maxPostsPerSecond, summary })
+    if (TransportRouter.lastResolvedConfigLogKey === key) return
+    TransportRouter.lastResolvedConfigLogKey = key
+    getLogger().info('[TransportRouter] Resolved transport config', {
+      maxPostsPerSecond: this.postRateLimiter.maxPostsPerSecond,
+      routes: summary,
+    })
   }
 
   private createConnectionManager(config: TransportRemoteConfig): ConnectionManager {
@@ -516,5 +662,6 @@ function createEmptyStats(route: EnterpriseRoute): BatchManagerStats {
     totalRetries: 0,
     totalRequests: 0,
     avgBatchSize: 0,
+    flushReasons: emptyFlushReasons(),
   }
 }

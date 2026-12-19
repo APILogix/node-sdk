@@ -23,6 +23,8 @@ export interface CostGovernorOptions {
     readonly maxActiveInstruments?: number
     /** Bytes budget per minute. Default: 10MB */
     readonly bytesBudgetPerMinute?: number
+    /** Minimum interval between bytes-budget exceeded warnings in ms. Default: 60000 */
+    readonly budgetWarnWindowMs?: number
     /** Enable adaptive telemetry reduction when approaching budget. Default: true */
     readonly enableAdaptiveReduction?: boolean
     /** Max duration of a single trace in milliseconds. Default: 300000 (5 minutes) */
@@ -50,6 +52,7 @@ export class CostGovernor {
     private maxSpansPerTrace: number
     private readonly maxActiveInstruments: number
     private readonly bytesBudgetPerMinute: number
+    private readonly budgetWarnWindowMs: number
     private readonly enableAdaptiveReduction: boolean
     private maxTraceDurationMs: number
 
@@ -67,6 +70,9 @@ export class CostGovernor {
     private totalBytesSent = 0
     private totalSpansBlocked = 0
     private totalBudgetExceeded = 0
+    private hasWarnedBudget = false
+    private lastBudgetWarnAt = 0
+    private suppressedBudgetWarns = 0
 
     // Cleanup timer
     private cleanupTimer: ReturnType<typeof setInterval> | null = null
@@ -75,6 +81,7 @@ export class CostGovernor {
         this.maxSpansPerTrace = options.maxSpansPerTrace ?? 1000
         this.maxActiveInstruments = options.maxActiveInstruments ?? 200
         this.bytesBudgetPerMinute = options.bytesBudgetPerMinute ?? 10 * 1024 * 1024 // 10MB
+        this.budgetWarnWindowMs = Math.max(0, options.budgetWarnWindowMs ?? 60_000)
         this.enableAdaptiveReduction = options.enableAdaptiveReduction ?? true
         this.maxTraceDurationMs = options.maxTraceDurationMs ?? 300_000 // 5 minutes
     }
@@ -108,6 +115,9 @@ export class CostGovernor {
         this.totalBytesSent = 0
         this.totalSpansBlocked = 0
         this.totalBudgetExceeded = 0
+        this.hasWarnedBudget = false
+        this.lastBudgetWarnAt = 0
+        this.suppressedBudgetWarns = 0
     }
 
     /**
@@ -174,12 +184,20 @@ export class CostGovernor {
 
         if (this.runningWindowBytes > this.bytesBudgetPerMinute) {
             this.totalBudgetExceeded++
-            if (this.totalBudgetExceeded % 10 === 1) {
+            const now = epochMs()
+            if (!this.hasWarnedBudget || now - this.lastBudgetWarnAt >= this.budgetWarnWindowMs) {
                 getLogger().warn('Telemetry bytes budget exceeded', {
                     utilization: this.bytesBudgetPerMinute > 0
                         ? Math.round((this.runningWindowBytes / this.bytesBudgetPerMinute) * 100) / 100
                         : 0,
+                    suppressed: this.suppressedBudgetWarns,
+                    windowMs: this.budgetWarnWindowMs,
                 })
+                this.hasWarnedBudget = true
+                this.lastBudgetWarnAt = now
+                this.suppressedBudgetWarns = 0
+            } else {
+                this.suppressedBudgetWarns++
             }
         }
     }

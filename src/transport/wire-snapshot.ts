@@ -67,6 +67,10 @@ export function snapshotBytes(event: SDKEvent): number {
   return (snapshots.get(event)?.json.length ?? 0) * 2
 }
 
+export function snapshotJsonLength(event: SDKEvent): number {
+  return snapshots.get(event)?.json.length ?? 0
+}
+
 export interface WireParts {
   parts: string[]
   envelope: string

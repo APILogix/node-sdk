@@ -30,6 +30,39 @@ import { assembleWire, prepareScrubbedBatch, restoreEvent } from './wire-snapsho
 
 const WORKER_SERIALIZATION_THRESHOLD_BYTES = 50 * 1024 // 50KB
 
+export type FlushReason = 'size' | 'bytes' | 'timer' | 'shutdown' | 'immediate' | 'other'
+export type FlushReasonCounts = Record<FlushReason, number>
+
+/** Sliding-window POST rate limiter shared across routes on a TransportRouter. */
+export class PostRateLimiter {
+  private readonly timestamps: number[] = []
+  readonly maxPostsPerSecond: number
+
+  constructor(maxPostsPerSecond: number, private readonly now: () => number = Date.now) {
+    this.maxPostsPerSecond = Math.max(1, Math.floor(maxPostsPerSecond))
+  }
+
+  private prune(at: number): void {
+    const cutoff = at - 1_000
+    while (this.timestamps.length > 0 && this.timestamps[0]! <= cutoff) {
+      this.timestamps.shift()
+    }
+  }
+
+  tryAcquire(at = this.now()): boolean {
+    this.prune(at)
+    if (this.timestamps.length >= this.maxPostsPerSecond) return false
+    this.timestamps.push(at)
+    return true
+  }
+
+  msUntilAvailable(at = this.now()): number {
+    this.prune(at)
+    if (this.timestamps.length < this.maxPostsPerSecond) return 0
+    return Math.max(1, 1_000 - (at - this.timestamps[0]!))
+  }
+}
+
 export interface BatchManagerOptions {
   readonly route: EnterpriseRoute
   readonly definition: RouteDefinition
@@ -38,9 +71,15 @@ export interface BatchManagerOptions {
   readonly connectionManager: ConnectionManager
   readonly healthMonitor: HealthMonitor
   readonly maxBatchSize: number
-  readonly minBatchSize: number
+  /** @deprecated No longer triggers flushes; retained for option compatibility. */
+  readonly minBatchSize?: number
   readonly maxWaitTimeMs: number
   readonly maxPayloadBytes: number
+  /** Byte threshold strictly below maxPayloadBytes that triggers/caps a batch. */
+  readonly maxBatchBytes?: number
+  /** True only for explicit immediate routes (errors, crons). */
+  readonly immediate?: boolean
+  readonly postRateLimiter?: PostRateLimiter
   readonly socketTimeoutMs: number
   /** Compression algorithm used. Defaults to 'none' for crons, 'gzip' for all other telemetry routes. */
   readonly compression?: 'gzip' | 'none' | undefined
@@ -61,6 +100,7 @@ export interface BatchManagerStats {
   readonly totalRetries: number
   readonly totalRequests: number
   readonly avgBatchSize: number
+  readonly flushReasons: Readonly<FlushReasonCounts>
 }
 
 const WARMUP_SUCCESS_THRESHOLD = 5
@@ -68,6 +108,7 @@ const MAX_BATCH_RETENTION_AGE_MS = 300_000 // 5 minutes max retention before dro
 
 export class BatchManager {
   private timer: ReturnType<typeof setTimeout> | null = null
+  private rateLimitTimer: ReturnType<typeof setTimeout> | null = null
   private activeSends = 0
   private readonly activeSendPromises = new Set<Promise<void>>()
   private readonly activeBatches = new Set<readonly SDKEvent[]>()
@@ -87,13 +128,26 @@ export class BatchManager {
   private totalRetries = 0
   private totalRequests = 0
   private totalBatchEvents = 0
+  private readonly flushReasons: FlushReasonCounts = {
+    size: 0,
+    bytes: 0,
+    timer: 0,
+    shutdown: 0,
+    immediate: 0,
+    other: 0,
+  }
   private destroyed = false
   private firstQueuedAt = 0
   private serializationBatchSizeLimit = Number.POSITIVE_INFINITY
+  private readonly maxBatchBytes: number
   private readonly fetchImpl: typeof fetch
 
   constructor(private readonly options: BatchManagerOptions) {
     this.fetchImpl = options.fetchImpl ?? fetch
+    const fallbackBytes = Math.max(1, Math.min(options.maxPayloadBytes - 1, Math.floor(options.maxPayloadBytes * 0.9)))
+    this.maxBatchBytes = options.maxBatchBytes !== undefined
+      ? Math.max(1, Math.min(options.maxPayloadBytes - 1, Math.floor(options.maxBatchBytes)))
+      : fallbackBytes
   }
 
   enqueue(event: SDKEvent): boolean {
@@ -121,8 +175,12 @@ export class BatchManager {
 
     if (!this.firstQueuedAt) this.firstQueuedAt = Date.now()
 
-    if (this.options.queue.size() >= this.getEffectiveMaxBatchSize()) {
-      this.pump()
+    if (this.isImmediateDispatch()) {
+      this.pump(false, undefined, 'immediate')
+    } else if (this.options.queue.size() >= this.getEffectiveMaxBatchSize()) {
+      this.pump(false, undefined, 'size')
+    } else if (this.options.queue.getBufferedWireBytes() >= this.maxBatchBytes) {
+      this.pump(false, undefined, 'bytes')
     } else {
       this.ensureTimer()
     }
@@ -130,8 +188,9 @@ export class BatchManager {
   }
 
   /** Drain without event-loop polling; waits only on tracked work promises. */
-  async flush(timeoutMs = 4_000): Promise<void> {
+  async flush(timeoutMs = 4_000, reason: FlushReason = 'other'): Promise<void> {
     this.clearTimer()
+    this.clearRateLimitTimer()
     const deadline = Date.now() + Math.max(0, timeoutMs)
     let failedRounds = 0
     let deferBackoffRetries = quotaController.isExhausted(this.options.route)
@@ -150,7 +209,7 @@ export class BatchManager {
 
       if (Date.now() >= deadline) break
       const failuresBeforeRound = this.totalFailed + this.totalDropped
-      this.pump(true, deadline)
+      this.pump(true, deadline, reason)
       const work = [
         ...this.activeSendPromises,
         ...(deferBackoffRetries ? [] : this.pendingRetryPromises),
@@ -175,6 +234,7 @@ export class BatchManager {
   async shutdown(timeoutMs = 4_000): Promise<SDKEvent[]> {
     this.destroyed = true
     this.clearTimer()
+    this.clearRateLimitTimer()
     this.cancelPendingRetries()
     for (const controller of this.activeAbortControllers) controller.abort()
 
@@ -201,6 +261,7 @@ export class BatchManager {
       totalRetries: this.totalRetries,
       totalRequests: this.totalRequests,
       avgBatchSize: this.totalRequests > 0 ? this.totalBatchEvents / this.totalRequests : 0,
+      flushReasons: { ...this.flushReasons },
     }
   }
 
@@ -234,7 +295,7 @@ export class BatchManager {
     this.pump()
   }
 
-  private pump(force = false, deadline?: number): void {
+  private pump(force = false, deadline?: number, reason: FlushReason = 'other'): void {
     if (this.destroyed && !force) return
     if (!this.options.healthMonitor.canSend(this.options.route)) {
       this.ensureTimer(true)
@@ -244,14 +305,27 @@ export class BatchManager {
     let batchesSent = 0
     try {
       const concurrency = this.getEffectiveConcurrency()
+      const bypassRateLimit = force && (reason === 'shutdown' || reason === 'other')
       while (this.activeSends < concurrency && !this.options.queue.isEmpty()) {
-        if (!force && this.options.queue.size() < this.options.minBatchSize && !this.hasMaxWaitElapsed()) {
+        const triggerReason = this.resolveFlushReason(force, reason)
+        if (!triggerReason) {
           this.ensureTimer()
+          break
+        }
+        if (this.options.postRateLimiter && !bypassRateLimit && !this.options.postRateLimiter.tryAcquire()) {
+          this.ensureRateLimitTimer(this.options.postRateLimiter.msUntilAvailable())
           break
         }
 
         const batch = this.nextSerializableBatch()
         if (!batch) break
+        if (this.options.queue.isEmpty()) {
+          this.firstQueuedAt = 0
+          this.clearTimer()
+        } else {
+          this.firstQueuedAt = Date.now()
+        }
+        this.flushReasons[triggerReason]++
         batchesSent++
         this.activeSends++
         this.batched += batch.events.length
@@ -267,7 +341,7 @@ export class BatchManager {
         )
       }
 
-      // If a probe permit was granted by canSend() but no batch was sent (empty queue or below minBatchSize),
+      // If a probe permit was granted by canSend() but no batch was sent (empty queue, below threshold, or rate-limited),
       // cancel the probe so the route is not permanently stuck in HALF_OPEN probe-in-flight deadlock.
     } finally {
       if (batchesSent === 0) {
@@ -276,9 +350,22 @@ export class BatchManager {
     }
   }
 
+  private isImmediateDispatch(): boolean {
+    return Boolean(this.options.immediate && (this.options.maxWaitTimeMs === 0 || this.getEffectiveMaxBatchSize() === 1))
+  }
+
+  private resolveFlushReason(force: boolean, reason: FlushReason): FlushReason | null {
+    if (force) return reason
+    if (this.isImmediateDispatch()) return 'immediate'
+    if (this.options.queue.size() >= this.getEffectiveMaxBatchSize()) return 'size'
+    if (this.options.queue.getBufferedWireBytes() >= this.maxBatchBytes) return 'bytes'
+    if (this.hasMaxWaitElapsed()) return 'timer'
+    return null
+  }
+
   private nextSerializableBatch(): { events: SDKEvent[] } | null {
     const targetSize = this.getEffectiveMaxBatchSize()
-    const batch = this.options.queue.drainForSend(targetSize)
+    const batch = this.options.queue.drainForSendByBytes(targetSize, this.maxBatchBytes)
     if (batch.length === 0) return null
     return { events: batch }
   }
@@ -960,16 +1047,33 @@ export class BatchManager {
     this.timer = setTimeout(() => {
       this.timer = null
       otelContext.with(suppressTracing(otelContext.active()), () => {
-        this.pump(true)
+        this.pump(true, undefined, 'timer')
       })
     }, waitMs)
     this.timer.unref?.()
+  }
+
+  private ensureRateLimitTimer(waitMs: number): void {
+    if (this.rateLimitTimer || this.destroyed) return
+    this.rateLimitTimer = setTimeout(() => {
+      this.rateLimitTimer = null
+      otelContext.with(suppressTracing(otelContext.active()), () => {
+        this.pump(false, undefined, 'other')
+      })
+    }, Math.max(5, waitMs))
+    this.rateLimitTimer.unref?.()
   }
 
   private clearTimer(): void {
     if (!this.timer) return
     clearTimeout(this.timer)
     this.timer = null
+  }
+
+  private clearRateLimitTimer(): void {
+    if (!this.rateLimitTimer) return
+    clearTimeout(this.rateLimitTimer)
+    this.rateLimitTimer = null
   }
 }
 

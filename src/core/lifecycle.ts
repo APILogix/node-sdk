@@ -220,7 +220,7 @@ export async function flush(timeoutMs = 4_000): Promise<void> {
   }
 }
 
-async function flushWithinDeadline(deadline: number): Promise<void> {
+async function flushWithinDeadline(deadline: number, reason: import('../transport/batch-manager.js').FlushReason = 'other'): Promise<void> {
   if (Date.now() >= deadline) return
   for (const plugin of client.plugins) {
     if (typeof plugin.beforeFlush === 'function') {
@@ -243,7 +243,7 @@ async function flushWithinDeadline(deadline: number): Promise<void> {
   if (Date.now() >= deadline) return
   const router = TransportRouter.getInstance()
   if (router) {
-    await router.flushAll(Math.max(0, deadline - Date.now()))
+    await router.flushAll(Math.max(0, deadline - Date.now()), reason)
   }
   await persistentStorage.flush()
 }
@@ -279,7 +279,7 @@ export async function emergencyFlush(timeoutMs = 2_000): Promise<void> {
       }
       const router = TransportRouter.getInstance()
       if (router) {
-        await router.flushAll(Math.max(0, deadline - Date.now()))
+        await router.flushAll(Math.max(0, deadline - Date.now()), 'shutdown')
       }
     })()
 
@@ -548,7 +548,7 @@ async function runOrchestratedShutdown(stepErrors: ShutdownStepError[], deadline
   // 7. Flush transport queues — must run after pipeline drain so all
   //    deferred events have reached the transport router.
   await runStep('transport.flush', () =>
-    flush(Math.max(0, deadline - Date.now())),
+    withTimeout(flushWithinDeadline(deadline, 'shutdown'), Math.max(1, deadline - Date.now()), 'transport flush timed out'),
     stepErrors
   )
 
