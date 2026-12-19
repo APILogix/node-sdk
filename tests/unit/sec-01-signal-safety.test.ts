@@ -22,12 +22,45 @@ describe('SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety', () => {
     assert.equal(process.listenerCount('SIGINT'), sigintBefore)
   })
 
-  it('flushes and shuts down without calling process.exit when SDK is the only handler in a process', (t, done) => {
+  it('flushes, removes its listener, and re-raises SIGTERM when SDK is the sole listener (POSIX 143 / SIGTERM)', (t, done) => {
     const child = spawn(process.execPath, [
       '--input-type=module',
       '-e',
       `
       import { registerSignalHandlers } from './dist/core/lifecycle.js'
+      registerSignalHandlers()
+      const origExit = process.exit
+      process.exit = ((code) => { console.log('EXIT_CALLED:' + code); return origExit.call(process, code) })
+      const keepAlive = setInterval(() => {}, 1000)
+      setTimeout(() => {
+        process.emit('SIGTERM', 'SIGTERM')
+      }, 50)
+      `
+    ], { stdio: ['pipe', 'pipe', 'pipe'] })
+
+    let stdout = ''
+    child.stdout.on('data', (data) => { stdout += data.toString() })
+    child.on('exit', (code, signal) => {
+      assert.equal(stdout.includes('EXIT_CALLED:'), false, `SDK must re-raise signal instead of calling process.exit; stdout=${stdout}`)
+      if (process.platform === 'win32') {
+        // Windows libuv implements process.kill(pid, 'SIGTERM') via TerminateProcess(pid, 1).
+        assert.equal(code, 1, `Expected Windows TerminateProcess exit code 1 on re-raised SIGTERM, got code=${code} signal=${signal}`)
+      } else {
+        assert.ok(signal === 'SIGTERM' || code === 143, `Expected SIGTERM / 143, got code=${code} signal=${signal}`)
+      }
+      done()
+    })
+  })
+
+  it('flushes without exiting or touching existing listeners when other SIGTERM handlers exist', (t, done) => {
+    const child = spawn(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `
+      import { registerSignalHandlers } from './dist/core/lifecycle.js'
+      let hostCalled = 0
+      const hostHandler = () => { hostCalled++ }
+      process.on('SIGTERM', hostHandler)
       registerSignalHandlers()
       const origExit = process.exit
       let exitCalled = false
@@ -36,9 +69,10 @@ describe('SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety', () => {
       setTimeout(() => {
         process.emit('SIGTERM', 'SIGTERM')
         setTimeout(() => {
-          console.log('EXIT_CALLED:' + exitCalled + ' LISTENERS:' + process.listenerCount('SIGTERM'))
+          const remaining = process.listeners('SIGTERM')
+          console.log(JSON.stringify({ hostCalled, exitCalled, count: remaining.length, sameFn: remaining[0] === hostHandler }))
           clearInterval(keepAlive)
-        }, 250)
+        }, 200)
       }, 50)
       `
     ], { stdio: ['pipe', 'pipe', 'pipe'] })
@@ -46,9 +80,13 @@ describe('SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety', () => {
     let stdout = ''
     child.stdout.on('data', (data) => { stdout += data.toString() })
     child.on('exit', (code) => {
-      assert.ok(stdout.includes('EXIT_CALLED:false'), `SDK must not call process.exit on SIGTERM; stdout=${stdout}`)
-      assert.ok(stdout.includes('LISTENERS:0'), `SDK must clean up its SIGTERM listener; stdout=${stdout}`)
       assert.equal(code, 0)
+      const line = stdout.trim().split(/\r?\n/).pop() || '{}'
+      const parsed = JSON.parse(line)
+      assert.equal(parsed.hostCalled, 1)
+      assert.equal(parsed.exitCalled, false)
+      assert.equal(parsed.count, 1)
+      assert.equal(parsed.sameFn, true)
       done()
     })
   })

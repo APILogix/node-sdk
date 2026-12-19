@@ -98,4 +98,38 @@ describe('Fix 2: SDK-owned instrumentation re-init guard', () => {
     assert.ok(reloaded?.http, 'post-reset hot-reload must re-activate http')
     assert.ok(reloaded?.express, 'post-reset hot-reload must re-activate express')
   })
+
+  it('uses SDK marker instead of diagnostics_channel hasSubscribers for undici reset-then-re-init', () => {
+    const dc = req('node:diagnostics_channel') as {
+      channel: (name: string) => Record<symbol, unknown> & { hasSubscribers: boolean }
+      subscribe: (name: string, fn: () => void) => void
+      unsubscribe: (name: string, fn: () => void) => void
+    }
+    const externalListener = () => {}
+    dc.subscribe('undici:request:create', externalListener)
+    try {
+      const ch = dc.channel('undici:request:create')
+      assert.equal(ch.hasSubscribers, true, 'external subscriber must be active')
+
+      installConfig()
+      registerAutoInstrumentations()
+      const first = (globalThis as any)[REGISTRY_SYM]
+      assert.ok(first?.undici, 'undici must register despite external diagnostics_channel subscriber')
+      assert.equal(ch[MARKER], true, 'SDK marker must be set on undici diagnostics_channel')
+
+      resetAutoInstrumentations()
+      assert.equal(ch[MARKER], undefined, 'reset must clear SDK undici marker')
+      assert.equal(ch.hasSubscribers, true, 'external subscriber must remain untouched')
+
+      ConfigManager.reset()
+      EntitlementGate.reset()
+      installConfig()
+      registerAutoInstrumentations()
+      const second = (globalThis as any)[REGISTRY_SYM]
+      assert.ok(second?.undici, 'reset-then-re-init must re-register undici even with hasSubscribers=true')
+      assert.equal(ch[MARKER], true, 'SDK marker must be re-applied on undici')
+    } finally {
+      dc.unsubscribe('undici:request:create', externalListener)
+    }
+  })
 })

@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['20.19.0', '22.12.0', '24.x']
+        node: ['20.19.0', '22.12.0', '24.x', '26.x']
     steps:
       - uses: actions/checkout@v4
 
@@ -55,7 +55,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['18.19.0', '20.6.0', '20.19.0', '22.12.0', '24.x']
+        node: ['18.19.0', '20.6.0', '20.19.0', '22.12.0', '24.x', '26.x']
     steps:
       - uses: actions/checkout@v4
       # Build with a supported runtime before testing both supported and

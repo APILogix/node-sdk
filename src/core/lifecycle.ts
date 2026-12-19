@@ -367,6 +367,10 @@ export function registerSignalHandlers(): void {
       logger.error('Shutdown failed after signal', { signal, error: err })
     } finally {
       resetSignalHandlers()
+      // Sole listener: re-raise so the OS default disposition / exit code (e.g. 143 for SIGTERM) is preserved.
+      if (process.listenerCount(signal) === 0) {
+        process.kill(process.pid, signal)
+      }
     }
   }
 

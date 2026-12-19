@@ -48,26 +48,38 @@ describe('P1-2: Signal handling evaluated at signal time', () => {
     assert.equal(exitCalled, false, 'SDK must not call process.exit when host listener is present')
   })
 
-  it('runs SDK shutdown without calling process.exit when SDK is the sole listener for SIGTERM', async () => {
+  it('removes its listener and re-raises SIGTERM via process.kill without calling process.exit when sole listener', async () => {
+    const origKill = process.kill
     let exitCalled = false
+    let killedWith: { pid: number; signal: string | number | undefined } | null = null
     process.exit = ((_code?: number) => {
       exitCalled = true
       return undefined as never
     }) as any
+    process.kill = ((pid: number, signal?: string | number) => {
+      killedWith = { pid, signal }
+      return true
+    }) as any
 
-    // Ensure no other listeners exist
-    process.removeAllListeners('SIGTERM')
+    try {
+      // Ensure no other listeners exist
+      process.removeAllListeners('SIGTERM')
 
-    registerSignalHandlers()
-    assert.equal(process.listenerCount('SIGTERM'), 1)
+      registerSignalHandlers()
+      assert.equal(process.listenerCount('SIGTERM'), 1)
 
-    // Emit SIGTERM
-    process.emit('SIGTERM')
+      // Emit SIGTERM
+      process.emit('SIGTERM')
 
-    // Wait for shutdown and verify process.exit was NOT called (Fix 1 Decision 3)
-    await new Promise(resolve => setTimeout(resolve, 200))
+      // Wait for shutdown, listener removal, and signal re-raise
+      await new Promise(resolve => setTimeout(resolve, 200))
 
-    assert.equal(exitCalled, false, 'SDK must not call process.exit on SIGTERM')
+      assert.equal(exitCalled, false, 'SDK must not call process.exit directly')
+      assert.equal(process.listenerCount('SIGTERM'), 0, 'SDK must remove its own SIGTERM listener before re-raising')
+      assert.deepEqual(killedWith, { pid: process.pid, signal: 'SIGTERM' })
+    } finally {
+      process.kill = origKill
+    }
   })
 
   it('flushes on SIGINT without calling process.exit or overriding existing handlers', async () => {

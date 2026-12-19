@@ -600,6 +600,10 @@ function getMarkerTargets(name: string): object[] {
       const expPath = Object.keys(require.cache).find(k => k.replace(/\\/g, '/').includes('express/lib/application.js'))
       const app = expPath ? (require.cache[expPath]?.exports as object | undefined) : undefined
       if (app && typeof app === 'object') targets.push(app)
+    } else if (name === 'undici') {
+      const dc = _req('node:diagnostics_channel') as { channel?: (n: string) => object } | undefined
+      const ch = dc?.channel?.('undici:request:create')
+      if (ch && typeof ch === 'object') targets.push(ch)
     }
   } catch {}
   return targets
@@ -622,7 +626,7 @@ function clearInstrumentedMarkers(): void {
   }
   instrumentedTargets.clear()
   // Also clear module targets in case another instance marked them via Symbol.for
-  for (const name of ['http', 'express']) {
+  for (const name of ['http', 'express', 'undici']) {
     for (const target of getMarkerTargets(name)) {
       try {
         delete (target as Record<symbol, boolean>)[LYNKTRACE_INSTRUMENTED]
@@ -633,19 +637,10 @@ function clearInstrumentedMarkers(): void {
 
 function isModuleAlreadyInstrumented(name: string): boolean {
   try {
-    if (name === 'http' || name === 'express') {
+    if (name === 'http' || name === 'express' || name === 'undici') {
       return getMarkerTargets(name).some(
         target => Boolean((target as Record<symbol, boolean>)[LYNKTRACE_INSTRUMENTED]),
       )
-    }
-    if (name === 'undici') {
-      try {
-        const dc = _req('node:diagnostics_channel') as any
-        if (dc?.channel && dc.channel('undici:request:create')?.hasSubscribers) {
-          return true
-        }
-      } catch {}
-      return false
     }
   } catch {}
   return false
