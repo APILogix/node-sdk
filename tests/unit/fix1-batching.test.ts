@@ -4,7 +4,16 @@ import { BatchManager, PostRateLimiter } from '../../src/transport/batch-manager
 import { TransportEventQueue } from '../../src/transport/transport-event-queue.js'
 import { ConnectionManager } from '../../src/transport/connection-manager.js'
 import { HealthMonitor } from '../../src/transport/health-monitor.js'
-import { TransportRouter, MIN_FLUSH_INTERVAL_MS, DEFAULT_MAX_POSTS_PER_SECOND } from '../../src/transport/transport-router.js'
+import {
+  TransportRouter,
+  MIN_FLUSH_INTERVAL_MS,
+  MIN_MAX_BATCH_BYTES,
+  DEFAULT_MAX_POSTS_PER_SECOND,
+  DEFAULT_MAX_GLOBAL_POSTS_PER_SECOND,
+  FATAL_MAX_POSTS_PER_WINDOW,
+  FATAL_WINDOW_MS,
+} from '../../src/transport/transport-router.js'
+import { registerBeforeExitFlushHandler, resetBeforeExitFlushHandler } from '../../src/core/lifecycle.js'
 import type { EnterpriseRoute } from '../../src/transport/route-registry.js'
 import type { SDKEvent } from '../../src/types/event.js'
 import { CostGovernor } from '../../src/utils/cost-governor.js'
@@ -237,11 +246,13 @@ describe('Fix 1: Batching, clamps, rate limiter, and CostGovernor warn window', 
     assert.equal(debug.resolvedRoutes.traces.batchSize, 100)
     assert.equal(debug.resolvedRoutes.traces.flushIntervalMs, MIN_FLUSH_INTERVAL_MS)
     assert.equal(debug.resolvedRoutes.traces.clamped, true)
-    assert.ok(debug.resolvedRoutes.traces.maxBatchBytes < TEST_REMOTE_CONFIG.limits.maxPayloadSize)
+    assert.ok(debug.resolvedRoutes.traces.maxBatchBytes >= MIN_MAX_BATCH_BYTES, 'maxBatchBytes floor must be >= 1 MiB')
+    assert.ok(debug.resolvedRoutes.traces.maxBatchBytes < debug.resolvedRoutes.traces.maxPayloadBytes)
     assert.equal(debug.resolvedRoutes.crons.flushIntervalMs, 0, 'immediate route crons keeps 0ms')
     assert.equal(debug.resolvedRoutes.crons.immediate, true)
     assert.equal(debug.resolvedRoutes.errors.immediate, true)
     assert.equal(debug.maxPostsPerSecond, DEFAULT_MAX_POSTS_PER_SECOND)
+    assert.equal(debug.maxGlobalPostsPerSecond, DEFAULT_MAX_GLOBAL_POSTS_PER_SECOND)
     assert.ok(infos.some(l => l.message.includes('Resolved transport config')))
 
     const traceClampWarns = warnings.filter(
@@ -264,7 +275,7 @@ describe('Fix 1: Batching, clamps, rate limiter, and CostGovernor warn window', 
 
   it('enforces per-transport POST rate limiter without losing events', async () => {
     let clock = 1_000
-    const limiter = new PostRateLimiter(5, () => clock)
+    const limiter = new PostRateLimiter(5, 1_000, () => clock)
     for (let i = 0; i < 5; i++) assert.equal(limiter.tryAcquire(), true)
     assert.equal(limiter.tryAcquire(), false)
     assert.equal(limiter.msUntilAvailable(), 1_000)
@@ -334,5 +345,121 @@ describe('Fix 1: Batching, clamps, rate limiter, and CostGovernor warn window', 
     gov.recordBytesSent(50)
     assert.equal(warns.length, 2, 'second warning emitted after window elapses')
     assert.equal(warns[1]!.ctx?.suppressed, 7, 'remaining 7 suppressed warnings must be reported')
+  })
+
+  it('enforces per-route 5/s and global 20/s limits while deferring and growing batches without drops', async () => {
+    let clock = 10_000
+    const globalLimiter = new PostRateLimiter(20, 1_000, () => clock)
+    const routeLimiters = Array.from({ length: 5 }, () => new PostRateLimiter(5, 1_000, () => clock))
+    let acquired = 0
+    for (let r = 0; r < 5; r++) {
+      for (let i = 0; i < 6; i++) {
+        if (routeLimiters[r]!.msUntilAvailable() === 0 && globalLimiter.msUntilAvailable() === 0) {
+          routeLimiters[r]!.tryAcquire()
+          globalLimiter.tryAcquire()
+          acquired++
+        }
+      }
+    }
+    assert.equal(acquired, 20, '5 routes x 5/s must still be capped at global 20/s')
+    assert.equal(globalLimiter.msUntilAvailable() > 0, true)
+
+    let posts = 0
+    let received = 0
+    const routeLimiter = new PostRateLimiter(5, 1_000)
+    const gLimiter = new PostRateLimiter(20, 1_000)
+    const { manager, queue } = makeManager({
+      route: 'traces',
+      maxBatchSize: 2,
+      maxWaitTimeMs: 5_000,
+      postRateLimiter: routeLimiter,
+      fetchImpl: async (_url, init) => {
+        posts++
+        const body = JSON.parse(Buffer.from(init!.body as Uint8Array).toString('utf8'))
+        received += body.events.length
+        return new Response('{}', { status: 200 })
+      },
+    })
+    ;(manager as any).options.globalRateLimiter = gLimiter
+    try {
+      for (let i = 0; i < 16; i++) manager.enqueue(makeTrace(`pg-${i}`))
+      await wait(120)
+      assert.equal(posts, 5, 'per-route limiter caps at 5 POSTs/s')
+      assert.equal(queue.droppedCount(), 0, 'rate limiter must never drop events')
+      assert.ok(queue.size() > 0, 'deferred events remain queued so batch grows')
+      await manager.flush(2_000, 'shutdown')
+      assert.equal(received, 16)
+      assert.equal(queue.droppedCount(), 0)
+    } finally {
+      await manager.shutdown(100)
+    }
+  })
+
+  it('batches non-fatal errors on flushIntervalMs while fatal errors bypass per-route limiter with 5 per 10 s cap', async () => {
+    let posts = 0
+    const routeLimiter = new PostRateLimiter(1, 60_000)
+    // Exhaust the per-route limiter completely.
+    assert.equal(routeLimiter.tryAcquire(), true)
+    assert.equal(routeLimiter.msUntilAvailable() > 0, true)
+    const fatalLimiter = new PostRateLimiter(FATAL_MAX_POSTS_PER_WINDOW, FATAL_WINDOW_MS)
+    const { manager, queue } = makeManager({
+      route: 'errors',
+      maxBatchSize: 100,
+      maxWaitTimeMs: 5_000,
+      immediate: true,
+      postRateLimiter: routeLimiter,
+      fetchImpl: async () => {
+        posts++
+        return new Response('{}', { status: 200 })
+      },
+    })
+    ;(manager as any).options.fatalRateLimiter = fatalLimiter
+    try {
+      // Non-fatal error stays batched (does not flush immediately).
+      manager.enqueue({ type: 'error', eventId: 'nf-1', timestamp: Date.now(), message: 'non-fatal', severity: 'error' } as SDKEvent)
+      await wait(40)
+      assert.equal(posts, 0, 'non-fatal error must wait for flushIntervalMs')
+
+      // Fatal errors flush immediately bypassing exhausted per-route limiter, capped at 5 per 10 s.
+      for (let i = 0; i < 8; i++) {
+        manager.enqueue({ type: 'error', eventId: `f-${i}`, timestamp: Date.now(), message: 'fatal', severity: 'fatal' } as SDKEvent)
+        await wait(20)
+      }
+      await wait(80)
+      assert.equal(posts, 5, 'fatal errors must bypass per-route limiter and cap at 5 per 10 s')
+      assert.equal(queue.droppedCount(), 0, 'deferred fatal errors must not be dropped')
+      await manager.flush(2_000, 'shutdown')
+      assert.ok(posts >= 6)
+    } finally {
+      await manager.shutdown(100)
+    }
+  })
+
+  it('registers beforeExit flush handler with once-guard and leaves exit listener intact', async () => {
+    let posts = 0
+    const router = await TransportRouter.initialize(
+      TEST_REMOTE_CONFIG.transport,
+      'test-key',
+      async () => {
+        posts++
+        return new Response('{}', { status: 200 })
+      },
+      TEST_REMOTE_CONFIG.limits,
+    )
+    registerBeforeExitFlushHandler()
+    try {
+      router.send(makeTrace('be-1'))
+      process.emit('beforeExit', 0)
+      await wait(80)
+      assert.equal(posts, 1, 'beforeExit must flush queued telemetry')
+
+      // Second beforeExit must be a no-op (once-guard).
+      router.send(makeTrace('be-2'))
+      process.emit('beforeExit', 0)
+      await wait(80)
+      assert.equal(posts, 1, 'beforeExit once-guard must prevent second flush')
+    } finally {
+      resetBeforeExitFlushHandler()
+    }
   })
 })

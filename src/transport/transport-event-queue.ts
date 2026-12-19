@@ -252,6 +252,10 @@ export class TransportEventQueue {
     return this.bufferedWireBytes
   }
 
+  hasCritical(): boolean {
+    return this.criticalRing.length > 0
+  }
+
   drain(maxEvents: number, forSend = false): SDKEvent[] {
     const totalCount = this.criticalRing.length + this.ordinaryRing.length
     const amount = Math.min(maxEvents, totalCount)

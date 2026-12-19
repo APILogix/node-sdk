@@ -77,6 +77,8 @@ let signalHandlersRegistered = false
 let sigTermHandler: (() => void) | null = null
 let sigIntHandler: (() => void) | null = null
 let exitPersistenceHandler: (() => void) | null = null
+let beforeExitFlushHandler: (() => void) | null = null
+let beforeExitFlushDone = false
 let signalShutdownInFlight = false
 
 let shuttingDown = false
@@ -141,6 +143,30 @@ export function registerExitPersistenceHandler(): void {
     }
   }
   process.on('exit', exitPersistenceHandler)
+}
+
+/**
+ * Flush queued telemetry once on `beforeExit` with a 2 s bounded timeout.
+ * Idempotent: repeated calls without reset are no-ops.
+ */
+export function registerBeforeExitFlushHandler(): void {
+  if (beforeExitFlushHandler) return
+  beforeExitFlushDone = false
+  beforeExitFlushHandler = () => {
+    if (beforeExitFlushDone) return
+    beforeExitFlushDone = true
+    void flush(2_000).catch(() => undefined)
+  }
+  process.on('beforeExit', beforeExitFlushHandler)
+}
+
+/** @internal */
+export function resetBeforeExitFlushHandler(): void {
+  if (beforeExitFlushHandler) {
+    process.removeListener('beforeExit', beforeExitFlushHandler)
+    beforeExitFlushHandler = null
+  }
+  beforeExitFlushDone = false
 }
 
 function resetExitPersistenceHandler(): void {
@@ -315,55 +341,32 @@ export function registerSignalHandlers(): void {
   const logger = getLogger()
 
   const handleSignal = async (signal: NodeJS.Signals) => {
-    // If the host application registered its own handler for this signal (graceful drain handler),
-    // allow the host to control process lifecycle. Evaluated dynamically at signal time.
-    if (process.listenerCount(signal) > 1) {
-      return
-    }
-
-    const exitCode = 128 + (signal === 'SIGINT' ? 2 : 15)
-
     if (signalShutdownInFlight) {
-      logger.warn(`Received secondary ${signal} during active shutdown — forcing immediate exit`)
-      if (typeof process.exit === 'function') {
-        process.exit(exitCode)
+      logger.warn(`Received secondary ${signal} during active shutdown — ignoring duplicate`)
+      return
+    }
+    signalShutdownInFlight = true
+
+    // Never override existing handlers and never call process.exit().
+    if (process.listenerCount(signal) > 1) {
+      try {
+        await flush(2_000)
+      } catch (err) {
+        logger.error('Flush failed after signal', { signal, error: err })
+      } finally {
+        resetSignalHandlers()
       }
       return
     }
 
-    signalShutdownInFlight = true
     logger.info(`Received ${signal} — initiating graceful shutdown`)
-
-    // Enforce a hard maximum shutdown watchdog so deployments never hang
     const signalBudget = resolveTimeout(undefined)
-    const watchdogTimer = setTimeout(() => {
-      logger.error(`Shutdown watchdog timed out after ${signal} — forcing exit`)
-      resetSignalHandlers()
-      if (typeof process.exit === 'function') {
-        process.exit(exitCode)
-      }
-    }, signalBudget + 1_000)
-    if (typeof watchdogTimer.unref === 'function') {
-      watchdogTimer.unref()
-    }
-
     try {
       await shutdown(signalBudget)
     } catch (err) {
       logger.error('Shutdown failed after signal', { signal, error: err })
     } finally {
-      clearTimeout(watchdogTimer)
-      const remainingListeners = process.listenerCount(signal)
       resetSignalHandlers()
-
-      // If the SDK was the only listener for this signal, Node won't exit by itself.
-      // We must exit with the standard 128 + signal code so container orchestrators (k8s/docker)
-      // see the clean shutdown immediately instead of hanging until SIGKILL.
-      if (remainingListeners <= 1) {
-        if (typeof process.exit === 'function') {
-          process.exit(exitCode)
-        }
-      }
     }
   }
 
@@ -656,6 +659,7 @@ async function runUnconditionalCleanup(stepErrors: ShutdownStepError[], deadline
   runSync('runtime-metrics-subsystem.reset', () => RuntimeMetricsSubsystem.resetInstance(), stepErrors)
   runSync('session.reset', () => resetSessionManager(), stepErrors)
   runSync('signal-handlers.reset', () => resetSignalHandlers(), stepErrors)
+  runSync('before-exit-handler.reset', () => resetBeforeExitFlushHandler(), stepErrors)
   runSync('auto-instrumentations.reset', () => resetAutoInstrumentations(), stepErrors)
   // tenantGovernor is a module-level singleton (see tenant-isolation.ts).
   // Without an explicit reset here, a long-running process that re-inits

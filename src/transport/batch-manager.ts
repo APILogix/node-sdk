@@ -33,34 +33,51 @@ const WORKER_SERIALIZATION_THRESHOLD_BYTES = 50 * 1024 // 50KB
 export type FlushReason = 'size' | 'bytes' | 'timer' | 'shutdown' | 'immediate' | 'other'
 export type FlushReasonCounts = Record<FlushReason, number>
 
-/** Sliding-window POST rate limiter shared across routes on a TransportRouter. */
+/** Sliding-window POST rate limiter (supports custom window durations for per-route, global, and fatal caps). */
 export class PostRateLimiter {
   private readonly timestamps: number[] = []
-  readonly maxPostsPerSecond: number
+  readonly maxPostsPerWindow: number
+  readonly windowMs: number
 
-  constructor(maxPostsPerSecond: number, private readonly now: () => number = Date.now) {
-    this.maxPostsPerSecond = Math.max(1, Math.floor(maxPostsPerSecond))
+  constructor(maxPostsPerWindow: number, windowMs = 1_000, private readonly now: () => number = Date.now) {
+    this.maxPostsPerWindow = Math.max(1, Math.floor(maxPostsPerWindow))
+    this.windowMs = Math.max(1, Math.floor(windowMs))
+  }
+
+  /** Backward-compatible getter for 1-second limiters. */
+  get maxPostsPerSecond(): number {
+    return this.maxPostsPerWindow
   }
 
   private prune(at: number): void {
-    const cutoff = at - 1_000
+    const cutoff = at - this.windowMs
     while (this.timestamps.length > 0 && this.timestamps[0]! <= cutoff) {
       this.timestamps.shift()
     }
   }
 
+  canAcquire(at = this.now()): boolean {
+    this.prune(at)
+    return this.timestamps.length < this.maxPostsPerWindow
+  }
+
   tryAcquire(at = this.now()): boolean {
     this.prune(at)
-    if (this.timestamps.length >= this.maxPostsPerSecond) return false
+    if (this.timestamps.length >= this.maxPostsPerWindow) return false
     this.timestamps.push(at)
     return true
   }
 
   msUntilAvailable(at = this.now()): number {
     this.prune(at)
-    if (this.timestamps.length < this.maxPostsPerSecond) return 0
-    return Math.max(1, 1_000 - (at - this.timestamps[0]!))
+    if (this.timestamps.length < this.maxPostsPerWindow) return 0
+    return Math.max(1, this.windowMs - (at - this.timestamps[0]!))
   }
+}
+
+function isFatalErrorEvent(event: SDKEvent): boolean {
+  if (event.type !== 'error') return false
+  return event.severity === 'fatal' || (event as { classification?: { fatal?: boolean } }).classification?.fatal === true
 }
 
 export interface BatchManagerOptions {
@@ -80,6 +97,8 @@ export interface BatchManagerOptions {
   /** True only for explicit immediate routes (errors, crons). */
   readonly immediate?: boolean
   readonly postRateLimiter?: PostRateLimiter
+  readonly globalRateLimiter?: PostRateLimiter
+  readonly fatalRateLimiter?: PostRateLimiter
   readonly socketTimeoutMs: number
   /** Compression algorithm used. Defaults to 'none' for crons, 'gzip' for all other telemetry routes. */
   readonly compression?: 'gzip' | 'none' | undefined
@@ -175,7 +194,7 @@ export class BatchManager {
 
     if (!this.firstQueuedAt) this.firstQueuedAt = Date.now()
 
-    if (this.isImmediateDispatch()) {
+    if (this.isImmediateDispatch() || (this.options.route === 'errors' && isFatalErrorEvent(event))) {
       this.pump(false, undefined, 'immediate')
     } else if (this.options.queue.size() >= this.getEffectiveMaxBatchSize()) {
       this.pump(false, undefined, 'size')
@@ -312,9 +331,24 @@ export class BatchManager {
           this.ensureTimer()
           break
         }
-        if (this.options.postRateLimiter && !bypassRateLimit && !this.options.postRateLimiter.tryAcquire()) {
-          this.ensureRateLimitTimer(this.options.postRateLimiter.msUntilAvailable())
-          break
+        if (!bypassRateLimit) {
+          const isFatalFlush = this.options.route === 'errors' && this.options.queue.hasCritical()
+          const now = Date.now()
+          if (isFatalFlush) {
+            if (this.options.fatalRateLimiter && !this.options.fatalRateLimiter.tryAcquire(now)) {
+              this.ensureRateLimitTimer(this.options.fatalRateLimiter.msUntilAvailable(now))
+              break
+            }
+          } else {
+            const routeWait = this.options.postRateLimiter ? this.options.postRateLimiter.msUntilAvailable(now) : 0
+            const globalWait = this.options.globalRateLimiter ? this.options.globalRateLimiter.msUntilAvailable(now) : 0
+            if (routeWait > 0 || globalWait > 0) {
+              this.ensureRateLimitTimer(Math.max(routeWait, globalWait))
+              break
+            }
+            this.options.postRateLimiter?.tryAcquire(now)
+            this.options.globalRateLimiter?.tryAcquire(now)
+          }
         }
 
         const batch = this.nextSerializableBatch()
@@ -357,6 +391,7 @@ export class BatchManager {
   private resolveFlushReason(force: boolean, reason: FlushReason): FlushReason | null {
     if (force) return reason
     if (this.isImmediateDispatch()) return 'immediate'
+    if (this.options.route === 'errors' && this.options.queue.hasCritical()) return 'immediate'
     if (this.options.queue.size() >= this.getEffectiveMaxBatchSize()) return 'size'
     if (this.options.queue.getBufferedWireBytes() >= this.maxBatchBytes) return 'bytes'
     if (this.hasMaxWaitElapsed()) return 'timer'
@@ -447,13 +482,14 @@ export class BatchManager {
           const payload = { events: safeBatch, route: this.options.route, timestamp: Date.now(), resource }
           const jsonStr = safeJsonStringify(payload)
           const rawBuf = Buffer.from(jsonStr, 'utf8')
-          const compressed = isGzip ? await compressGzip(rawBuf) : rawBuf
+          const tooLarge = rawBuf.byteLength > this.options.maxPayloadBytes
+          const compressed = isGzip && !tooLarge ? await compressGzip(rawBuf) : rawBuf
           serializeResult = {
             buffer: compressed,
             algorithm: compressionAlgo,
             originalSize: rawBuf.byteLength,
             compressedSize: compressed.byteLength,
-            tooLarge: rawBuf.byteLength > this.options.maxPayloadBytes,
+            tooLarge,
           }
         }
 

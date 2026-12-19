@@ -48,10 +48,10 @@ describe('P1-2: Signal handling evaluated at signal time', () => {
     assert.equal(exitCalled, false, 'SDK must not call process.exit when host listener is present')
   })
 
-  it('calls process.exit with 143 when SDK is the sole listener for SIGTERM', async () => {
-    let exitCode: number | undefined
-    process.exit = ((code?: number) => {
-      exitCode = code
+  it('runs SDK shutdown without calling process.exit when SDK is the sole listener for SIGTERM', async () => {
+    let exitCalled = false
+    process.exit = ((_code?: number) => {
+      exitCalled = true
       return undefined as never
     }) as any
 
@@ -64,9 +64,29 @@ describe('P1-2: Signal handling evaluated at signal time', () => {
     // Emit SIGTERM
     process.emit('SIGTERM')
 
-    // Wait for shutdown and exit call
+    // Wait for shutdown and verify process.exit was NOT called (Fix 1 Decision 3)
     await new Promise(resolve => setTimeout(resolve, 200))
 
-    assert.equal(exitCode, 143, 'SDK must exit with 128 + 15 = 143 when sole listener')
+    assert.equal(exitCalled, false, 'SDK must not call process.exit on SIGTERM')
+  })
+
+  it('flushes on SIGINT without calling process.exit or overriding existing handlers', async () => {
+    let exitCalled = false
+    let hostRan = false
+    process.exit = ((_code?: number) => {
+      exitCalled = true
+      return undefined as never
+    }) as any
+    process.removeAllListeners('SIGINT')
+    const hostHandler = () => { hostRan = true }
+    process.on('SIGINT', hostHandler)
+
+    registerSignalHandlers()
+    assert.equal(process.listenerCount('SIGINT'), 2)
+    process.emit('SIGINT')
+    await new Promise(resolve => setTimeout(resolve, 100))
+
+    assert.equal(hostRan, true, 'existing SIGINT handler must still run')
+    assert.equal(exitCalled, false, 'SDK must not call process.exit on SIGINT')
   })
 })
