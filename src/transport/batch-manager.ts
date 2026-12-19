@@ -27,6 +27,7 @@ import { sanitizeResourceAttributes } from '../utils/resource-context.js'
 import { getProxyDispatcher } from '../utils/proxy.js'
 import { sendWithFallback } from './failover.js'
 import { assembleWire, prepareScrubbedBatch, restoreEvent } from './wire-snapshot.js'
+import { SAFETY_CEILINGS } from '../constants/limits.js'
 
 const WORKER_SERIALIZATION_THRESHOLD_BYTES = 50 * 1024 // 50KB
 
@@ -75,6 +76,53 @@ export class PostRateLimiter {
   }
 }
 
+/** Sliding-window uncompressed byte rate limiter shared across routes on a TransportRouter. */
+export class ByteRateLimiter {
+  private readonly entries: Array<{ at: number; bytes: number }> = []
+  private head = 0
+  private runningBytes = 0
+  readonly maxBytesPerWindow: number
+  readonly windowMs: number
+
+  constructor(maxBytesPerWindow: number, windowMs = 1_000, private readonly now: () => number = Date.now) {
+    this.maxBytesPerWindow = Math.max(1, Math.floor(maxBytesPerWindow))
+    this.windowMs = Math.max(1, Math.floor(windowMs))
+  }
+
+  private prune(at: number): void {
+    const cutoff = at - this.windowMs
+    while (this.head < this.entries.length && this.entries[this.head]!.at <= cutoff) {
+      this.runningBytes -= this.entries[this.head]!.bytes
+      this.head++
+    }
+    if (this.head > 0 && (this.head === this.entries.length || this.head >= 128)) {
+      this.entries.splice(0, this.head)
+      this.head = 0
+    }
+    if (this.runningBytes < 0) this.runningBytes = 0
+  }
+
+  msUntilAvailable(bytes: number, at = this.now()): number {
+    this.prune(at)
+    if (this.runningBytes === 0 || this.runningBytes + bytes <= this.maxBytesPerWindow) return 0
+    let freed = 0
+    for (let i = this.head; i < this.entries.length; i++) {
+      freed += this.entries[i]!.bytes
+      if (this.runningBytes - freed + bytes <= this.maxBytesPerWindow) {
+        return Math.max(1, this.windowMs - (at - this.entries[i]!.at))
+      }
+    }
+    return Math.max(1, this.windowMs - (at - this.entries[this.head]!.at))
+  }
+
+  record(bytes: number, at = this.now()): void {
+    this.prune(at)
+    const safeBytes = Math.max(0, Math.floor(bytes))
+    this.entries.push({ at, bytes: safeBytes })
+    this.runningBytes += safeBytes
+  }
+}
+
 function isFatalErrorEvent(event: SDKEvent): boolean {
   if (event.type !== 'error') return false
   return event.severity === 'fatal' || (event as { classification?: { fatal?: boolean } }).classification?.fatal === true
@@ -98,7 +146,10 @@ export interface BatchManagerOptions {
   readonly immediate?: boolean
   readonly postRateLimiter?: PostRateLimiter
   readonly globalRateLimiter?: PostRateLimiter
+  readonly byteRateLimiter?: ByteRateLimiter
   readonly fatalRateLimiter?: PostRateLimiter
+  /** Maximum batch event count when deferred by rate limiting (defaults to SAFETY_CEILINGS.batchSize = 5,000). */
+  readonly maxDeferredBatchSize?: number
   readonly socketTimeoutMs: number
   /** Compression algorithm used. Defaults to 'none' for crons, 'gzip' for all other telemetry routes. */
   readonly compression?: 'gzip' | 'none' | undefined
@@ -120,6 +171,8 @@ export interface BatchManagerStats {
   readonly totalRequests: number
   readonly avgBatchSize: number
   readonly flushReasons: Readonly<FlushReasonCounts>
+  readonly queueHighWaterMark: number
+  readonly rateLimitDeferrals: number
 }
 
 const WARMUP_SUCCESS_THRESHOLD = 5
@@ -157,8 +210,11 @@ export class BatchManager {
   }
   private destroyed = false
   private firstQueuedAt = 0
+  private deferredByRateLimit = false
+  private rateLimitDeferrals = 0
   private serializationBatchSizeLimit = Number.POSITIVE_INFINITY
   private readonly maxBatchBytes: number
+  private readonly maxDeferredBatchSize: number
   private readonly fetchImpl: typeof fetch
 
   constructor(private readonly options: BatchManagerOptions) {
@@ -167,6 +223,10 @@ export class BatchManager {
     this.maxBatchBytes = options.maxBatchBytes !== undefined
       ? Math.max(1, Math.min(options.maxPayloadBytes - 1, Math.floor(options.maxBatchBytes)))
       : fallbackBytes
+    this.maxDeferredBatchSize = Math.max(
+      options.maxBatchSize,
+      Math.min(SAFETY_CEILINGS.batchSize, Math.floor(options.maxDeferredBatchSize ?? SAFETY_CEILINGS.batchSize)),
+    )
   }
 
   enqueue(event: SDKEvent): boolean {
@@ -196,6 +256,9 @@ export class BatchManager {
 
     if (this.isImmediateDispatch() || (this.options.route === 'errors' && isFatalErrorEvent(event))) {
       this.pump(false, undefined, 'immediate')
+    } else if (this.deferredByRateLimit) {
+      // Rate limit timer is armed; let the batch grow up to the clamp maximum without busy-pumping.
+      this.ensureTimer()
     } else if (this.options.queue.size() >= this.getEffectiveMaxBatchSize()) {
       this.pump(false, undefined, 'size')
     } else if (this.options.queue.getBufferedWireBytes() >= this.maxBatchBytes) {
@@ -281,6 +344,8 @@ export class BatchManager {
       totalRequests: this.totalRequests,
       avgBatchSize: this.totalRequests > 0 ? this.totalBatchEvents / this.totalRequests : 0,
       flushReasons: { ...this.flushReasons },
+      queueHighWaterMark: this.options.queue.getHighWaterMark(),
+      rateLimitDeferrals: this.rateLimitDeferrals,
     }
   }
 
@@ -336,23 +401,67 @@ export class BatchManager {
           const now = Date.now()
           if (isFatalFlush) {
             if (this.options.fatalRateLimiter && !this.options.fatalRateLimiter.tryAcquire(now)) {
+              this.rateLimitDeferrals++
+              this.deferredByRateLimit = true
               this.ensureRateLimitTimer(this.options.fatalRateLimiter.msUntilAvailable(now))
               break
             }
           } else {
+            const estBytes = Math.min(this.options.queue.getBufferedWireBytes(), this.maxBatchBytes)
+            const byteWait = this.options.byteRateLimiter ? this.options.byteRateLimiter.msUntilAvailable(estBytes, now) : 0
             const routeWait = this.options.postRateLimiter ? this.options.postRateLimiter.msUntilAvailable(now) : 0
             const globalWait = this.options.globalRateLimiter ? this.options.globalRateLimiter.msUntilAvailable(now) : 0
-            if (routeWait > 0 || globalWait > 0) {
-              this.ensureRateLimitTimer(Math.max(routeWait, globalWait))
+            const waitMs = Math.max(byteWait, routeWait, globalWait)
+            if (waitMs > 0) {
+              this.rateLimitDeferrals++
+              this.deferredByRateLimit = true
+              this.ensureRateLimitTimer(waitMs)
               break
             }
+            const beforeWire = this.options.queue.getBufferedWireBytes()
+            const batch = this.nextSerializableBatch()
+            if (!batch) break
+            const drainedWireBytes = Math.max(0, beforeWire - this.options.queue.getBufferedWireBytes())
+            this.options.byteRateLimiter?.record(drainedWireBytes || estBytes, now)
             this.options.postRateLimiter?.tryAcquire(now)
             this.options.globalRateLimiter?.tryAcquire(now)
+            if (this.options.queue.size() < this.getEffectiveMaxBatchSize()) {
+              this.deferredByRateLimit = false
+            }
+            if (this.options.queue.isEmpty()) {
+              this.firstQueuedAt = 0
+              this.clearTimer()
+            } else {
+              this.firstQueuedAt = Date.now()
+            }
+            this.flushReasons[triggerReason]++
+            batchesSent++
+            this.activeSends++
+            this.batched += batch.events.length
+            this.activeBatches.add(batch.events)
+            const sendPromise = this.sendBatch(batch, deadline)
+            this.activeSendPromises.add(sendPromise)
+            void sendPromise.then(
+              () => this.activeSendPromises.delete(sendPromise),
+              error => {
+                this.activeSendPromises.delete(sendPromise)
+                getLogger().warn('[TransportRouter] Unhandled batch send failure', { route: this.options.route, error })
+              },
+            )
+            continue
           }
         }
 
+        const beforeWire = this.options.queue.getBufferedWireBytes()
         const batch = this.nextSerializableBatch()
         if (!batch) break
+        if (!bypassRateLimit && this.options.byteRateLimiter) {
+          const drainedWireBytes = Math.max(0, beforeWire - this.options.queue.getBufferedWireBytes())
+          this.options.byteRateLimiter.record(drainedWireBytes, Date.now())
+        }
+        if (this.options.queue.size() < this.getEffectiveMaxBatchSize()) {
+          this.deferredByRateLimit = false
+        }
         if (this.options.queue.isEmpty()) {
           this.firstQueuedAt = 0
           this.clearTimer()
@@ -399,10 +508,17 @@ export class BatchManager {
   }
 
   private nextSerializableBatch(): { events: SDKEvent[] } | null {
-    const targetSize = this.getEffectiveMaxBatchSize()
+    const targetSize = this.deferredByRateLimit
+      ? this.getDeferredMaxBatchSize()
+      : this.getEffectiveMaxBatchSize()
     const batch = this.options.queue.drainForSendByBytes(targetSize, this.maxBatchBytes)
     if (batch.length === 0) return null
     return { events: batch }
+  }
+
+  private getDeferredMaxBatchSize(): number {
+    const scaled = Math.floor(this.maxDeferredBatchSize * this.options.healthMonitor.batchScale(this.options.route))
+    return Math.max(this.getEffectiveMaxBatchSize(), Math.min(scaled, this.serializationBatchSizeLimit))
   }
 
   private async sendBatch(batch: { events: SDKEvent[] }, deadline?: number): Promise<void> {

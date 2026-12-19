@@ -94,9 +94,9 @@ export const DEFAULT_SAMPLING: Readonly<SamplingConfig> = Object.freeze({
 })
 
 export const DEFAULT_TRANSPORT_ROUTES: Readonly<Record<TransportRouteName, TransportRouteConfig>> = Object.freeze({
-  traces: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/traces`, batchSize: 500, flushIntervalMs: 5000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'high' as const }),
-  requests: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/requests`, batchSize: 500, flushIntervalMs: 5000, timeoutMs: 3000, compression: 'gzip' as const, priority: 'high' as const }),
-  spans: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/spans`, batchSize: 500, flushIntervalMs: 5000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'high' as const }),
+  traces: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/traces`, batchSize: 2000, flushIntervalMs: 5000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'high' as const }),
+  requests: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/requests`, batchSize: 2000, flushIntervalMs: 5000, timeoutMs: 3000, compression: 'gzip' as const, priority: 'high' as const }),
+  spans: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/spans`, batchSize: 2000, flushIntervalMs: 5000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'high' as const }),
   errors: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/errors`, batchSize: 100, flushIntervalMs: 1000, timeoutMs: 3000, compression: 'gzip' as const, priority: 'critical' as const }),
   metrics: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/metrics`, batchSize: 1000, flushIntervalMs: 10000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'normal' as const }),
   logs: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/logs`, batchSize: 200, flushIntervalMs: 10000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'normal' as const }),

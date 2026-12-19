@@ -1,6 +1,6 @@
 import { afterEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { BatchManager, PostRateLimiter } from '../../src/transport/batch-manager.js'
+import { BatchManager, ByteRateLimiter, PostRateLimiter } from '../../src/transport/batch-manager.js'
 import { TransportEventQueue } from '../../src/transport/transport-event-queue.js'
 import { ConnectionManager } from '../../src/transport/connection-manager.js'
 import { HealthMonitor } from '../../src/transport/health-monitor.js'
@@ -8,11 +8,14 @@ import {
   TransportRouter,
   MIN_FLUSH_INTERVAL_MS,
   MIN_MAX_BATCH_BYTES,
+  DEFAULT_MAX_BYTES_PER_SECOND,
   DEFAULT_MAX_POSTS_PER_SECOND,
+  DEFAULT_MAX_POSTS_PER_ROUTE_PER_SECOND,
   DEFAULT_MAX_GLOBAL_POSTS_PER_SECOND,
   FATAL_MAX_POSTS_PER_WINDOW,
   FATAL_WINDOW_MS,
 } from '../../src/transport/transport-router.js'
+import { DEFAULT_TRANSPORT_ROUTES } from '../../src/constants/defaults.js'
 import { registerBeforeExitFlushHandler, resetBeforeExitFlushHandler } from '../../src/core/lifecycle.js'
 import type { EnterpriseRoute } from '../../src/transport/route-registry.js'
 import type { SDKEvent } from '../../src/types/event.js'
@@ -461,5 +464,82 @@ describe('Fix 1: Batching, clamps, rate limiter, and CostGovernor warn window', 
     } finally {
       resetBeforeExitFlushHandler()
     }
+  })
+
+  it('sets default batchSize=2000 for traces/spans/requests and 10MiB/s + 20/route + 50/global constants', () => {
+    assert.equal(DEFAULT_TRANSPORT_ROUTES.traces.batchSize, 2000)
+    assert.equal(DEFAULT_TRANSPORT_ROUTES.spans.batchSize, 2000)
+    assert.equal(DEFAULT_TRANSPORT_ROUTES.requests.batchSize, 2000)
+    assert.equal(DEFAULT_TRANSPORT_ROUTES.traces.flushIntervalMs, 5000)
+    assert.equal(DEFAULT_TRANSPORT_ROUTES.spans.flushIntervalMs, 5000)
+    assert.equal(DEFAULT_TRANSPORT_ROUTES.requests.flushIntervalMs, 5000)
+    assert.equal(DEFAULT_MAX_BYTES_PER_SECOND, 10 * 1024 * 1024)
+    assert.equal(DEFAULT_MAX_POSTS_PER_ROUTE_PER_SECOND, 20)
+    assert.equal(DEFAULT_MAX_GLOBAL_POSTS_PER_SECOND, 50)
+  })
+
+  it('defers on ByteRateLimiter without dropping and grows batch past configured batchSize up to clamp max (5,000)', async () => {
+    let clock = 50_000
+    const byteLimiter = new ByteRateLimiter(1_000, 1_000, () => clock)
+    assert.equal(byteLimiter.msUntilAvailable(600), 0)
+    byteLimiter.record(600)
+    assert.ok(byteLimiter.msUntilAvailable(600) > 0, 'second 600B batch must defer within 1000B/s window')
+    clock += 1_000
+    assert.equal(byteLimiter.msUntilAvailable(600), 0)
+
+    const sentSizes: number[] = []
+    const realByteLimiter = new ByteRateLimiter(2_000, 1_000)
+    // Pre-consume budget so initial flush defers.
+    realByteLimiter.record(2_000)
+    const { manager, queue } = makeManager({
+      route: 'traces',
+      maxBatchSize: 5,
+      maxWaitTimeMs: 5_000,
+      maxPayloadBytes: 2_000_000,
+      maxBatchBytes: 1_048_576,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(Buffer.from(init!.body as Uint8Array).toString('utf8'))
+        sentSizes.push(body.events.length)
+        return new Response('{}', { status: 200 })
+      },
+    })
+    ;(manager as any).options.byteRateLimiter = realByteLimiter
+    try {
+      for (let i = 0; i < 20; i++) manager.enqueue(makeTrace(`grow-${i}`))
+      await wait(40)
+      assert.equal(sentSizes.length, 0, 'byte limiter must defer flush')
+      assert.ok(manager.getStats().rateLimitDeferrals >= 1, 'deferral counter must increment')
+      assert.equal(manager.getStats().queueHighWaterMark, 20, 'high-water mark must track queued events')
+      assert.equal(queue.droppedCount(), 0, 'must never drop on rate limit')
+
+      // Flush drains all 20 events in ONE batch (> configured maxBatchSize=5), proving deferred batch growth!
+      await manager.flush(2_000, 'shutdown')
+      assert.deepEqual(sentSizes, [20], `expected deferred batch to grow past maxBatchSize=5, got ${JSON.stringify(sentSizes)}`)
+      assert.equal(queue.droppedCount(), 0)
+    } finally {
+      await manager.shutdown(100)
+    }
+  })
+
+  it('tracks droppedByRoute accurately beyond the 500-entry dropped ring cap', async () => {
+    const tinyTransport = structuredClone(TEST_REMOTE_CONFIG.transport)
+    ;(tinyTransport.queue as any).maxSize = 10
+    ;(tinyTransport.queue as any).criticalReserve = 0
+    const router = await TransportRouter.initialize(
+      tinyTransport,
+      'test-key',
+      async () => new Response('{}', { status: 200 }),
+      TEST_REMOTE_CONFIG.limits,
+    )
+    for (let i = 0; i < 650; i++) {
+      router.send(makeTrace(`drop-${i}`))
+    }
+    const debug = router.getDebugState()
+    assert.equal(debug.droppedEvents.length, 500, 'ring stays bounded at 500')
+    assert.ok(debug.droppedByRoute.traces >= 600, `droppedByRoute must not cap at 500, got ${debug.droppedByRoute.traces}`)
+    assert.equal(debug.queueHighWaterMark.traces, 10)
+    assert.equal(debug.maxBytesPerSecond, DEFAULT_MAX_BYTES_PER_SECOND)
+    assert.equal(debug.maxPostsPerRoutePerSecond, DEFAULT_MAX_POSTS_PER_ROUTE_PER_SECOND)
+    assert.equal(debug.maxGlobalPostsPerSecond, DEFAULT_MAX_GLOBAL_POSTS_PER_SECOND)
   })
 })

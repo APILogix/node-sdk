@@ -10,7 +10,7 @@ import type { ConfigDiff, LimitsConfig, RemoteConfigResponse, TransportRemoteCon
 import type { SDKEvent } from '../types/event.js'
 import type { MultiRouteTransportHealth, RouteTransportHealth } from '../types/transport.js'
 import { getLogger } from '../utils/logger.js'
-import { BatchManager, PostRateLimiter, type BatchManagerStats, type FlushReason, type FlushReasonCounts } from './batch-manager.js'
+import { BatchManager, ByteRateLimiter, PostRateLimiter, type BatchManagerStats, type FlushReason, type FlushReasonCounts } from './batch-manager.js'
 import { ConnectionManager } from './connection-manager.js'
 import { HealthMonitor } from './health-monitor.js'
 import { RouteRegistry, TransportConfigurationError, type EnterpriseRoute } from './route-registry.js'
@@ -36,6 +36,7 @@ export interface TransportRouterOptions {
   readonly maxPostsPerSecond?: number
   readonly maxPostsPerRoutePerSecond?: number
   readonly maxGlobalPostsPerSecond?: number
+  readonly maxBytesPerSecond?: number
 }
 
 interface TransportRuntime {
@@ -57,12 +58,17 @@ function toQueuePriority(priority: 'critical' | 'high' | 'normal' | 'low' | unde
 
 export const IMMEDIATE_ROUTES: ReadonlySet<EnterpriseRoute> = new Set(['errors', 'crons'])
 export const MIN_FLUSH_INTERVAL_MS = 1_000
-export const DEFAULT_MAX_POSTS_PER_SECOND = 5
-export const DEFAULT_MAX_POSTS_PER_ROUTE_PER_SECOND = 5
-export const DEFAULT_MAX_GLOBAL_POSTS_PER_SECOND = 20
+export const DEFAULT_MAX_BYTES_PER_SECOND = 10 * 1024 * 1024 // 10 MiB/s uncompressed per transport
+export const DEFAULT_MAX_POSTS_PER_ROUTE_PER_SECOND = 20 // safety ceiling
+export const DEFAULT_MAX_GLOBAL_POSTS_PER_SECOND = 50 // safety ceiling
+export const DEFAULT_MAX_POSTS_PER_SECOND = DEFAULT_MAX_POSTS_PER_ROUTE_PER_SECOND
 export const FATAL_MAX_POSTS_PER_WINDOW = 5
 export const FATAL_WINDOW_MS = 10_000
 export const MIN_MAX_BATCH_BYTES = 1_048_576 // 1 MiB uncompressed floor
+
+function emptyRouteCounts(): Record<EnterpriseRoute, number> {
+  return { errors: 0, events: 0, traces: 0, spans: 0, metrics: 0, logs: 0, profiles: 0, crons: 0, requests: 0 }
+}
 
 /** Minimum batchSize floor for non-immediate routes so remote config cannot force micro-batch storms. */
 const MIN_BATCH_SIZE_FLOOR: Readonly<Record<EnterpriseRoute, number>> = Object.freeze({
@@ -145,11 +151,13 @@ export class TransportRouter {
   private readonly maxPostsPerRoutePerSecond: number
   private readonly routeRateLimiters = new Map<EnterpriseRoute, PostRateLimiter>()
   private readonly globalRateLimiter: PostRateLimiter
+  private readonly byteRateLimiter: ByteRateLimiter
   private readonly fatalRateLimiter: PostRateLimiter
   private reconfiguration: Promise<void> = Promise.resolve()
   private disabled = false
   private destroyed = false
   private readonly dropped: QueueDropInfo[] = []
+  private readonly droppedByRoute: Record<EnterpriseRoute, number> = emptyRouteCounts()
   private dropLogCount = 0
 
   private constructor(
@@ -161,6 +169,7 @@ export class TransportRouter {
   ) {
     this.maxPostsPerRoutePerSecond = Math.max(1, Math.floor(options?.maxPostsPerRoutePerSecond ?? options?.maxPostsPerSecond ?? DEFAULT_MAX_POSTS_PER_ROUTE_PER_SECOND))
     this.globalRateLimiter = new PostRateLimiter(options?.maxGlobalPostsPerSecond ?? DEFAULT_MAX_GLOBAL_POSTS_PER_SECOND, 1_000)
+    this.byteRateLimiter = new ByteRateLimiter(options?.maxBytesPerSecond ?? DEFAULT_MAX_BYTES_PER_SECOND, 1_000)
     this.fatalRateLimiter = new PostRateLimiter(FATAL_MAX_POSTS_PER_WINDOW, FATAL_WINDOW_MS)
     const runtime = this.buildRuntime(transportConfig, limitsConfig)
     this.registry = runtime.registry
@@ -373,15 +382,21 @@ export class TransportRouter {
     queuedEvents: Readonly<Record<EnterpriseRoute, number>>
     batchedEvents: Readonly<Record<EnterpriseRoute, number>>
     droppedEvents: readonly QueueDropInfo[]
+    droppedByRoute: Readonly<Record<EnterpriseRoute, number>>
+    queueHighWaterMark: Readonly<Record<EnterpriseRoute, number>>
+    rateLimitDeferrals: Readonly<Record<EnterpriseRoute, number>>
     flushReasons: Readonly<Record<EnterpriseRoute, FlushReasonCounts>>
     resolvedRoutes: Readonly<Record<EnterpriseRoute, ResolvedRouteTransportConfig>>
+    maxBytesPerSecond: number
     maxPostsPerSecond: number
     maxPostsPerRoutePerSecond: number
     maxGlobalPostsPerSecond: number
   } {
-    const inFlightSends: Record<EnterpriseRoute, number> = { errors: 0, events: 0, traces: 0, spans: 0, metrics: 0, logs: 0, profiles: 0, crons: 0, requests: 0 }
-    const queuedEvents: Record<EnterpriseRoute, number> = { errors: 0, events: 0, traces: 0, spans: 0, metrics: 0, logs: 0, profiles: 0, crons: 0, requests: 0 }
-    const batchedEvents: Record<EnterpriseRoute, number> = { errors: 0, events: 0, traces: 0, spans: 0, metrics: 0, logs: 0, profiles: 0, crons: 0, requests: 0 }
+    const inFlightSends = emptyRouteCounts()
+    const queuedEvents = emptyRouteCounts()
+    const batchedEvents = emptyRouteCounts()
+    const queueHighWaterMark = emptyRouteCounts()
+    const rateLimitDeferrals = emptyRouteCounts()
     const flushReasons: Record<EnterpriseRoute, FlushReasonCounts> = {
       errors: emptyFlushReasons(),
       events: emptyFlushReasons(),
@@ -399,6 +414,8 @@ export class TransportRouter {
       inFlightSends[route] = stats?.inFlightSends ?? 0
       queuedEvents[route] = stats?.queuedEvents ?? 0
       batchedEvents[route] = stats?.batchedEvents ?? 0
+      queueHighWaterMark[route] = stats?.queueHighWaterMark ?? 0
+      rateLimitDeferrals[route] = stats?.rateLimitDeferrals ?? 0
       if (stats?.flushReasons) flushReasons[route] = { ...stats.flushReasons }
     }
 
@@ -407,8 +424,12 @@ export class TransportRouter {
       queuedEvents,
       batchedEvents,
       droppedEvents: [...this.dropped],
+      droppedByRoute: { ...this.droppedByRoute },
+      queueHighWaterMark,
+      rateLimitDeferrals,
       flushReasons,
       resolvedRoutes: { ...this.resolvedRoutes },
+      maxBytesPerSecond: this.byteRateLimiter.maxBytesPerWindow,
       maxPostsPerSecond: this.maxPostsPerRoutePerSecond,
       maxPostsPerRoutePerSecond: this.maxPostsPerRoutePerSecond,
       maxGlobalPostsPerSecond: this.globalRateLimiter.maxPostsPerWindow,
@@ -589,6 +610,8 @@ export class TransportRouter {
         immediate: resolved.immediate,
         postRateLimiter: routeLimiter,
         globalRateLimiter: this.globalRateLimiter,
+        byteRateLimiter: this.byteRateLimiter,
+        maxDeferredBatchSize: SAFETY_CEILINGS.batchSize,
         ...(route === 'errors' ? { fatalRateLimiter: this.fatalRateLimiter } : {}),
         socketTimeoutMs: routeRemote.timeoutMs,
         compression: effectiveCompression,
@@ -618,6 +641,7 @@ export class TransportRouter {
       ]),
     )
     const key = JSON.stringify({
+      maxBytesPerSecond: this.byteRateLimiter.maxBytesPerWindow,
       maxPostsPerRoutePerSecond: this.maxPostsPerRoutePerSecond,
       maxGlobalPostsPerSecond: this.globalRateLimiter.maxPostsPerWindow,
       summary,
@@ -625,6 +649,7 @@ export class TransportRouter {
     if (TransportRouter.lastResolvedConfigLogKey === key) return
     TransportRouter.lastResolvedConfigLogKey = key
     getLogger().info('[TransportRouter] Resolved transport config', {
+      maxBytesPerSecond: this.byteRateLimiter.maxBytesPerWindow,
       maxPostsPerSecond: this.maxPostsPerRoutePerSecond,
       maxPostsPerRoutePerSecond: this.maxPostsPerRoutePerSecond,
       maxGlobalPostsPerSecond: this.globalRateLimiter.maxPostsPerWindow,
@@ -677,6 +702,7 @@ export class TransportRouter {
   }
 
   private recordDrop(info: QueueDropInfo): void {
+    this.droppedByRoute[info.route] = (this.droppedByRoute[info.route] ?? 0) + info.count
     this.dropped.push(info)
     if (this.dropped.length > 500) this.dropped.shift()
     this.dropLogCount++
@@ -699,5 +725,7 @@ function createEmptyStats(route: EnterpriseRoute): BatchManagerStats {
     totalRequests: 0,
     avgBatchSize: 0,
     flushReasons: emptyFlushReasons(),
+    queueHighWaterMark: 0,
+    rateLimitDeferrals: 0,
   }
 }

@@ -111,6 +111,7 @@ export class TransportEventQueue {
   private nextHeadSeq = 0
   private bufferedBytes = 0
   private bufferedWireBytes = 0
+  private highWaterMark = 0
   private readonly onDrop: ((info: QueueDropInfo) => void) | undefined
   private dropped = 0
 
@@ -213,6 +214,8 @@ export class TransportEventQueue {
     }
     this.bufferedBytes += eventBytes
     this.bufferedWireBytes += wireBytes
+    const newSize = this.criticalRing.length + this.ordinaryRing.length
+    if (newSize > this.highWaterMark) this.highWaterMark = newSize
     return true
   }
 
@@ -254,6 +257,10 @@ export class TransportEventQueue {
 
   hasCritical(): boolean {
     return this.criticalRing.length > 0
+  }
+
+  getHighWaterMark(): number {
+    return this.highWaterMark
   }
 
   drain(maxEvents: number, forSend = false): SDKEvent[] {
@@ -348,6 +355,8 @@ export class TransportEventQueue {
           this.bufferedWireBytes += wireBytes
         }
       }
+      const newSize = this.criticalRing.length + this.ordinaryRing.length
+      if (newSize > this.highWaterMark) this.highWaterMark = newSize
     }
   }
 
@@ -384,6 +393,7 @@ export class TransportEventQueue {
     this.nextHeadSeq = 0
     this.bufferedBytes = 0
     this.bufferedWireBytes = 0
+    this.highWaterMark = 0
   }
 
   droppedCount(): number {
