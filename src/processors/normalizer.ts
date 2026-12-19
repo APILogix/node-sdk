@@ -107,112 +107,108 @@ export function normalizeEvent(event: SDKEvent, metadata: EventMetadata): SDKEve
   // carries timing on `rootSpan.startTime`. Read it via an unknown-cast so
   // the assignment stays compatible with the discriminated union.
   const existingTimestamp = (event as { timestamp?: unknown }).timestamp
-  const base = {
-    ...copyBoundedEventFields(event, budget),
-    eventId: event.eventId ? truncateString(event.eventId, 256, budget) : generateId(),
-    timestamp: typeof existingTimestamp === 'number' && existingTimestamp > 0
-      ? existingTimestamp
-      : epochMs(),
-    // SDK-controlled identity is authoritative. User processors may enrich
-    // events, but cannot forge package or SDK versions on the wire.
-    metadata,
-  } as SDKEvent
+  const base = copyBoundedEventFields(event, budget) as Record<string, unknown>
+  base.eventId = event.eventId ? truncateString(event.eventId, 256, budget) : generateId()
+  base.timestamp = typeof existingTimestamp === 'number' && existingTimestamp > 0
+    ? existingTimestamp
+    : epochMs()
+  // SDK-controlled identity is authoritative. User processors may enrich
+  // events, but cannot forge package or SDK versions on the wire.
+  base.metadata = metadata
 
   switch (base.type) {
     case 'error':
-      return {
-        ...base,
-        message: truncateString(base.message, MAX_MESSAGE_LENGTH, budget),
-        name: truncateString(base.name, 256, budget),
-        context: truncateObject(base.context, MAX_OBJECT_DEPTH, 0, new WeakSet<object>(), budget) as Readonly<Record<string, unknown>>,
-      }
+      base.message = truncateString(base.message, MAX_MESSAGE_LENGTH, budget)
+      base.name = truncateString(base.name, 256, budget)
+      base.context = truncateObject(base.context, MAX_OBJECT_DEPTH, 0, undefined, budget)
+      return base as unknown as SDKEvent
     case 'request':
-      return {
-        ...base,
-        url: truncateString(base.url, MAX_STRING_LENGTH, budget),
-        method: truncateString(base.method, 256, budget).toUpperCase(),
-        headers: base.headers
-          ? truncateObject(base.headers, MAX_OBJECT_DEPTH, 0, new WeakSet<object>(), budget) as Readonly<Record<string, unknown>>
-          : undefined,
-        query: base.query
-          ? truncateObject(base.query, MAX_OBJECT_DEPTH, 0, new WeakSet<object>(), budget) as Readonly<Record<string, unknown>>
-          : undefined,
-        body: base.body
-          ? truncateObject(base.body, MAX_OBJECT_DEPTH, 0, new WeakSet<object>(), budget) as Readonly<Record<string, unknown>>
-          : undefined,
-      }
+      base.url = truncateString(base.url, MAX_STRING_LENGTH, budget)
+      base.method = truncateString(base.method, 256, budget).toUpperCase()
+      base.headers = base.headers ? truncateObject(base.headers, MAX_OBJECT_DEPTH, 0, undefined, budget) : undefined
+      base.query = base.query ? truncateObject(base.query, MAX_OBJECT_DEPTH, 0, undefined, budget) : undefined
+      base.body = base.body ? truncateObject(base.body, MAX_OBJECT_DEPTH, 0, undefined, budget) : undefined
+      return base as unknown as SDKEvent
     case 'message':
-      return {
-        ...base,
-        message: truncateString(base.message, MAX_MESSAGE_LENGTH, budget),
-        context: base.context
-          ? truncateObject(base.context, MAX_OBJECT_DEPTH, 0, new WeakSet<object>(), budget) as Readonly<Record<string, unknown>>
-          : undefined,
-      }
+      base.message = truncateString(base.message, MAX_MESSAGE_LENGTH, budget)
+      base.context = base.context ? truncateObject(base.context, MAX_OBJECT_DEPTH, 0, undefined, budget) : undefined
+      return base as unknown as SDKEvent
     case 'metric':
-      return {
-        ...base,
-        metricName: truncateString(base.metricName, 256, budget),
-        tags: base.tags
-          ? truncateObject(base.tags, MAX_OBJECT_DEPTH, 0, new WeakSet<object>(), budget) as Readonly<Record<string, string>>
-          : undefined,
+      base.metricName = truncateString(base.metricName, 256, budget)
+      base.tags = base.tags ? truncateObject(base.tags, MAX_OBJECT_DEPTH, 0, undefined, budget) : undefined
+      return base as unknown as SDKEvent
+    case 'span': {
+      base.name = truncateString(base.name, 256, budget)
+      base.attributes = base.attributes ? truncateObject(base.attributes, MAX_OBJECT_DEPTH, 0, undefined, budget) : undefined
+      const events = base.events as Array<Record<string, unknown>> | undefined
+      if (events) {
+        const len = Math.min(events.length, MAX_ARRAY_LENGTH)
+        const out = new Array(len)
+        for (let i = 0; i < len; i++) {
+          const e = events[i]!
+          out[i] = {
+            ...e,
+            name: truncateString(e.name, 256, budget),
+            attributes: e.attributes ? truncateObject(e.attributes, MAX_OBJECT_DEPTH, 0, undefined, budget) : undefined,
+          }
+        }
+        base.events = out
+      } else {
+        base.events = undefined
       }
-    case 'span':
-      return {
-        ...base,
-        name: truncateString(base.name, 256, budget),
-        attributes: base.attributes
-          ? truncateObject(base.attributes, MAX_OBJECT_DEPTH, 0, new WeakSet<object>(), budget) as Readonly<Record<string, unknown>>
-          : undefined,
-        events: base.events
-          ? base.events.slice(0, MAX_ARRAY_LENGTH).map(e => ({
-              ...e,
-              name: truncateString(e.name, 256, budget),
-              attributes: e.attributes
-                ? truncateObject(e.attributes, MAX_OBJECT_DEPTH, 0, new WeakSet<object>(), budget) as Readonly<Record<string, unknown>>
-                : undefined,
-            }))
-          : undefined,
-        links: base.links
-          ? base.links.slice(0, MAX_ARRAY_LENGTH).map(link => ({
-              ...link,
-              traceId: truncateString(link.traceId, 256, budget),
-              spanId: truncateString(link.spanId, 256, budget),
-            }))
-          : undefined,
+      const links = base.links as Array<Record<string, unknown>> | undefined
+      if (links) {
+        const len = Math.min(links.length, MAX_ARRAY_LENGTH)
+        const out = new Array(len)
+        for (let i = 0; i < len; i++) {
+          const link = links[i]!
+          out[i] = {
+            ...link,
+            traceId: truncateString(link.traceId, 256, budget),
+            spanId: truncateString(link.spanId, 256, budget),
+          }
+        }
+        base.links = out
+      } else {
+        base.links = undefined
       }
-    case 'log':
-      return {
-        ...base,
-        message: truncateString(base.message, MAX_MESSAGE_LENGTH, budget),
-        level: typeof base.level === 'string' ? base.level.toLowerCase() : 'info',
-        args: Array.isArray(base.args)
-          ? base.args.slice(0, 10).map(arg => truncateObject(arg, MAX_OBJECT_DEPTH, 0, undefined, budget))
-          : undefined,
-        attributes: base.attributes
-          ? truncateObject(base.attributes, MAX_OBJECT_DEPTH, 0, new WeakSet<object>(), budget) as Readonly<Record<string, unknown>>
-          : undefined,
+      return base as unknown as SDKEvent
+    }
+    case 'log': {
+      base.message = truncateString(base.message, MAX_MESSAGE_LENGTH, budget)
+      base.level = typeof base.level === 'string' ? base.level.toLowerCase() : 'info'
+      if (Array.isArray(base.args)) {
+        const len = Math.min(base.args.length, 10)
+        const out = new Array(len)
+        for (let i = 0; i < len; i++) out[i] = truncateObject(base.args[i], MAX_OBJECT_DEPTH, 0, undefined, budget)
+        base.args = out
+      } else {
+        base.args = undefined
       }
-    case 'profile':
-      return {
-        ...base,
-        profile: truncateObject(base.profile, MAX_OBJECT_DEPTH, 0, new WeakSet<object>(), budget),
-        activeTraceIds: base.activeTraceIds
-          ? base.activeTraceIds.slice(0, MAX_ARRAY_LENGTH).map(id => truncateString(id, 256, budget))
-          : undefined,
+      base.attributes = base.attributes ? truncateObject(base.attributes, MAX_OBJECT_DEPTH, 0, undefined, budget) : undefined
+      return base as unknown as SDKEvent
+    }
+    case 'profile': {
+      base.profile = truncateObject(base.profile, MAX_OBJECT_DEPTH, 0, undefined, budget)
+      const ids = base.activeTraceIds
+      if (Array.isArray(ids)) {
+        const len = Math.min(ids.length, MAX_ARRAY_LENGTH)
+        const out = new Array(len)
+        for (let i = 0; i < len; i++) out[i] = truncateString(ids[i], 256, budget)
+        base.activeTraceIds = out
+      } else {
+        base.activeTraceIds = undefined
       }
+      return base as unknown as SDKEvent
+    }
     case 'trace':
-      return {
-        ...base,
-        rootSpan: normalizeSpanNode(base.rootSpan, new WeakSet<object>(), budget),
-      }
+      base.rootSpan = normalizeSpanNode(base.rootSpan as AggregatedSpanEvent, undefined, budget)
+      return base as unknown as SDKEvent
     case 'cron_checkin':
-      return {
-        ...base,
-        monitorSlug: truncateString(base.monitorSlug, 256, budget),
-      }
+      base.monitorSlug = truncateString(base.monitorSlug, 256, budget)
+      return base as unknown as SDKEvent
     default:
-      return base
+      return base as unknown as SDKEvent
   }
 }
 
@@ -222,15 +218,42 @@ export function normalizeEvent(event: SDKEvent, metadata: EventMetadata): SDKEve
  */
 function normalizeSpanNode(
   span: AggregatedSpanEvent,
-  seen: WeakSet<object>,
+  seen: WeakSet<object> | undefined,
   budget: NormalizationBudget,
 ): AggregatedSpanEvent {
   return mapSpanTree(span, node => {
-    const { children: _children, ...fields } = node
-    return {
-      ...truncateObject(fields, MAX_OBJECT_DEPTH, 0, seen, budget) as Record<string, unknown>,
-      name: truncateString(node.name, 256, budget),
-    } as unknown as AggregatedSpanEvent
+    if (budget.remainingNodes <= 0) {
+      return { name: truncateString(node.name, 256, budget) } as unknown as AggregatedSpanEvent
+    }
+    budget.remainingNodes--
+    const result: Record<string, unknown> = {}
+    let count = 0
+    let omitted = false
+    const record = node as unknown as Record<string, unknown>
+    for (const key in record) {
+      if (key === 'children' || !Object.prototype.hasOwnProperty.call(record, key)) continue
+      if (count >= MAX_OBJECT_KEYS || budget.remainingNodes <= 0) {
+        omitted = true
+        break
+      }
+      count++
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+      if (!admitKey(key, budget)) { omitted = true; continue }
+      try {
+        const nested = record[key]
+        if (nested !== null && typeof nested === 'object') {
+          seen ??= new WeakSet<object>()
+          result[key] = truncateObject(nested, MAX_OBJECT_DEPTH, 1, seen, budget)
+        } else {
+          result[key] = truncateObject(nested, MAX_OBJECT_DEPTH, 1, undefined, budget)
+        }
+      } catch {
+        result[key] = '[Unserializable]'
+      }
+    }
+    if (omitted) result['__truncated'] = '[truncated]'
+    result.name = truncateString(node.name, 256, budget)
+    return result as unknown as AggregatedSpanEvent
   })
 }
 
@@ -314,16 +337,19 @@ function truncateObject(
   seen.add(value)
 
   if (Array.isArray(value)) {
-    const truncated = value.slice(0, MAX_ARRAY_LENGTH).map(
-      item => truncateObject(item, maxDepth, currentDepth + 1, seen, budget)
-    )
-    if (value.length > MAX_ARRAY_LENGTH) {
-      truncated.push(`[...${value.length - MAX_ARRAY_LENGTH} more items]`)
+    const len = value.length
+    const limit = len > MAX_ARRAY_LENGTH ? MAX_ARRAY_LENGTH : len
+    const truncated = new Array(len > MAX_ARRAY_LENGTH ? limit + 1 : limit)
+    for (let i = 0; i < limit; i++) {
+      truncated[i] = truncateObject(value[i], maxDepth, currentDepth + 1, seen, budget)
+    }
+    if (len > MAX_ARRAY_LENGTH) {
+      truncated[limit] = `[...${len - MAX_ARRAY_LENGTH} more items]`
     }
     return truncated
   }
 
-  const result: Record<string, unknown> = Object.create(null)
+  const result: Record<string, unknown> = {}
   // V8 may materialize every numeric key before a for-in loop can break.
   // Preserve the existing indexed shape without enumerating large views.
   if (ArrayBuffer.isView(value) && 'length' in value && Number(value.length) > MAX_OBJECT_KEYS) {
@@ -337,8 +363,10 @@ function truncateObject(
   }
   let count = 0
   let omitted = false
-  for (const key in value as Record<string, unknown>) {
-    if (!Object.prototype.hasOwnProperty.call(value, key)) continue
+  const record = value as Record<string, unknown>
+  const isNullProto = Object.getPrototypeOf(record) === null
+  for (const key in record) {
+    if (!isNullProto && !Object.prototype.hasOwnProperty.call(record, key)) continue
     if (count >= MAX_OBJECT_KEYS || budget.remainingNodes <= 0) {
       omitted = true
       break
@@ -348,8 +376,23 @@ function truncateObject(
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
     if (!admitKey(key, budget)) { omitted = true; continue }
     try {
-      const nested = (value as Record<string, unknown>)[key]
-      result[key] = truncateObject(nested, maxDepth, currentDepth + 1, seen, budget)
+      const nested = record[key]
+      if (typeof nested === 'string') {
+        if (budget.remainingNodes <= 0) result[key] = '[truncated]'
+        else if (currentDepth + 1 >= maxDepth) { budget.remainingNodes--; result[key] = '[max depth]' }
+        else { budget.remainingNodes--; result[key] = truncateString(nested, MAX_STRING_LENGTH, budget) }
+      } else if (nested === null || typeof nested !== 'object') {
+        if (typeof nested === 'bigint' || typeof nested === 'function' || typeof nested === 'symbol') {
+          result[key] = truncateObject(nested, maxDepth, currentDepth + 1, seen, budget)
+        } else if (budget.remainingNodes <= 0) {
+          result[key] = '[truncated]'
+        } else {
+          budget.remainingNodes--
+          result[key] = currentDepth + 1 >= maxDepth ? '[max depth]' : nested
+        }
+      } else {
+        result[key] = truncateObject(nested, maxDepth, currentDepth + 1, seen, budget)
+      }
     } catch {
       result[key] = '[Unserializable]'
     }
@@ -417,7 +460,7 @@ function copyBoundedEventFields(
   budget: NormalizationBudget,
   snapshotAllValues = false,
 ): Record<string, unknown> {
-  const result: Record<string, unknown> = Object.create(null)
+  const result: Record<string, unknown> = {}
   if (Object.prototype.hasOwnProperty.call(event, 'type')) {
     const eventType = (event as unknown as Record<string, unknown>)['type']
     result['type'] = typeof eventType === 'string' ? eventType.slice(0, 256) : 'message'
@@ -425,8 +468,11 @@ function copyBoundedEventFields(
 
   let count = 0
   let omitted = false
-  for (const key in event as unknown as Record<string, unknown>) {
-    if (!Object.prototype.hasOwnProperty.call(event, key) || key === 'type') continue
+  const record = event as unknown as Record<string, unknown>
+  const isNullProto = Object.getPrototypeOf(record) === null
+  const normalizedFields = TYPE_NORMALIZED_FIELDS[event.type]
+  for (const key in record) {
+    if ((!isNullProto && !Object.prototype.hasOwnProperty.call(record, key)) || key === 'type') continue
     if (!snapshotAllValues && (key === '__lynktraceInternal' || key === '__pulseInternal')) continue
     if (count >= MAX_EVENT_FIELDS) {
       omitted = true
@@ -437,16 +483,27 @@ function copyBoundedEventFields(
     if (!admitKey(key, budget)) { omitted = true; continue }
     let value: unknown
     try {
-      value = (event as unknown as Record<string, unknown>)[key]
+      value = record[key]
     } catch {
       result[key] = '[Unserializable]'
       continue
     }
-    const normalizedFields = TYPE_NORMALIZED_FIELDS[event.type]
     if (snapshotAllValues && event.type === 'trace' && key === 'rootSpan') {
-      result[key] = normalizeSpanNode(value as AggregatedSpanEvent, new WeakSet<object>(), budget)
+      result[key] = normalizeSpanNode(value as AggregatedSpanEvent, undefined, budget)
     } else if (!snapshotAllValues && (key === 'eventId' || key === 'timestamp' || key === 'metadata' || normalizedFields?.has(key))) {
       result[key] = value
+    } else if (typeof value === 'string') {
+      if (budget.remainingNodes <= 0) result[key] = '[truncated]'
+      else { budget.remainingNodes--; result[key] = truncateString(value, MAX_STRING_LENGTH, budget) }
+    } else if (value === null || typeof value !== 'object') {
+      if (typeof value === 'bigint' || typeof value === 'function' || typeof value === 'symbol') {
+        result[key] = truncateObject(value, MAX_OBJECT_DEPTH, 0, undefined, budget)
+      } else if (budget.remainingNodes <= 0) {
+        result[key] = '[truncated]'
+      } else {
+        budget.remainingNodes--
+        result[key] = value
+      }
     } else {
       result[key] = truncateObject(value, MAX_OBJECT_DEPTH, 0, undefined, budget)
     }
