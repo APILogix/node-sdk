@@ -438,8 +438,21 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
     }
 
     const deferred = canDispatch() && (event.type === 'request' || event.type === 'trace' || !!labels)
-    if (!normalizedAtCapture && !deferred) event = normalizeEvent(event, client.metadata)
+    let priorityInvalidated = false
+    if (!normalizedAtCapture && !deferred) {
+      const prevLevel = event.type === 'log' ? (event as { level?: unknown }).level : undefined
+      event = normalizeEvent(event, client.metadata)
+      if (event.type === 'log' && (event as { level?: unknown }).level !== prevLevel) {
+        priorityInvalidated = true
+      }
+    }
+    const prevTraceId = (event as { traceId?: unknown }).traceId
+    const prevRequestId = (event as { requestId?: unknown }).requestId
     event = enrichFromContext(event)
+    if ((event as { traceId?: unknown }).traceId !== prevTraceId ||
+        (event as { requestId?: unknown }).requestId !== prevRequestId) {
+      priorityInvalidated = true
+    }
 
     let errorDedupKey: string | null = null
     // Step 6.5: Error deduplication — suppress duplicate errors within window
@@ -545,12 +558,24 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
         const current = SecurityScrubber.getInstance()
         if (json && current === activeScrubber && current.policyRevision === revision &&
             client.metadata === metadata && base === client.resource && canDispatch()) {
-          return routeProcessed(event, current, json, cachedPriority)
+          return routeProcessed(
+            event,
+            current,
+            json,
+            priorityInvalidated ? undefined : cachedPriority,
+            priorityInvalidated ? cachedPriority : undefined,
+          )
         }
         activeScrubber = current
       }
     }
-    if (deferred && !normalizedAtCapture) event = normalizeEvent(event, client.metadata)
+    if (deferred && !normalizedAtCapture) {
+      const prevLevel = event.type === 'log' ? (event as { level?: unknown }).level : undefined
+      event = normalizeEvent(event, client.metadata)
+      if (event.type === 'log' && (event as { level?: unknown }).level !== prevLevel) {
+        priorityInvalidated = true
+      }
+    }
     const policyRevision = activeScrubber?.policyRevision
     // Extensions must see the same normalized and scrubbed labels as before.
     const shared = labels && activeScrubber && !client.options?.beforeSend &&
@@ -742,7 +767,14 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
 
     const reusable = activeScrubber && !extensionResultApplied && activeScrubber.policyRevision === policyRevision
       ? activeScrubber : null
-    return routeProcessed(event, reusable, undefined, extensionResultApplied ? undefined : cachedPriority)
+    const invalidated = extensionResultApplied || priorityInvalidated
+    return routeProcessed(
+      event,
+      reusable,
+      undefined,
+      invalidated ? undefined : cachedPriority,
+      invalidated ? cachedPriority : undefined,
+    )
   } catch (error) {
     logger.error('Event pipeline failed', { error })
     return false
@@ -753,10 +785,26 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
 
 // Worker defaults bypass extension processing only after rechecking that no hooks
 // are registered. Only classification reads the source before packing.
-function routeProcessed(event: SDKEvent, activeScrubber: SecurityScrubber | null, serialized?: string, cachedPriority?: TelemetryPriority): boolean {
+function routeProcessed(
+  event: SDKEvent,
+  activeScrubber: SecurityScrubber | null,
+  serialized?: string,
+  cachedPriority?: TelemetryPriority,
+  priorPriority?: TelemetryPriority,
+): boolean {
   const logger = getLogger()
-  // Step 12.5: Quota check before routing
+  // Step 12.5: Quota check before routing (and re-check shedding if priority changed)
   const priority = cachedPriority ?? loadShedder.classifyEvent(event as unknown as Record<string, unknown>)
+  if (priorPriority !== undefined && priority !== priorPriority &&
+      loadShedder.shouldShed(event as unknown as Record<string, unknown>, priority)) {
+    logger.debug('Event shed by load shedder after reclassification', {
+      eventType: event.type,
+      eventId: event.eventId,
+      priorPriority,
+      priority,
+    })
+    return false
+  }
   if (!quotaController.shouldAdmit(priority)) {
     logger.debug('Event dropped — quota exhausted', {
       eventType: event.type,
