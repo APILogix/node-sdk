@@ -247,17 +247,22 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
       }, overallTimeoutMs)
     })
 
-    const startupPromise = (async () => {
-      const response = await remoteClient.initialize(initAbortController.signal)
-      const cancelled = () => timedOut || isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped'
-      if (cancelled()) {
-        return undefined
-      }
-      return await activateSDK(remoteClient, response, options, 'cold_start', cancelled)
-    })()
-    startupPromise.catch(() => undefined)
+    // Scope initTimeoutMs strictly to the /v1/init control-plane request;
+    // local activateSDK() setup (module imports, plugins, inspector connect,
+    // replay) must not fail as a "Control-plane request timed out".
+    const requestPromise = remoteClient.initialize(initAbortController.signal)
+    requestPromise.catch(() => undefined)
+    const response = await Promise.race([requestPromise, timeoutPromise])
+    if (timeoutTimer) {
+      clearTimeout(timeoutTimer)
+      timeoutTimer = undefined
+    }
 
-    return await Promise.race([startupPromise, timeoutPromise])
+    const cancelled = () => timedOut || isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped'
+    if (cancelled()) {
+      return undefined
+    }
+    return await activateSDK(remoteClient, response, options, 'cold_start', cancelled)
   } catch (error) {
     if (isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped') {
       return undefined
