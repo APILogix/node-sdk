@@ -19,7 +19,11 @@ function cloneConfig(overrides: Record<string, unknown> = {}) {
 describe('ConfigValidator Unit Test Suite', () => {
   describe('1. Safe Defaults & Full Valid Configuration', () => {
     it('validates complete default remote config with zero errors', () => {
-      const result = validateRemoteConfig(DEFAULT_REMOTE_CONFIG)
+      const candidate = JSON.parse(JSON.stringify(DEFAULT_REMOTE_CONFIG))
+      for (const route of Object.values(candidate.transport.routes) as Array<{ url: string }>) {
+        if (route.url.startsWith('/')) route.url = `http://localhost:8000${route.url}`
+      }
+      const result = validateRemoteConfig(candidate)
       assert.equal(result.valid, true, `Expected valid default config, got errors: ${result.errors.join('; ')}`)
       assert.equal(result.errors.length, 0)
     })

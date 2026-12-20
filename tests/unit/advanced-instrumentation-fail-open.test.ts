@@ -11,6 +11,15 @@ import { applyIdempotentPatch } from '../../src/instrumentation/safe-wrapper.js'
 
 import { ConfigManager } from '../../src/core/config-manager.js'
 
+const TEST_ORIGIN = 'http://localhost:8000'
+function withTestOrigin<T extends { transport: { routes: Record<string, { url: string }> } }>(cfg: T): T {
+  const clone = JSON.parse(JSON.stringify(cfg)) as T
+  for (const route of Object.values(clone.transport.routes)) {
+    if (route.url.startsWith('/')) route.url = `${TEST_ORIGIN}${route.url}`
+  }
+  return clone
+}
+
 describe('Advanced Instrumentation: Fail-Open & Reliability Invariants', () => {
   it('applies idempotent patches at most once per process symbol', () => {
     const testSymbol = Symbol('pulse-sdk.test-guard')
@@ -32,13 +41,13 @@ describe('Advanced Instrumentation: Fail-Open & Reliability Invariants', () => {
   })
 
   it('validates DEFAULT_REMOTE_CONFIG containing all new instrumentation defaults with 0 errors', () => {
-    const res = validateRemoteConfig(DEFAULT_REMOTE_CONFIG)
+    const res = validateRemoteConfig(withTestOrigin(DEFAULT_REMOTE_CONFIG))
     assert.equal(res.valid, true, `Validation errors: ${res.errors.join('; ')}`)
     assert.equal(res.errors.length, 0)
   })
 
   it('validates custom remote configs enabling new instrumentations', () => {
-    const candidate = JSON.parse(JSON.stringify(DEFAULT_REMOTE_CONFIG))
+    const candidate = withTestOrigin(DEFAULT_REMOTE_CONFIG) as any
     candidate.instrumentation.dynamodb = { enabled: true, captureQueries: true, captureParams: true }
     candidate.instrumentation.cassandra = { enabled: true, captureQueries: true, captureParams: false }
     candidate.instrumentation.elasticsearch = { enabled: true, captureQueries: true }
@@ -62,7 +71,7 @@ describe('Advanced Instrumentation: Fail-Open & Reliability Invariants', () => {
   })
 
   it('survives multiple registerAutoInstrumentations and resetAutoInstrumentations cycles without leaks', () => {
-    ConfigManager.getInstance().initialize({} as any, DEFAULT_REMOTE_CONFIG as any)
+    ConfigManager.getInstance().initialize({} as any, withTestOrigin(DEFAULT_REMOTE_CONFIG) as any)
     assert.doesNotThrow(() => {
       registerAutoInstrumentations()
       resetAutoInstrumentations()

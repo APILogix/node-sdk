@@ -9,10 +9,11 @@ import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 describe('Trace/Span Error Correlation - Automated Scenarios', () => {
   let capturedEvents: ErrorEvent[] = []
   const originalFetch = globalThis.fetch
+  const origPulseBaseUrl = process.env.PULSE_BASE_URL
 
   beforeEach(async () => {
     delete process.env.SDK_BASE_URL
-    delete process.env.PULSE_BASE_URL
+    process.env.PULSE_BASE_URL = 'http://localhost:8000'
     capturedEvents = []
 
     // Mock fetch so SDK init succeeds without network calls
@@ -71,6 +72,8 @@ describe('Trace/Span Error Correlation - Automated Scenarios', () => {
   afterEach(async () => {
     await shutdown()
     globalThis.fetch = originalFetch
+    if (origPulseBaseUrl === undefined) delete process.env.PULSE_BASE_URL
+    else process.env.PULSE_BASE_URL = origPulseBaseUrl
   })
 
   it('1. captureException() inside withSpan() -> traceId and spanId present', async () => {
