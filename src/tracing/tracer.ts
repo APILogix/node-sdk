@@ -145,6 +145,7 @@ function spanLabels(span: ReadableSpan) {
 
 function convertSpanEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['spanContext']>): Record<string, unknown> | null {
     if (!costGovernor.canCreateSpan(ctx.traceId) || !costGovernor.canContinueTrace(ctx.traceId)) {
+        getTraceAggregator().recordTruncatedSpan()
         return null
     }
 
@@ -170,11 +171,13 @@ function convertSpanEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['span
 // active OTel BaseContext/AsyncContextFrame on every span. Outbound transport
 // fetches suppress tracing per batch inside BatchManager.sendBatch().
 let exportingStandalone = false
-function exportStandalone(event: Record<string, unknown>): void {
-    if (exportingStandalone || !event.isSampled || SamplingEngine.getInstance()?.standaloneSpansDisabled()) return
+function exportStandalone(event: Record<string, unknown>, isLate = false): void {
+    if (exportingStandalone || !event.isSampled) return
+    if (!isLate && SamplingEngine.getInstance()?.standaloneSpansDisabled()) return
     exportingStandalone = true
     try {
-        processFinishedSpan(event)
+        if (isLate) getTraceAggregator().recordLateSpanEmitted()
+        processFinishedSpan(event, isLate)
     } finally {
         exportingStandalone = false
     }
@@ -336,10 +339,10 @@ class AggregatorSpanProcessor implements SpanProcessor {
             const isRoot = !span.parentSpanContext?.spanId || span.parentSpanContext?.isRemote === true
 
             const aggregator = getTraceAggregator()
-            if (traceEvent) aggregator.addSpan(traceEvent, true)
+            const isLate = traceEvent ? aggregator.addSpan(traceEvent, true) === 'late' : false
             // Always decrement activeSpanCount even if costGovernor blocked the span payload
             aggregator.onSpanEnd(ctx.traceId, ctx.spanId, isRoot)
-            if (traceEvent) exportStandalone(traceEvent)
+            if (traceEvent) exportStandalone(traceEvent, isLate)
         } catch (err) {
             getLogger().debug('AggregatorSpanProcessor.onEnd failed', { error: err })
         }

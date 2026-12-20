@@ -135,23 +135,24 @@ export function enqueueEvent(rawEvent: SDKEvent | Event): EventReceipt {
 // The assembler owns the document and has already bounded its tree. Normalize
 // it once for both capture and processing. Public input always takes a snapshot.
 export function processTraceDocument(document: SDKEvent): boolean {
-  return admitEvent(document, document.type === 'trace' && client.initialized).accepted
+  const tailPromoted = document.type === 'trace' && document.tailSampled === true
+  return admitEvent(document, document.type === 'trace' && client.initialized, undefined, tailPromoted).accepted
 }
 
 // Only called by the OTel processor with a new span object. Linked spans
 // and event attributes can carry external references, so keep the public
 // bounded snapshot path for those. Never trust a marker from captureEvent.
-export function processFinishedSpan(span: Record<string, unknown>): boolean {
+export function processFinishedSpan(span: Record<string, unknown>, bypassSpanSampling = false): boolean {
   if (client.initialized && span.type === 'span' &&
       Array.isArray(span.events) && !span.events.length &&
       Array.isArray(span.links) && !span.links.length &&
       span.resource && typeof span.resource === 'object' && Object.isFrozen(span.resource)) {
-    return admitEvent(span, true, span.resource).accepted
+    return admitEvent(span, true, span.resource, bypassSpanSampling).accepted
   }
-  return enqueueEvent(span).accepted
+  return admitEvent(span, false, undefined, bypassSpanSampling).accepted
 }
 
-function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, labels?: object): EventReceipt {
+function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, labels?: object, bypassSpanSampling = false): EventReceipt {
   if (!rawEvent || typeof rawEvent !== 'object') {
     return {
       accepted: false,
@@ -298,7 +299,7 @@ function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, la
 
   const schedule = internalTelemetry && eventType === 'span' ? queueMicrotask : setImmediate
   schedule(() => {
-    processAdmitted(candidateEvent as unknown as SDKEvent, eventId, normalizedAtCapture && !deferOwned, labels, deferOwned).then(
+    processAdmitted(candidateEvent as unknown as SDKEvent, eventId, normalizedAtCapture && !deferOwned, labels, deferOwned, bypassSpanSampling).then(
       result => {
         pendingPipelines.delete(pending)
         resolveProcessed(result)
@@ -375,7 +376,7 @@ function captureOwned(raw: Record<string, unknown>): Record<string, unknown> {
   return fields
 }
 
-async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: string | undefined, normalizedAtCapture: boolean, labels?: object, capturedOwned = false): Promise<boolean> {
+async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: string | undefined, normalizedAtCapture: boolean, labels?: object, capturedOwned = false, bypassSpanSampling = false): Promise<boolean> {
   const logger = getLogger()
 
   try {
@@ -420,7 +421,7 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
       return false
     }
 
-    if (!isSampled(event)) {
+    if (!isSampled(event, bypassSpanSampling)) {
       logger.debug('Event dropped — remote sampling decision', { eventType: event.type })
       return false
     }
@@ -930,7 +931,7 @@ function isEntitled(event: SDKEvent): boolean {
   }
 }
 
-function isSampled(event: SDKEvent): boolean {
+function isSampled(event: SDKEvent, bypassSpanSampling = false): boolean {
   const sampling = SamplingEngine.getInstance()
   if (!sampling) return true
 
@@ -950,8 +951,10 @@ function isSampled(event: SDKEvent): boolean {
     case 'log':
       return sampling.shouldSampleLog(event.eventId ?? `${event.level}:${event.message}`).sampled
     case 'span':
+      if (bypassSpanSampling) return true
       return sampling.shouldSampleSpan(`${event.traceId}:${event.spanId}`, routeFromAttributes(event.attributes)).sampled
     case 'trace':
+      if (bypassSpanSampling) return true
       return sampling.shouldSampleTrace(event.traceId, event.rootSpan.attributes ? routeFromAttributes(event.rootSpan.attributes) : undefined).sampled
     case 'profile':
       return sampling.shouldSampleProfile(event.traceId ?? event.eventId ?? event.profileType).sampled

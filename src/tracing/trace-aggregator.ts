@@ -39,6 +39,7 @@
 
 import { getLogger } from '../utils/logger.js'
 import { processEvent, processTraceDocument } from '../core/event-pipeline.js'
+import { SamplingEngine } from '../core/sampling-engine.js'
 import type { EventMetadata } from '../types/event.js'
 import { spanDurationTracker } from './span-duration.js'
 import { generateId } from '../utils/uuid.js'
@@ -162,6 +163,8 @@ export class TraceAggregator {
   private readonly finalizedOrder: string[] = []
   private readonly maxFinalizedHistory = 10_000
   private bufferedSpanCount = 0
+  private lateSpansEmitted = 0
+  private truncatedSpans = 0
 
   private readonly maxPendingTraces: number
   private readonly orphanTimeoutMs: number
@@ -386,21 +389,21 @@ export class TraceAggregator {
    *
    * @param spanEvent - The flat span event from PipelineSpanExporter
    */
-  addSpan(spanEvent: Record<string, unknown>, endImmediatelyFollows = false): void {
+  addSpan(spanEvent: Record<string, unknown>, endImmediatelyFollows = false): 'buffered' | 'late' | 'ignored' {
     const traceId = spanEvent.traceId as string
     const spanId = spanEvent.spanId as string
     const parentSpanId = spanEvent.parentSpanId as string | undefined
 
-    if (!traceId || !spanId) return
+    if (!traceId || !spanId) return 'ignored'
 
-    // Protection: No trace resurrection!
+    // Protection: No trace resurrection! Caller emits late span standalone.
     if (this.finalizedTraces.has(traceId)) {
-      getLogger().debug('Late span arrived after trace finalized — dropping to prevent resurrection', {
+      getLogger().debug('Late span arrived after trace finalized — bypassing aggregation to prevent resurrection', {
         traceId,
         spanId,
         spanName: spanEvent.name,
       })
-      return
+      return 'late'
     }
 
     let trace = this.pending.get(traceId)
@@ -416,7 +419,7 @@ export class TraceAggregator {
     // owns the activity timestamp, deadline and quiescence transition.
     if (endImmediatelyFollows) {
       if (!parentSpanId || spanEvent.parentIsRemote === true) trace.rootSpan = spanEvent
-      return
+      return 'buffered'
     }
     trace.lastActivityAt = Date.now()
 
@@ -445,6 +448,7 @@ export class TraceAggregator {
       }, this.gracePeriodMs)
       trace.quiescingTimer.unref?.()
     }
+    return 'buffered'
   }
 
   /**
@@ -489,6 +493,26 @@ export class TraceAggregator {
    */
   get pendingCount(): number {
     return this.pending.size
+  }
+
+  recordLateSpanEmitted(): void {
+    this.lateSpansEmitted++
+  }
+
+  recordTruncatedSpan(): void {
+    this.truncatedSpans++
+  }
+
+  getCounters(): { lateSpansEmitted: number; truncatedSpans: number } {
+    return {
+      lateSpansEmitted: this.lateSpansEmitted,
+      truncatedSpans: this.truncatedSpans,
+    }
+  }
+
+  resetCounters(): void {
+    this.lateSpansEmitted = 0
+    this.truncatedSpans = 0
   }
 
   /**
@@ -672,8 +696,8 @@ export class TraceAggregator {
       }
 
       // If this trace was unsampled at head time but promoted by tail-sampling,
-      // also emit the individual spans marked with tailSampled so they pass pipeline checks.
-      if (isTailPromoted) {
+      // also emit the individual spans marked with tailSampled only when standalone spans are enabled.
+      if (isTailPromoted && !SamplingEngine.getInstance()?.standaloneSpansDisabled()) {
         for (const span of spans) {
           try {
             const spanToEmit = { ...span, tailSampled: true, __lynktraceInternal: true, __pulseInternal: true }
@@ -828,6 +852,10 @@ export function getTraceAggregator(config?: TraceAggregatorConfig): TraceAggrega
     instance = new TraceAggregator(config)
   }
   return instance
+}
+
+export function getTraceAggregatorCounters(): { lateSpansEmitted: number; truncatedSpans: number } {
+  return instance ? instance.getCounters() : { lateSpansEmitted: 0, truncatedSpans: 0 }
 }
 
 /**

@@ -81,7 +81,7 @@ export const DEFAULT_FEATURES: Readonly<FeaturesConfig> = Object.freeze({
 export const DEFAULT_SAMPLING: Readonly<SamplingConfig> = Object.freeze({
   traces: 1,
   requests: 1,
-  spans: 1,
+  spans: 0,
   errors: 1,
   messages: 1,
   profiles: 1,

@@ -206,9 +206,10 @@ export class SecurityScrubber {
 
     try {
       const clone = { ...event } as Record<string, unknown>
+      const isTrace = (event as SDKEvent).type === 'trace'
       const budget: ScrubBudget = {
-        remainingNodes: (event as SDKEvent).type === 'trace' ? 50_000 : MAX_SCRUB_NODES_PER_EVENT,
-        remainingStringChars: MAX_SCRUB_TOTAL_STRING_CHARS,
+        remainingNodes: isTrace ? 250_000 : MAX_SCRUB_NODES_PER_EVENT,
+        remainingStringChars: isTrace ? 4 * 1024 * 1024 : MAX_SCRUB_TOTAL_STRING_CHARS,
       }
 
       const hasHeaderRules = this.scrubbingConfig.enabled && this.sensitiveHeaders.size > 0

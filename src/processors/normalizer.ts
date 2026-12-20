@@ -18,11 +18,14 @@ const MAX_OBJECT_NODES = 2_000
 const MAX_TOTAL_STRING_CHARS = 512 * 1024
 const MAX_SNAPSHOT_OBJECT_NODES = 1_000
 const MAX_SNAPSHOT_STRING_CHARS = 128 * 1024
+const MAX_TRACE_OBJECT_NODES = 250_000
+const MAX_TRACE_STRING_CHARS = 4 * 1024 * 1024
 let normalizationPasses = 0
 let snapshotPasses = 0
+let truncatedTraceNodes = 0
 /** Internal diagnostics for measuring traversal work across extension boundaries. */
-export function getNormalizationStats(): { normalizations: number; snapshots: number } {
-  return { normalizations: normalizationPasses, snapshots: snapshotPasses }
+export function getNormalizationStats(): { normalizations: number; snapshots: number; truncatedTraceNodes: number } {
+  return { normalizations: normalizationPasses, snapshots: snapshotPasses, truncatedTraceNodes }
 }
 const TYPE_NORMALIZED_FIELDS: Record<SDKEvent['type'], ReadonlySet<string>> = {
   error: new Set(['message', 'name', 'context']),
@@ -102,7 +105,9 @@ export function normalizeOwnedSpan(span: Record<string, unknown>, metadata: Even
  */
 export function normalizeEvent(event: SDKEvent, metadata: EventMetadata): SDKEvent {
   normalizationPasses++
-  const budget = createBudget(event.type === 'trace' ? 50_000 : MAX_OBJECT_NODES)
+  const budget = event.type === 'trace'
+    ? createBudget(MAX_TRACE_OBJECT_NODES, MAX_TRACE_STRING_CHARS)
+    : createBudget()
   // `timestamp` is present on every event variant except `TraceEvent`, which
   // carries timing on `rootSpan.startTime`. Read it via an unknown-cast so
   // the assignment stays compatible with the discriminated union.
@@ -223,6 +228,7 @@ function normalizeSpanNode(
 ): AggregatedSpanEvent {
   return mapSpanTree(span, node => {
     if (budget.remainingNodes <= 0) {
+      truncatedTraceNodes++
       return { name: truncateString(node.name, 256, budget) } as unknown as AggregatedSpanEvent
     }
     budget.remainingNodes--
