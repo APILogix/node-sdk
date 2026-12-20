@@ -351,7 +351,7 @@ describe('Fix 1: Batching, clamps, rate limiter, and CostGovernor warn window', 
   })
 
   it('enforces per-route 5/s and global 20/s limits while deferring and growing batches without drops', async () => {
-    let clock = 10_000
+    const clock = 10_000
     const globalLimiter = new PostRateLimiter(20, 1_000, () => clock)
     const routeLimiters = Array.from({ length: 5 }, () => new PostRateLimiter(5, 1_000, () => clock))
     let acquired = 0
