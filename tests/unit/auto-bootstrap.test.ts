@@ -1,4 +1,4 @@
-import { describe, it, afterEach } from 'node:test'
+import { describe, it, afterEach, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import '../../src/register.js'
 import { init, shutdown } from '../../src/index.js'
@@ -9,6 +9,10 @@ const instrumentationGuard = Symbol.for('pulse-sdk.auto-instrumentation.register
 const bootstrapGuard = Symbol.for('pulse-sdk.auto-instrumentation.bootstrap')
 
 describe('auto-instrumentation bootstrap', () => {
+  const __origPulseBaseUrl = process.env['PULSE_BASE_URL']
+  beforeEach(() => { process.env['PULSE_BASE_URL'] = 'http://localhost:8000' })
+  afterEach(() => { if (__origPulseBaseUrl === undefined) delete process.env['PULSE_BASE_URL']; else process.env['PULSE_BASE_URL'] = __origPulseBaseUrl })
+
   afterEach(async () => {
     globalThis.fetch = originalFetch
     await shutdown(2_000)

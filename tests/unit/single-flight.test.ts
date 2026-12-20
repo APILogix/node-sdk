@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test'
+import { describe, it, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { SingleFlight } from '../../src/core/single-flight.js'
 import { init, shutdown } from '../../src/index.js'
@@ -6,6 +6,10 @@ import { client } from '../../src/core/client.js'
 import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 
 describe('SingleFlight Coordinator', () => {
+  const __origPulseBaseUrl = process.env['PULSE_BASE_URL']
+  beforeEach(() => { process.env['PULSE_BASE_URL'] = 'http://localhost:8000' })
+  afterEach(() => { if (__origPulseBaseUrl === undefined) delete process.env['PULSE_BASE_URL']; else process.env['PULSE_BASE_URL'] = __origPulseBaseUrl })
+
   it('deduplicates concurrent operations into a single execution', async () => {
     const coordinator = new SingleFlight<string>()
     let calls = 0

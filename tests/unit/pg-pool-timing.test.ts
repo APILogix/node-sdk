@@ -44,6 +44,10 @@ function setupMockFetch() {
 }
 
 describe('PostgreSQL Connection Pool Acquisition Timing & Saturation Metrics', () => {
+  const __origPulseBaseUrl = process.env['PULSE_BASE_URL']
+  beforeEach(() => { process.env['PULSE_BASE_URL'] = 'http://localhost:8000' })
+  afterEach(() => { if (__origPulseBaseUrl === undefined) delete process.env['PULSE_BASE_URL']; else process.env['PULSE_BASE_URL'] = __origPulseBaseUrl })
+
   beforeEach(async () => {
     setupMockFetch()
     await init({ apiKey: 'test-key' })

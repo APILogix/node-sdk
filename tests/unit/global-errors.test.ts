@@ -7,6 +7,10 @@ import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 import { performance } from 'node:perf_hooks'
 
 describe('Global Errors Instrumentation & Process Warning Classification', () => {
+  const __origPulseBaseUrl = process.env['PULSE_BASE_URL']
+  beforeEach(() => { process.env['PULSE_BASE_URL'] = 'http://localhost:8000' })
+  afterEach(() => { if (__origPulseBaseUrl === undefined) delete process.env['PULSE_BASE_URL']; else process.env['PULSE_BASE_URL'] = __origPulseBaseUrl })
+
   const originalConsoleError = console.error
 
   beforeEach(() => {

@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test'
+import { describe, it, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { init, shutdown } from '../../src/index.js'
 import { client } from '../../src/core/client.js'
@@ -6,6 +6,10 @@ import { SerializationPool } from '../../src/transport/serialization-pool.js'
 import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 
 describe('application startup with unavailable telemetry', () => {
+  const __origPulseBaseUrl = process.env['PULSE_BASE_URL']
+  beforeEach(() => { process.env['PULSE_BASE_URL'] = 'http://localhost:8000' })
+  afterEach(() => { if (__origPulseBaseUrl === undefined) delete process.env['PULSE_BASE_URL']; else process.env['PULSE_BASE_URL'] = __origPulseBaseUrl })
+
   it('continues after a stalled init and shares the one request across callers', async () => {
     const originalFetch = globalThis.fetch
     const exitCode = process.exitCode

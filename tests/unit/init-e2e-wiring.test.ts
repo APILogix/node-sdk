@@ -17,6 +17,9 @@ import { FeatureController } from '../../src/core/feature-controller.js'
 import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 
 describe('init() end-to-end wiring: Auto-instrumentation & Error Handlers', () => {
+  const __origPulseBaseUrl = process.env['PULSE_BASE_URL']
+  beforeEach(() => { process.env['PULSE_BASE_URL'] = 'http://localhost:8000' })
+  afterEach(() => { if (__origPulseBaseUrl === undefined) delete process.env['PULSE_BASE_URL']; else process.env['PULSE_BASE_URL'] = __origPulseBaseUrl })
   const originalFetch = globalThis.fetch
   const instrumentationGuard = Symbol.for('pulse-sdk.auto-instrumentation.registered')
   let uncaughtExceptionCountBefore = 0

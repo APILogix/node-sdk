@@ -7,6 +7,10 @@ import { shutdown } from '../../src/core/lifecycle.js'
 import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 
 describe('Trace Deduplication & Pipeline Idempotency', () => {
+  const __origPulseBaseUrl = process.env['PULSE_BASE_URL']
+  beforeEach(() => { process.env['PULSE_BASE_URL'] = 'http://localhost:8000' })
+  afterEach(() => { if (__origPulseBaseUrl === undefined) delete process.env['PULSE_BASE_URL']; else process.env['PULSE_BASE_URL'] = __origPulseBaseUrl })
+
   let originalFetch: typeof globalThis.fetch
 
   beforeEach(() => {

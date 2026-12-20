@@ -22,6 +22,10 @@ function createSuccessResponse(customConfig = TEST_REMOTE_CONFIG) {
 }
 
 describe('Pulse SDK — Event-Loop Safety, Recovery Delay & Operational Risks', () => {
+  const __origPulseBaseUrl = process.env['PULSE_BASE_URL']
+  beforeEach(() => { process.env['PULSE_BASE_URL'] = 'http://localhost:8000' })
+  afterEach(() => { if (__origPulseBaseUrl === undefined) delete process.env['PULSE_BASE_URL']; else process.env['PULSE_BASE_URL'] = __origPulseBaseUrl })
+
   let originalFetch: typeof globalThis.fetch
   const testApiKey = 'pulse_test_secret_key_12345'
 

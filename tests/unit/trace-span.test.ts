@@ -43,6 +43,10 @@ function setupMockFetch() {
  * import `init`, `shutdown`, and `startSpan` directly.
  */
 describe('Pulse SDK Trace/Span Consistency', () => {
+  const __origPulseBaseUrl = process.env['PULSE_BASE_URL']
+  beforeEach(() => { process.env['PULSE_BASE_URL'] = 'http://localhost:8000' })
+  afterEach(() => { if (__origPulseBaseUrl === undefined) delete process.env['PULSE_BASE_URL']; else process.env['PULSE_BASE_URL'] = __origPulseBaseUrl })
+
   beforeEach(() => {
     setupMockFetch()
   })

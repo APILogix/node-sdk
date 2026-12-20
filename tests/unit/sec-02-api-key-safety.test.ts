@@ -7,6 +7,10 @@ import { TransportRouter } from '../../src/transport/transport-router.js'
 import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 
 describe('SEC-02: Missing or Invalid API Key Never Crashes Host Application', () => {
+  const __origPulseBaseUrl = process.env['PULSE_BASE_URL']
+  beforeEach(() => { process.env['PULSE_BASE_URL'] = 'http://localhost:8000' })
+  afterEach(() => { if (__origPulseBaseUrl === undefined) delete process.env['PULSE_BASE_URL']; else process.env['PULSE_BASE_URL'] = __origPulseBaseUrl })
+
   const originalFetch = globalThis.fetch
   const instrumentationGuard = Symbol.for('pulse-sdk.auto-instrumentation.registered')
   const bootstrapGuard = Symbol.for('pulse-sdk.auto-instrumentation.bootstrap')
