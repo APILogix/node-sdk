@@ -1,0 +1,16 @@
+# Release Blockers (`integration/all-fixes`)
+
+Open items that must be completed before cutting a production release of `@lynktrace/node`. Items outside this repository are marked with no invented status.
+
+| # | Blocker | Why It Blocks Release | Owner / Repo | Status |
+|---|---|---|---|---|
+| 1 | **Ingest origin and release config** | `PRODUCTION_INGEST_ORIGIN` in `src/constants/defaults.ts` is intentionally empty (`''`), so `scripts/verify-release-config.mjs` fails the `Release endpoints and runtime contract` CI job and skips `Package integrity (tarball ships runtime code)`. | Product / Infra / SDK | **Pending, handled separately** (out of scope for this integration branch) |
+| 2 | **Backend `attributes.aiResponse` → `ai_response` mapping** | SDK preserves `attributes.aiResponse` on embedded span children inside `TraceDocument`, whereas `spanToEvent` has no top-level `aiResponse` field. Backend `writeTraceSpanTree` must map `attributes.aiResponse` to the `ai_response` column if AI response rollups are required when standalone spans are disabled. | Backend | Unverified in this repo (backend repo not checked here) |
+| 3 | **Billing check at `2 events/req`** | Switching `DEFAULT_SAMPLING.spans` from `1` to `0` reduces emitted volume from `5 events/req` (1 request + 3 standalone spans + 1 trace) to `2 events/req` (1 request + 1 trace) once remote config stops sending `sampling.spans: 1`. Billing/metering logic must be checked against `2 events/req` before rollout. | Product / Billing / Backend | Unverified in this repo |
+| 4 | **Per-project `spans: 1` vs `0` diff before config compiler change** | `DEFAULT_SAMPLING.spans = 0` does not take effect in production until the remote config compiler stops sending `sampling.spans: 1`. Run a per-project diff comparing data/dashboards/alerts/rollups under `spans: 1` vs `spans: 0` before changing the compiler. | Backend / Data / Product | Unverified in this repo |
+| 5 | **Linux benchmark rig and production gates** | No end-to-end performance claims or ship-gate sign-off can be made from the shared Windows laptop. Provision the dedicated Linux rig specified in `docs/linux-bench-rig.md`, measure `plain`, `otel-bare`, and (if licensed) peer commercial SDKs, commit frozen gate thresholds before measuring `@lynktrace/node`, then execute the fixed-rate, saturation, and 12–24 h soak runs. | Perf / Infra / Owner | Not started (spec written in `docs/linux-bench-rig.md`; gates intentionally blank) |
+
+## Non-Blocker Follow-Ups (FYI, Not Blocking This Integration)
+- `activateSDK()` has no single overall wall-clock timeout wrapper after `fix-init-timeout` (individual steps keep their own bounds such as persistent-storage `5,000 ms` and `resourceDetection` `300 ms`). Monitor plugin `setup()` behavior if customer plugins can hang indefinitely.
+- `TEST_REMOTE_CONFIG` in test fixtures still sends legacy `batchSize: 500`, `flushIntervalMs: 100`, `maxPayloadSize: 262,144` (which tests runtime clamping cleanly).
+- Deferred structural performance items remain untouched pending Linux rig measurements (`eventEmitterPatch` opt-in, double-ALS collapse, `assembleWire` streaming, `MAX_GENERAL_JOBS` decoupling, lazy-loading heavy imports, replacing OTel Http + Express).
