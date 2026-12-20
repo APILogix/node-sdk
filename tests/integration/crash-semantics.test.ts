@@ -15,6 +15,8 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
   let mockServer: http.Server
   let mockPort: number
   const receivedBatches: Array<{ path: string; body: unknown }> = []
+  let holdErrorResponses = false
+  const heldErrorResponses: http.ServerResponse[] = []
 
   before(async () => {
     mockServer = http.createServer((req, res) => {
@@ -67,6 +69,11 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
               },
             },
           }))
+          return
+        }
+
+        if (holdErrorResponses && req.url?.includes('/api/v1/errors')) {
+          heldErrorResponses.push(res)
           return
         }
 
@@ -247,6 +254,7 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
 
   it('persists queued telemetry when a host-owned SIGTERM handler calls process.exit', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'lynktrace-host-sigterm-'))
+    holdErrorResponses = true
     try {
       const script = `
         import { init } from './dist/index.js'
@@ -268,6 +276,13 @@ describe('Crash Semantics & Process Termination Lifecycle', () => {
       const contents = await Promise.all(queueFiles.map(name => readFile(join(directory, name), 'utf8')))
       assert.ok(contents.join('\n').includes('host sigterm queued event'))
     } finally {
+      holdErrorResponses = false
+      for (const held of heldErrorResponses.splice(0)) {
+        try {
+          held.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' })
+          held.end(JSON.stringify({ accepted: true }))
+        } catch { /* socket already closed when child exited */ }
+      }
       await rm(directory, { recursive: true, force: true })
     }
   })
