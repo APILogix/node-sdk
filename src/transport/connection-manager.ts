@@ -68,7 +68,6 @@ export class Semaphore {
         resolve(false)
       }
       const timer = setTimeout(cancel, timeoutMs)
-      timer.unref?.()
 
       this.waiters.add(wake)
       this.cancelWaiters.add(cancel)

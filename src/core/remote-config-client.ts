@@ -215,7 +215,6 @@ export class RemoteConfigClient {
         reject(new SDKError('Control-plane request timed out', 'NETWORK_ERROR', { reason: 'timeout', timeoutMs }))
         controller.abort()
       }, timeoutMs)
-      if (typeof timer?.unref === 'function') timer.unref()
     })
     // Keep startup alive until its bounded result, including top-level await.
     const url = `${this.baseUrl}${CONTROL_PLANE_PATH_PREFIX}${path}`
@@ -378,8 +377,7 @@ function retryAfterMs(value: string | null): number | undefined {
 
 function delay(ms: number): Promise<void> {
   return new Promise(resolve => {
-    const timer = setTimeout(resolve, ms)
-    if (typeof timer.unref === 'function') timer.unref()
+    setTimeout(resolve, ms)
   })
 }
 

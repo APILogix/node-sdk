@@ -238,7 +238,6 @@ export async function flush(timeoutMs = 4_000): Promise<void> {
       flushWithinDeadline(deadline),
       new Promise<void>(resolve => {
         timer = setTimeout(resolve, Math.max(0, timeoutMs))
-        timer.unref?.()
       }),
     ])
   } finally {

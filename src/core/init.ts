@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import { context } from '@opentelemetry/api'
+import { suppressTracing } from '@opentelemetry/core'
 import type { RemoteConfigResponse, SDKInitOptions } from '../types/config.js'
 import { sdkInitOptionsSchema } from '../types/config.js'
 import { client } from './client.js'
@@ -234,7 +236,6 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
           }),
         )
       }, overallTimeoutMs)
-      if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref()
     })
 
     const startupPromise = (async () => {
@@ -377,10 +378,12 @@ export async function activateSDK(
     const payloadScrubberPromise = configurePayloadScrubber(config)
     void payloadScrubberPromise.catch(() => {})
 
-    const resources = await detectResourcesAsync(client.metadata.sdkVersion, fetch, {
-      enabled: options.resourceDetection?.cloudMetadata !== false && !client.resource?.['cloud.region'],
-      timeoutMs: options.resourceDetection?.timeoutMs ?? 300,
-    })
+    const resources = await context.with(suppressTracing(context.active()), () =>
+      detectResourcesAsync(client.metadata.sdkVersion, fetch, {
+        enabled: options.resourceDetection?.cloudMetadata !== false && !client.resource?.['cloud.region'],
+        timeoutMs: options.resourceDetection?.timeoutMs ?? 300,
+      }),
+    )
     if (cancelled()) return undefined
     client.setDetectedResource(sanitizeResourceAttributes(resources))
 
