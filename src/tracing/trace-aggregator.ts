@@ -161,6 +161,8 @@ export class TraceAggregator {
   private readonly pending = new Map<string, PendingTrace>()
   private readonly finalizedTraces = new Set<string>()
   private readonly maxFinalizedHistory = 10_000
+  private readonly finalizedRing: Array<string | undefined> = new Array<string | undefined>(this.maxFinalizedHistory)
+  private finalizedHead = 0
   private bufferedSpanCount = 0
   private lateSpansEmitted = 0
   private truncatedSpans = 0
@@ -210,10 +212,10 @@ export class TraceAggregator {
   private markFinalized(traceId: string): void {
     if (this.finalizedTraces.has(traceId)) return
     this.finalizedTraces.add(traceId)
-    if (this.finalizedTraces.size > this.maxFinalizedHistory) {
-      const oldest = this.finalizedTraces.values().next().value
-      if (oldest !== undefined) this.finalizedTraces.delete(oldest)
-    }
+    const evicted = this.finalizedRing[this.finalizedHead]
+    if (evicted !== undefined) this.finalizedTraces.delete(evicted)
+    this.finalizedRing[this.finalizedHead] = traceId
+    this.finalizedHead = (this.finalizedHead + 1) % this.maxFinalizedHistory
   }
 
   /**
