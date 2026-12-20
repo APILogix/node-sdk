@@ -69,8 +69,8 @@ export class RemoteConfigClient {
   }
 
   /** Perform the one and only startup request. */
-  async initialize(): Promise<InitResponse> {
-    const payload = await this.postInitWithRetry()
+  async initialize(signal?: AbortSignal): Promise<InitResponse> {
+    const payload = await this.postInitWithRetry(signal)
     const normalized = normalizeInitResponse(payload)
     if (!normalized) {
       throw new SDKError(
@@ -146,11 +146,12 @@ export class RemoteConfigClient {
    * deadline for the entire sequence, not a timeout per attempt, so enabling
    * reliability never turns a 1.5s startup budget into a multi-second stall.
    */
-  private async postInitWithRetry(): Promise<unknown> {
+  private async postInitWithRetry(signal?: AbortSignal): Promise<unknown> {
     const startedAt = Date.now()
     let lastError: unknown
 
     for (let attempt = 0; attempt <= this.initRetries; attempt++) {
+      if (signal?.aborted) break
       const elapsedMs = Date.now() - startedAt
       const remainingMs = this.initTimeoutMs - elapsedMs
       if (remainingMs <= 0) break
@@ -162,10 +163,10 @@ export class RemoteConfigClient {
         ? remainingMs
         : Math.min(remainingMs, Math.max(50, Math.floor(remainingMs * 0.6)))
       try {
-        return await this.post('/v1/init', attemptTimeoutMs)
+        return await this.post('/v1/init', attemptTimeoutMs, undefined, signal)
       } catch (error) {
         lastError = error
-        if (attempt === this.initRetries || !isRetryableError(error)) throw error
+        if (signal?.aborted || attempt === this.initRetries || !isRetryableError(error)) throw error
 
         const afterAttemptMs = this.initTimeoutMs - (Date.now() - startedAt)
         if (afterAttemptMs <= 1) break
@@ -191,7 +192,7 @@ export class RemoteConfigClient {
           remainingMs: afterAttemptMs,
           errorCode: error instanceof SDKError ? error.code : undefined,
         })
-        await delay(delayMs)
+        await delay(delayMs, signal)
       }
     }
 
@@ -206,17 +207,12 @@ export class RemoteConfigClient {
     path: '/v1/init' | '/v1/sdk-config',
     timeoutOverrideMs?: number,
     extraHeaders?: Record<string, string>,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const controller = new AbortController()
     const timeoutMs = timeoutOverrideMs ?? (path === '/v1/init' ? this.initTimeoutMs : this.timeoutMs)
-    let timer: ReturnType<typeof setTimeout>
-    const deadline = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => {
-        reject(new SDKError('Control-plane request timed out', 'NETWORK_ERROR', { reason: 'timeout', timeoutMs }))
-        controller.abort()
-      }, timeoutMs)
-    })
-    // Keep startup alive until its bounded result, including top-level await.
+    // Compute URL and signature before arming the deadline timer so any
+    // synchronous URL/crypto error cannot leak the timer or reject unhandled.
     const url = `${this.baseUrl}${CONTROL_PLANE_PATH_PREFIX}${path}`
     const requestBody = JSON.stringify({})
     const timestamp = String(Date.now())
@@ -226,6 +222,27 @@ export class RemoteConfigClient {
       this.apiKey,
       `${timestamp}:POST:${requestPath}:${bodyHash}`,
     )
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let onAbort: (() => void) | undefined
+    const deadline = new Promise<never>((_resolve, reject) => {
+      const rejectTimeout = () => {
+        reject(new SDKError('Control-plane request timed out', 'NETWORK_ERROR', { reason: 'timeout', timeoutMs }))
+        controller.abort()
+      }
+      if (signal?.aborted) {
+        rejectTimeout()
+        return
+      }
+      if (signal) {
+        onAbort = () => {
+          if (timer) clearTimeout(timer)
+          rejectTimeout()
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+      timer = setTimeout(rejectTimeout, timeoutMs)
+    })
 
     try {
       const startedAt = Date.now()
@@ -309,7 +326,8 @@ export class RemoteConfigClient {
         reason: normalized.name === 'AbortError' ? 'timeout' : normalized.message,
       }, normalized)
     } finally {
-      clearTimeout(timer!)
+      if (timer) clearTimeout(timer)
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
     }
   }
 }
@@ -375,9 +393,18 @@ function retryAfterMs(value: string | null): number | undefined {
   return undefined
 }
 
-function delay(ms: number): Promise<void> {
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve()
   return new Promise(resolve => {
-    setTimeout(resolve, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
 

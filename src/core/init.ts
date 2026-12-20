@@ -226,9 +226,11 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
     })
 
     let timedOut = false
+    const initAbortController = new AbortController()
     const timeoutPromise = new Promise<never>((_, reject) => {
       timeoutTimer = setTimeout(() => {
         timedOut = true
+        initAbortController.abort()
         reject(
           new SDKError('Control-plane request timed out', 'NETWORK_ERROR', {
             reason: 'timeout',
@@ -239,7 +241,7 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
     })
 
     const startupPromise = (async () => {
-      const response = await remoteClient.initialize()
+      const response = await remoteClient.initialize(initAbortController.signal)
       const cancelled = () => timedOut || isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped'
       if (cancelled()) {
         return undefined
