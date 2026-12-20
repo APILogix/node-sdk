@@ -728,6 +728,11 @@ export interface SDKInitOptions {
   /** Startup request deadline in milliseconds (default: 3000). Failure leaves telemetry dormant. */
   readonly initTimeoutMs?: number | undefined
   /**
+   * Local SDK activation deadline in milliseconds (default: 30000, clamped 5000..120000).
+   * Separate from initTimeoutMs; expiry fails open, logs once, and disables telemetry.
+   */
+  readonly activateTimeoutMs?: number | undefined
+  /**
    * If true, init() returns immediately with default configuration and resolves/activates
    * remote configuration asynchronously in the background (default: false).
    */
@@ -795,6 +800,7 @@ export const sdkInitOptionsSchema = z.object({
     .refine(value => Object.keys(value).length <= 64, 'At most 64 resource attributes are supported').readonly().optional(),
   resourceDetection: z.object({ cloudMetadata: z.boolean().optional(), timeoutMs: z.number().int().min(1).max(300).optional() }).strict().optional(),
   initTimeoutMs: z.number().int().min(100).max(30000).optional(),
+  activateTimeoutMs: z.number().finite().optional(),
   nonBlocking: z.boolean().optional(),
   initRetries: z.number().int().min(0).max(3).optional(),
   propagationTargets: z.array(z.union([z.string(), z.instanceof(RegExp)])).readonly().optional(),

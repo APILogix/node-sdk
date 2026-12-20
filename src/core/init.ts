@@ -6,7 +6,7 @@ import { sdkInitOptionsSchema } from '../types/config.js'
 import { client } from './client.js'
 import { SDKError } from './errors.js'
 import { BACKEND_BASE_URL, DEFAULT_REMOTE_CONFIG, logMissingIngestOriginOnce, resolveApiBaseUrl } from '../constants/defaults.js'
-import { waitForShutdownCompletion, registerSignalHandlers, registerExitPersistenceHandler, registerBeforeExitFlushHandler, isSDKShuttingDown } from './lifecycle.js'
+import { waitForShutdownCompletion, registerSignalHandlers, resetSignalHandlers, registerExitPersistenceHandler, registerBeforeExitFlushHandler, isSDKShuttingDown } from './lifecycle.js'
 import { getLogger, setDebugMode, setLogLevel } from '../utils/logger.js'
 import { RemoteConfigClient, type InitResponse } from './remote-config-client.js'
 import { validateApiKey } from './api-key.js'
@@ -58,6 +58,49 @@ import { sanitizeResourceAttributes } from '../utils/resource-context.js'
 import { resolveMaxMemoryMb } from '../utils/memory-detector.js'
 
 const MAX_EVENT_PROCESSORS = 64
+export const DEFAULT_ACTIVATE_TIMEOUT_MS = 30_000
+export const MIN_ACTIVATE_TIMEOUT_MS = 5_000
+export const MAX_ACTIVATE_TIMEOUT_MS = 120_000
+
+/** Resolve and clamp the local activateSDK() deadline (never reuses initTimeoutMs). */
+export function resolveActivateTimeoutMs(value?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_ACTIVATE_TIMEOUT_MS
+  return Math.min(MAX_ACTIVATE_TIMEOUT_MS, Math.max(MIN_ACTIVATE_TIMEOUT_MS, Math.floor(value)))
+}
+
+const ACTIVATE_TIMEOUT_SENTINEL = Symbol('lynktrace.activateTimeout')
+
+function disableTelemetryAfterActivationTimeout(): void {
+  try { BackgroundRecoveryWorker.stop() } catch {}
+  try { tenantGovernor.shutdown() } catch {}
+  try { costGovernor.shutdown() } catch {}
+  try { cardinalityGovernor.shutdown() } catch {}
+  try { errorDeduplicator.stop() } catch {}
+  try { metricsRegistry.stop() } catch {}
+  try { adaptivePressure.stop() } catch {}
+  try { CronSubsystem.reset() } catch {}
+  try { ProfilingSubsystem.reset() } catch {}
+  try { LoggingSubsystem.reset() } catch {}
+  try { resetGlobalErrorHandlers() } catch {}
+  try { resetAutoInstrumentations() } catch {}
+  try { resetSignalHandlers() } catch {}
+  // Do not await resets that might themselves block on a stuck component;
+  // kick them off so worker threads and storage timers still tear down.
+  try { void TransportRouter.reset().catch(() => undefined) } catch {}
+  try { void SerializationPool.reset().catch(() => undefined) } catch {}
+  try { void persistentStorage.shutdown().catch(() => undefined) } catch {}
+  try { FeatureController.reset() } catch {}
+  try { KillswitchEngine.reset() } catch {}
+  try { EntitlementGate.reset() } catch {}
+  try { SamplingEngine.reset() } catch {}
+  try { LimitsEngine.reset() } catch {}
+  try { SecurityScrubber.reset() } catch {}
+  try { ConfigManager.reset() } catch {}
+  try { client.clearConfig() } catch {}
+  if (client.getState() !== 'stopping' && client.getState() !== 'stopped') {
+    try { client.setState('disabled') } catch {}
+  }
+}
 
 /**
  * Initialize from exactly one complete remote snapshot returned by POST
@@ -284,15 +327,33 @@ export async function activateSDK(
 ): Promise<Readonly<RemoteConfigResponse> | undefined> {
   const logger = getLogger()
   const manager = ConfigManager.getInstance()
+  const activateTimeoutMs = resolveActivateTimeoutMs(options.activateTimeoutMs)
+  let activateTimedOut = false
+  let activateExpiryWarned = false
+  let activateTimer: NodeJS.Timeout | undefined
 
   // A deadline can reset the singleton while a plugin or detector is pending.
   // Never let the previous activation install hooks into its replacement.
-  const cancelled = () => isCancelled?.() || isSDKShuttingDown()
+  const cancelled = () => activateTimedOut || isCancelled?.() || isSDKShuttingDown()
     || client.getState() === 'stopping' || client.getState() === 'stopped'
     || ConfigManager.getCurrent() !== manager
   if (cancelled()) return undefined
 
-  try {
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    activateTimer = setTimeout(() => {
+      activateTimedOut = true
+      if (!activateExpiryWarned) {
+        activateExpiryWarned = true
+        logger.warn('Local telemetry activation timed out; disabling telemetry and failing open', {
+          activateTimeoutMs,
+          mode,
+        })
+      }
+      reject(ACTIVATE_TIMEOUT_SENTINEL)
+    }, activateTimeoutMs)
+  })
+
+  const activationBody = (async (): Promise<Readonly<RemoteConfigResponse> | undefined> => {
     assertRemoteConfig(response.config)
     const config = manager.initialize(remoteClient, response.config)
 
@@ -688,11 +749,25 @@ export async function activateSDK(
       quotaState: quotaSnapshot.state,
     })
     return manager.getConfig()
+  })()
+  activationBody.catch(() => undefined)
+
+  try {
+    return await Promise.race([activationBody, timeoutPromise])
   } catch (error) {
+    if (error === ACTIVATE_TIMEOUT_SENTINEL || activateTimedOut) {
+      disableTelemetryAfterActivationTimeout()
+      return undefined
+    }
     if (cancelled()) return undefined
     logger.error('Telemetry activation failed; entering dormant state', { error })
     await enterDormantState(error, options)
     return undefined
+  } finally {
+    if (activateTimer) {
+      clearTimeout(activateTimer)
+      activateTimer = undefined
+    }
   }
 }
 
