@@ -4,6 +4,8 @@ import { spawn } from 'node:child_process'
 import http from 'node:http'
 import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 
+const EXIT_OVERHEAD_LIMIT_MS = 250
+
 function runChild(
   script: string,
   env: Record<string, string | undefined>,
@@ -40,8 +42,39 @@ function runChild(
   })
 }
 
+async function measureBaselineExitMs(): Promise<number> {
+  const samples: number[] = []
+  for (let i = 0; i < 3; i++) {
+    const res = await runChild(`
+      await Promise.resolve();
+      process.stdout.write('WORK_DONE\\n');
+    `, {})
+    assert.equal(res.code, 0, res.stderr)
+    assert.ok(Number.isFinite(res.exitAfterDoneMs), `missing baseline WORK_DONE marker: ${res.stdout}`)
+    samples.push(res.exitAfterDoneMs)
+  }
+  samples.sort((a, b) => a - b)
+  return samples[1]!
+}
+
+function assertExitOverheadWithinLimit(
+  sdkExitAfterDoneMs: number,
+  baselineExitAfterDoneMs: number,
+  limitMs = EXIT_OVERHEAD_LIMIT_MS,
+  label = 'child process',
+): void {
+  assert.ok(Number.isFinite(sdkExitAfterDoneMs), `${label}: missing finite SDK exit time`)
+  assert.ok(Number.isFinite(baselineExitAfterDoneMs), `${label}: missing finite baseline exit time`)
+  const overheadMs = sdkExitAfterDoneMs - baselineExitAfterDoneMs
+  assert.ok(
+    overheadMs <= limitMs,
+    `${label}: expected exit overhead vs baseline <= ${limitMs}ms, got ${overheadMs.toFixed(1)}ms (sdk=${sdkExitAfterDoneMs.toFixed(1)}ms, baseline=${baselineExitAfterDoneMs.toFixed(1)}ms)`,
+  )
+}
+
 describe('Item 2: ref-d deadline timers clear cleanly without delaying exit', () => {
-  it('exits within 100ms after init() and flush(5000) complete (does not hang for timer duration)', async () => {
+  it('exits within 250ms of no-SDK baseline after init() and flush(5000) complete', async () => {
+    const baselineMs = await measureBaselineExitMs()
     const server = http.createServer((req, res) => {
       const addr = server.address() as { port: number }
       const base = `http://127.0.0.1:${addr.port}`
@@ -85,16 +118,14 @@ describe('Item 2: ref-d deadline timers clear cleanly without delaying exit', ()
       `, { PULSE_BASE_URL: `http://127.0.0.1:${port}` })
       assert.equal(res.code, 0, res.stderr)
       assert.ok(Number.isFinite(res.exitAfterDoneMs), `missing WORK_DONE marker: ${res.stdout}`)
-      assert.ok(
-        res.exitAfterDoneMs <= 100,
-        `expected process exit within 100ms after init()+flush(5000), got ${res.exitAfterDoneMs.toFixed(1)}ms`,
-      )
+      assertExitOverheadWithinLimit(res.exitAfterDoneMs, baselineMs, EXIT_OVERHEAD_LIMIT_MS, 'init()+flush(5000)')
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
   })
 
   it('cancels retry backoff delay immediately when init() hits its deadline', async () => {
+    const baselineMs = await measureBaselineExitMs()
     const server = http.createServer((req, res) => {
       req.resume()
       req.on('end', () => {
@@ -112,16 +143,14 @@ describe('Item 2: ref-d deadline timers clear cleanly without delaying exit', ()
       `, { PULSE_BASE_URL: `http://127.0.0.1:${port}` })
       assert.equal(res.code, 0, res.stderr)
       assert.ok(Number.isFinite(res.exitAfterDoneMs), `missing WORK_DONE marker: ${res.stdout}`)
-      assert.ok(
-        res.exitAfterDoneMs <= 100,
-        `expected process exit within 100ms after init timeout, got ${res.exitAfterDoneMs.toFixed(1)}ms`,
-      )
+      assertExitOverheadWithinLimit(res.exitAfterDoneMs, baselineMs, EXIT_OVERHEAD_LIMIT_MS, 'init timeout')
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
   })
 
   it('clears Semaphore.acquire(5000) timer on release() and dispose()', async () => {
+    const baselineMs = await measureBaselineExitMs()
     const res = await runChild(`
       import { Semaphore } from './dist/transport/connection-manager.js';
       const sem = new Semaphore(1);
@@ -136,9 +165,25 @@ describe('Item 2: ref-d deadline timers clear cleanly without delaying exit', ()
     `, {})
     assert.equal(res.code, 0, res.stderr)
     assert.ok(Number.isFinite(res.exitAfterDoneMs), `missing WORK_DONE marker: ${res.stdout}`)
+    assertExitOverheadWithinLimit(res.exitAfterDoneMs, baselineMs, EXIT_OVERHEAD_LIMIT_MS, 'Semaphore release/dispose')
+  })
+
+  it('detects a leaked ref-d 5,000ms timer as exceeding the 250ms overhead limit', async () => {
+    const baselineMs = await measureBaselineExitMs()
+    const res = await runChild(`
+      const leaked = setTimeout(() => {}, 5000);
+      void leaked;
+      process.stdout.write('WORK_DONE\\n');
+    `, {}, 8_000)
+    assert.equal(res.code, 0, res.stderr)
+    assert.ok(Number.isFinite(res.exitAfterDoneMs), `missing WORK_DONE marker: ${res.stdout}`)
     assert.ok(
-      res.exitAfterDoneMs <= 100,
-      `expected process exit within 100ms after Semaphore release/dispose, got ${res.exitAfterDoneMs.toFixed(1)}ms`,
+      res.exitAfterDoneMs >= 4_500,
+      `expected leaked ref-d 5s timer to hold process open, exited in ${res.exitAfterDoneMs.toFixed(1)}ms`,
+    )
+    assert.throws(
+      () => assertExitOverheadWithinLimit(res.exitAfterDoneMs, baselineMs, EXIT_OVERHEAD_LIMIT_MS, 'leaked 5s timer'),
+      /expected exit overhead vs baseline <= 250ms/,
     )
   })
 })
