@@ -1,11 +1,13 @@
-import { afterEach, describe, it } from 'node:test'
+import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { TEST_REMOTE_CONFIG as BAKED_IN_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 import { ConfigApplier } from '../../src/core/config-applier.js'
 import { ConfigManager } from '../../src/core/config-manager.js'
 import { RemoteConfigClient } from '../../src/core/remote-config-client.js'
-import { BACKEND_BASE_URL } from '../../src/constants/defaults.js'
 import type { RemoteConfigResponse } from '../../src/types/config.js'
+
+const TEST_BASE_URL = 'http://localhost:8000'
+const origPulseBaseUrl = process.env['PULSE_BASE_URL']
 
 function config(traceRate = 0.25, generatedAt = '2026-07-30T00:00:00.000Z'): RemoteConfigResponse {
   const routes = Object.fromEntries(
@@ -32,7 +34,12 @@ function response(payload: unknown, status = 200): Response {
   })
 }
 
-afterEach(() => ConfigManager.reset())
+beforeEach(() => { process.env['PULSE_BASE_URL'] = TEST_BASE_URL })
+afterEach(() => {
+  ConfigManager.reset()
+  if (origPulseBaseUrl === undefined) delete process.env['PULSE_BASE_URL']
+  else process.env['PULSE_BASE_URL'] = origPulseBaseUrl
+})
 
 function initPayload(snapshot: RemoteConfigResponse) {
   return {
@@ -160,7 +167,7 @@ describe('single-source remote configuration runtime', () => {
     ConfigManager.getInstance().initialize(remote, initResponse.config)
 
     assert.equal(calls.length, 1)
-    assert.equal(calls[0]?.url, `${BACKEND_BASE_URL}/v1/init`)
+    assert.equal(calls[0]?.url, `${TEST_BASE_URL}/v1/init`)
     assert.deepEqual(calls[0]?.body, {})
     assert.equal((calls[0]?.headers as Record<string, string> | undefined)?.['X-API-Key'], 'secret-key')
   })

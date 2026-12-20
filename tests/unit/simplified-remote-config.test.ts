@@ -249,6 +249,7 @@ describe('Simplified Remote Configuration (v3.2.0)', () => {
 
     const client = new RemoteConfigClient({
       apiKey: 'test-api-key-1234567890abcdef',
+      baseUrl: 'http://localhost:8000',
       initTimeoutMs: 1000,
       fetchImpl: async () => new Response(JSON.stringify(wireResponse), {
         status: 200,
@@ -293,7 +294,7 @@ describe('Simplified Remote Configuration (v3.2.0)', () => {
 
   it('activates all instrumentations when instrumentation: true', () => {
     const config = normalizeRemoteConfig(PROPOSED_REMOTE_CONFIG)
-    const client = new RemoteConfigClient({ apiKey: 'test-api-key-1234567890abcdef' })
+    const client = new RemoteConfigClient({ apiKey: 'test-api-key-1234567890abcdef', baseUrl: 'http://localhost:8000' })
     ConfigManager.getInstance().initialize(client, config)
     EntitlementGate.initialize(config.entitlements)
 
@@ -315,7 +316,7 @@ describe('Simplified Remote Configuration (v3.2.0)', () => {
       ...PROPOSED_REMOTE_CONFIG,
       instrumentation: false,
     })
-    const client = new RemoteConfigClient({ apiKey: 'test-api-key-1234567890abcdef' })
+    const client = new RemoteConfigClient({ apiKey: 'test-api-key-1234567890abcdef', baseUrl: 'http://localhost:8000' })
     ConfigManager.getInstance().initialize(client, config)
     EntitlementGate.initialize(config.entitlements)
 
@@ -337,7 +338,7 @@ describe('Simplified Remote Configuration (v3.2.0)', () => {
         disabled: ['redis', 'bullmq'],
       },
     })
-    const client = new RemoteConfigClient({ apiKey: 'test-api-key-1234567890abcdef' })
+    const client = new RemoteConfigClient({ apiKey: 'test-api-key-1234567890abcdef', baseUrl: 'http://localhost:8000' })
     ConfigManager.getInstance().initialize(client, config)
     EntitlementGate.initialize(config.entitlements)
 

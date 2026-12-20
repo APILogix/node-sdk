@@ -121,12 +121,15 @@ async function runExpressTraffic(spansSampleRate: number): Promise<any[]> {
 
 describe('Fix 3: default sampling.spans = 0, embedded tree completeness, tail & late spans', () => {
   const origBaseUrl = process.env.SDK_BASE_URL
+  const origPulseBaseUrl = process.env.PULSE_BASE_URL
   const origFetch = globalThis.fetch
 
   afterEach(async () => {
     globalThis.fetch = origFetch
     if (origBaseUrl !== undefined) process.env.SDK_BASE_URL = origBaseUrl
     else delete process.env.SDK_BASE_URL
+    if (origPulseBaseUrl !== undefined) process.env.PULSE_BASE_URL = origPulseBaseUrl
+    else delete process.env.PULSE_BASE_URL
     costGovernor.reset()
     SecurityScrubber.reset()
     resetTraceAggregator()
@@ -167,6 +170,7 @@ describe('Fix 3: default sampling.spans = 0, embedded tree completeness, tail & 
   })
 
   it('preserves DB, HTTP, peer, status/error, duration, service name, and aiResponse attr on embedded children through normalize + scrub', async () => {
+    process.env.PULSE_BASE_URL = 'http://localhost:8000'
     const captured: any[] = []
     globalThis.fetch = (async (url: any, reqInit?: any) => {
       if (String(url).includes('/v1/init')) {
@@ -316,6 +320,7 @@ describe('Fix 3: default sampling.spans = 0, embedded tree completeness, tail & 
   })
 
   it('keeps tail-promoted spans inside TraceDocument.rootSpan.children when sampling.spans=0 without standalone emission', async () => {
+    process.env.PULSE_BASE_URL = 'http://localhost:8000'
     const captured: any[] = []
     globalThis.fetch = (async (url: any) => {
       if (String(url).includes('/v1/init')) {
@@ -362,6 +367,7 @@ describe('Fix 3: default sampling.spans = 0, embedded tree completeness, tail & 
   })
 
   it('emits late post-finalization spans standalone even when sampling.spans=0 and counts lateSpansEmitted', async () => {
+    process.env.PULSE_BASE_URL = 'http://localhost:8000'
     const captured: any[] = []
     globalThis.fetch = (async (url: any) => {
       if (String(url).includes('/v1/init')) {

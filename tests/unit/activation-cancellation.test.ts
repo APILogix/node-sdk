@@ -19,7 +19,7 @@ it('stops registering features when activation is cancelled during transport set
   const register = t.mock.method(FeatureController.prototype, 'register')
   const { projectId, environment, release } = TEST_REMOTE_CONFIG.sdk
   try {
-    const result = await activateSDK(new RemoteConfigClient({ apiKey }), {
+    const result = await activateSDK(new RemoteConfigClient({ apiKey, baseUrl: 'http://localhost:8000' }), {
       success: true, projectId, environment, release, config: TEST_REMOTE_CONFIG,
     }, { apiKey, offlineQueue: false, handleSignals: false }, 'manual', () => expired)
     assert.ok(expired)

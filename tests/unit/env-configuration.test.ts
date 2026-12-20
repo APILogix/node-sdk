@@ -92,6 +92,7 @@ describe('Environment Variables & Base URL Configuration', () => {
 
   it('4. init() automatically falls back to process.env.PULSE_API_KEY when apiKey is omitted', async () => {
     process.env['PULSE_API_KEY'] = 'env-api-key-test-123'
+    process.env['PULSE_BASE_URL'] = 'http://localhost:8000'
 
     let requestCaptured = false
     let capturedApiKeyHeader = ''

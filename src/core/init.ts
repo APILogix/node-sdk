@@ -5,7 +5,7 @@ import type { RemoteConfigResponse, SDKInitOptions } from '../types/config.js'
 import { sdkInitOptionsSchema } from '../types/config.js'
 import { client } from './client.js'
 import { SDKError } from './errors.js'
-import { BACKEND_BASE_URL, DEFAULT_REMOTE_CONFIG } from '../constants/defaults.js'
+import { BACKEND_BASE_URL, DEFAULT_REMOTE_CONFIG, logMissingIngestOriginOnce, resolveApiBaseUrl } from '../constants/defaults.js'
 import { waitForShutdownCompletion, registerSignalHandlers, registerExitPersistenceHandler, registerBeforeExitFlushHandler, isSDKShuttingDown } from './lifecycle.js'
 import { getLogger, setDebugMode, setLogLevel } from '../utils/logger.js'
 import { RemoteConfigClient, type InitResponse } from './remote-config-client.js'
@@ -198,6 +198,13 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
   client.setState('initializing')
 
   const stopped = () => isSDKShuttingDown() || client.getState() !== 'initializing' || client.options !== options
+  const resolvedBaseUrl = resolveApiBaseUrl()
+  if (!resolvedBaseUrl) {
+    logMissingIngestOriginOnce(msg => logger.error(msg))
+    TransportRouter.getInstance()?.disable()
+    try { client.setState('disabled') } catch {}
+    return undefined
+  }
   const coldBootstrap = await prepareBootstrap(stopped)
   if (stopped()) return undefined
   registerBootstrapAutoInstrumentations()

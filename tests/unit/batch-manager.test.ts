@@ -9,7 +9,8 @@ import type { EnterpriseRoute } from '../../src/transport/route-registry.js'
 import { ConfigManager } from '../../src/core/config-manager.js'
 import { RemoteConfigClient } from '../../src/core/remote-config-client.js'
 import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
-import { BACKEND_BASE_URL } from '../../src/constants/defaults.js'
+
+const TEST_BASE_URL = 'http://localhost:8000'
 
 const routes: EnterpriseRoute[] = ['errors', 'events', 'traces', 'spans', 'metrics', 'logs', 'profiles', 'crons', 'requests']
 const limits = Object.fromEntries(routes.map(route => [route, 2])) as Record<EnterpriseRoute, number>
@@ -115,9 +116,10 @@ describe('BatchManager concurrency and shutdown', () => {
     }
     const remote = new RemoteConfigClient({
       apiKey: 'test',
+      baseUrl: TEST_BASE_URL,
       fetchImpl: async input => {
         configCalls++
-        assert.equal(String(input), `${BACKEND_BASE_URL}/v1/sdk-config`)
+        assert.equal(String(input), `${TEST_BASE_URL}/v1/sdk-config`)
         return new Response(JSON.stringify(refreshed), {
           status: 200,
           headers: { 'content-type': 'application/json' },

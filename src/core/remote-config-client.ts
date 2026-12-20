@@ -1,6 +1,6 @@
 import { context } from '@opentelemetry/api'
 import { suppressTracing } from '@opentelemetry/core'
-import { BACKEND_BASE_URL, resolveApiBaseUrl } from '../constants/defaults.js'
+import { BACKEND_BASE_URL, logMissingIngestOriginOnce, resolveApiBaseUrl } from '../constants/defaults.js'
 export { BACKEND_BASE_URL }
 import type { RemoteConfigResponse } from '../types/config.js'
 import { SDKError, toError } from './errors.js'
@@ -59,7 +59,13 @@ export class RemoteConfigClient {
   constructor(options: RemoteConfigClientOptions) {
     validateApiKey(options.apiKey)
     this.apiKey = options.apiKey
-    this.baseUrl = normalizeBaseUrl(options.baseUrl ?? resolveApiBaseUrl())
+    const rawBaseUrl = options.baseUrl ?? resolveApiBaseUrl()
+    if (typeof rawBaseUrl === 'string' && rawBaseUrl.trim().length === 0) {
+      this.baseUrl = ''
+      logMissingIngestOriginOnce(msg => getLogger().error(msg))
+    } else {
+      this.baseUrl = normalizeBaseUrl(rawBaseUrl)
+    }
     const alternate = process.env.LYNKTRACE_FALLBACK_ENDPOINT?.trim().replace(/\/+$/, '')
     if (alternate && validFallback(this.baseUrl, alternate)) this.secondary = alternate
     this.timeoutMs = options.timeoutMs ?? CONTROL_PLANE_TIMEOUT_MS
@@ -211,6 +217,12 @@ export class RemoteConfigClient {
   ): Promise<unknown> {
     const controller = new AbortController()
     const timeoutMs = timeoutOverrideMs ?? (path === '/v1/init' ? this.initTimeoutMs : this.timeoutMs)
+    if (!this.baseUrl) {
+      logMissingIngestOriginOnce(msg => getLogger().error(msg))
+      throw new SDKError('no ingest origin configured; transport disabled', 'INVALID_URL', {
+        reason: 'missing_ingest_origin',
+      })
+    }
     // Compute URL and signature before arming the deadline timer so any
     // synchronous URL/crypto error cannot leak the timer or reject unhandled.
     const url = `${this.baseUrl}${CONTROL_PLANE_PATH_PREFIX}${path}`

@@ -18,7 +18,7 @@ const REGISTRY_SYM = Symbol.for('lynktrace.auto-instrumentation.registry')
 
 function installConfig(overrides: Record<string, unknown> = {}) {
   const cfg = normalizeRemoteConfig({ ...TEST_REMOTE_CONFIG, ...overrides })
-  const client = new RemoteConfigClient({ apiKey: 'test-api-key-1234567890abcdef' })
+  const client = new RemoteConfigClient({ apiKey: 'test-api-key-1234567890abcdef', baseUrl: 'http://localhost:8000' })
   ConfigManager.getInstance().initialize(client, cfg)
   EntitlementGate.initialize(cfg.entitlements)
   return cfg

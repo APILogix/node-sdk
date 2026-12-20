@@ -22,8 +22,25 @@ import type {
   TransportRouteConfig,
 } from '../types/config.js'
 
-/** Default local backend origin; production deployments should set a scoped endpoint override. */
-export const BACKEND_BASE_URL = 'http://localhost:8000'
+/** Set before release; verify-release-config.mjs must fail until this is a valid production HTTPS origin. */
+export const PRODUCTION_INGEST_ORIGIN = ''
+
+/** Default backend origin resolved from PRODUCTION_INGEST_ORIGIN (empty until configured). */
+export const BACKEND_BASE_URL = PRODUCTION_INGEST_ORIGIN
+
+let missingIngestOriginLogged = false
+
+/** Log the missing ingest origin error at most once per process (unless reset in tests). */
+export function logMissingIngestOriginOnce(logError: (message: string) => void): void {
+  if (missingIngestOriginLogged) return
+  missingIngestOriginLogged = true
+  logError('no ingest origin configured; transport disabled')
+}
+
+/** @internal */
+export function resetMissingIngestOriginLog(): void {
+  missingIngestOriginLogged = false
+}
 
 /** Resolve the control-plane origin with support for environment overrides. */
 export function resolveApiBaseUrl(): string {
@@ -49,7 +66,7 @@ export function resolveApiBaseUrl(): string {
       return resolved
     }
   }
-  return BACKEND_BASE_URL
+  return PRODUCTION_INGEST_ORIGIN
 }
 
 /** Resolved API origin shared by startup, refresh, and default ingestion routes. */
