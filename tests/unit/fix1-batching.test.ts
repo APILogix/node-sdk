@@ -1,5 +1,6 @@
 import { afterEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { BatchManager, ByteRateLimiter, PostRateLimiter } from '../../src/transport/batch-manager.js'
 import { TransportEventQueue } from '../../src/transport/transport-event-queue.js'
 import { ConnectionManager } from '../../src/transport/connection-manager.js'
@@ -16,7 +17,6 @@ import {
   FATAL_WINDOW_MS,
 } from '../../src/transport/transport-router.js'
 import { DEFAULT_TRANSPORT_ROUTES } from '../../src/constants/defaults.js'
-import { registerBeforeExitFlushHandler, resetBeforeExitFlushHandler } from '../../src/core/lifecycle.js'
 import type { EnterpriseRoute } from '../../src/transport/route-registry.js'
 import type { SDKEvent } from '../../src/types/event.js'
 import { CostGovernor } from '../../src/utils/cost-governor.js'
@@ -438,32 +438,50 @@ describe('Fix 1: Batching, clamps, rate limiter, and CostGovernor warn window', 
     }
   })
 
-  it('registers beforeExit flush handler with once-guard and leaves exit listener intact', async () => {
-    let posts = 0
-    const router = await TransportRouter.initialize(
-      TEST_REMOTE_CONFIG.transport,
-      'test-key',
-      async () => {
-        posts++
-        return new Response('{}', { status: 200 })
-      },
-      TEST_REMOTE_CONFIG.limits,
-    )
-    registerBeforeExitFlushHandler()
-    try {
-      router.send(makeTrace('be-1'))
-      process.emit('beforeExit', 0)
-      await wait(80)
-      assert.equal(posts, 1, 'beforeExit must flush queued telemetry')
-
-      // Second beforeExit must be a no-op (once-guard).
-      router.send(makeTrace('be-2'))
-      process.emit('beforeExit', 0)
-      await wait(80)
-      assert.equal(posts, 1, 'beforeExit once-guard must prevent second flush')
-    } finally {
-      resetBeforeExitFlushHandler()
-    }
+  it('registers beforeExit flush handler with once-guard and leaves exit listener intact', () => {
+    // Run in an isolated child process so node:test's own beforeExit listener
+    // does not abort the test as a dangling async promise on Node 20/22.
+    const script = `
+      import { TransportRouter } from './dist/transport/transport-router.js';
+      import { registerBeforeExitFlushHandler, resetBeforeExitFlushHandler } from './dist/core/lifecycle.js';
+      import { TEST_REMOTE_CONFIG } from './dist-tests/tests/fixtures/remote-config.js';
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      let posts = 0;
+      const router = await TransportRouter.initialize(
+        TEST_REMOTE_CONFIG.transport,
+        'test-key',
+        async () => { posts++; return new Response('{}', { status: 200 }); },
+        TEST_REMOTE_CONFIG.limits,
+      );
+      registerBeforeExitFlushHandler();
+      const makeTrace = (id) => ({
+        type: 'trace', eventId: id, traceId: id, spanCount: 1, totalDuration: 1, isPartial: false,
+        rootSpan: { spanId: id + '-s', traceId: id, name: 'op', kind: 'server', startTime: 1, endTime: 2, duration: 1, status: 'ok', attributes: {}, events: [], links: [], children: [] },
+      });
+      try {
+        router.send(makeTrace('be-1'));
+        process.emit('beforeExit', 0);
+        await wait(80);
+        const afterFirst = posts;
+        router.send(makeTrace('be-2'));
+        process.emit('beforeExit', 0);
+        await wait(80);
+        const afterSecond = posts;
+        console.log(JSON.stringify({ afterFirst, afterSecond }));
+      } finally {
+        resetBeforeExitFlushHandler();
+      }
+      process.exit(0);
+    `
+    const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8',
+      timeout: 15_000,
+    })
+    assert.equal(res.status, 0, `child failed: status=${res.status} stderr=${res.stderr}`)
+    const line = (res.stdout || '').trim().split(/\r?\n/).pop() || '{}'
+    const parsed = JSON.parse(line)
+    assert.equal(parsed.afterFirst, 1, 'beforeExit must flush queued telemetry')
+    assert.equal(parsed.afterSecond, 1, 'beforeExit once-guard must prevent second flush')
   })
 
   it('sets default batchSize=2000 for traces/spans/requests and 10MiB/s + 20/route + 50/global constants', () => {

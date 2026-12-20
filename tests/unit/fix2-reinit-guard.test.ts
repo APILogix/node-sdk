@@ -132,4 +132,31 @@ describe('Fix 2: SDK-owned instrumentation re-init guard', () => {
       dc.unsubscribe('undici:request:create', externalListener)
     }
   })
+
+  it('detects pre-existing host OTel HttpInstrumentation before patching, and preserves skip across reset + re-init', () => {
+    const httpMod = req('node:http') as { request: { __wrapped?: boolean | undefined } } & Record<symbol, unknown>
+    const origRequest = httpMod.request
+    // Simulate a third-party OTel HttpInstrumentation replacing http.request with a wrapped function.
+    const hostWrapped = Object.assign(function hostWrappedRequest(this: unknown, ...args: unknown[]) {
+      return (origRequest as (...a: unknown[]) => unknown).apply(this, args)
+    }, { __wrapped: true })
+    httpMod.request = hostWrapped as unknown as typeof httpMod.request
+    try {
+      installConfig()
+      registerAutoInstrumentations()
+      assert.equal(httpMod[MARKER], undefined, 'must NOT mark http with SDK marker when host already wrapped it')
+      assert.equal((globalThis as any)[REGISTRY_SYM]?.http, undefined, 'must skip http when host OTel wrapper is present')
+
+      // Even after reset + re-init, because SDK did not own http, host wrapper must still prevent patching.
+      resetAutoInstrumentations()
+      ConfigManager.reset()
+      EntitlementGate.reset()
+      installConfig()
+      registerAutoInstrumentations()
+      assert.equal(httpMod[MARKER], undefined, 'post-reset re-init must still respect pre-existing host wrapper')
+      assert.equal((globalThis as any)[REGISTRY_SYM]?.http, undefined, 'post-reset re-init must not double-patch host http')
+    } finally {
+      httpMod.request = origRequest
+    }
+  })
 })

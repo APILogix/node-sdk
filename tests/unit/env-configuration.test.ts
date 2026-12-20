@@ -131,7 +131,11 @@ describe('Environment Variables & Base URL Configuration', () => {
     process.env['PULSE_ENDPOINT'] = 'http://127.0.0.1:8131'
 
     globalThis.fetch = (async (url: any) => {
-      capturedUrl = String(url)
+      const target = String(url)
+      if (!target.includes('/v1/init')) {
+        return new Response('', { status: 404 })
+      }
+      capturedUrl = target
       return new Response(JSON.stringify({
         success: true,
         projectId: 'endpoint-project',

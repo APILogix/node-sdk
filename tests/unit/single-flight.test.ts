@@ -56,7 +56,10 @@ describe('SingleFlight Coordinator', () => {
   it('shares single-flight promise across concurrent init() calls', async () => {
     const originalFetch = globalThis.fetch
     let fetchCalls = 0
-    globalThis.fetch = async () => {
+    globalThis.fetch = async (url) => {
+      if (!String(url).includes('/v1/init')) {
+        return new Response('', { status: 404 })
+      }
       fetchCalls++
       await new Promise(resolve => setTimeout(resolve, 30))
       return new Response(JSON.stringify({

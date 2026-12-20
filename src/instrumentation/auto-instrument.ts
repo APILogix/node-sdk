@@ -587,6 +587,27 @@ export async function prepareBootstrap(cancelled: () => boolean): Promise<boolea
 
 const LYNKTRACE_INSTRUMENTED = Symbol.for('lynktrace.instrumented')
 const instrumentedTargets = new Set<object>()
+const sdkOwnedModules = new Set<string>()
+const sdkResetFunctions = new Map<string, Set<unknown>>()
+
+function getWrappableFunctions(name: string): unknown[] {
+  const fns: unknown[] = []
+  try {
+    if (name === 'http') {
+      const httpMod = _req('node:http') as { request?: unknown; get?: unknown } | undefined
+      const httpsMod = _req('node:https') as { request?: unknown } | undefined
+      if (httpMod?.request) fns.push(httpMod.request)
+      if (httpMod?.get) fns.push(httpMod.get)
+      if (httpsMod?.request) fns.push(httpsMod.request)
+    } else if (name === 'express' && typeof require !== 'undefined' && require.cache) {
+      const expPath = Object.keys(require.cache).find(k => k.replace(/\\/g, '/').includes('express/lib/application.js'))
+      const app = expPath ? (require.cache[expPath]?.exports as { use?: unknown; handle?: unknown } | undefined) : undefined
+      if (app?.use) fns.push(app.use)
+      if (app?.handle) fns.push(app.handle)
+    }
+  } catch {}
+  return fns
+}
 
 function getMarkerTargets(name: string): object[] {
   const targets: object[] = []
@@ -610,6 +631,8 @@ function getMarkerTargets(name: string): object[] {
 }
 
 function markModuleInstrumented(name: string): void {
+  sdkOwnedModules.add(name)
+  sdkResetFunctions.delete(name)
   for (const target of getMarkerTargets(name)) {
     try {
       ;(target as Record<symbol, boolean>)[LYNKTRACE_INSTRUMENTED] = true
@@ -619,6 +642,15 @@ function markModuleInstrumented(name: string): void {
 }
 
 function clearInstrumentedMarkers(): void {
+  for (const name of sdkOwnedModules) {
+    if (name === 'http' || name === 'express') {
+      // Snapshot the post-teardown function refs so stale __wrapped left on
+      // them by shimmer does not block our own re-init, while any new or
+      // pre-existing third-party wrapper function is still detected.
+      sdkResetFunctions.set(name, new Set(getWrappableFunctions(name)))
+    }
+  }
+  sdkOwnedModules.clear()
   for (const target of instrumentedTargets) {
     try {
       delete (target as Record<symbol, boolean>)[LYNKTRACE_INSTRUMENTED]
@@ -638,9 +670,17 @@ function clearInstrumentedMarkers(): void {
 function isModuleAlreadyInstrumented(name: string): boolean {
   try {
     if (name === 'http' || name === 'express' || name === 'undici') {
-      return getMarkerTargets(name).some(
+      if (getMarkerTargets(name).some(
         target => Boolean((target as Record<symbol, boolean>)[LYNKTRACE_INSTRUMENTED]),
-      )
+      )) {
+        return true
+      }
+      if (name === 'http' || name === 'express') {
+        const allowStale = sdkResetFunctions.get(name)
+        return getWrappableFunctions(name).some(
+          fn => Boolean((fn as { __wrapped?: unknown } | null)?.__wrapped) && !allowStale?.has(fn),
+        )
+      }
     }
   } catch {}
   return false

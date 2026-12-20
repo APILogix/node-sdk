@@ -46,7 +46,10 @@ describe('application startup with unavailable telemetry', () => {
   it('shares one successful retry sequence across concurrent callers', async () => {
     const originalFetch = globalThis.fetch
     let calls = 0
-    globalThis.fetch = async () => {
+    globalThis.fetch = async (url) => {
+      if (!String(url).includes('/v1/init')) {
+        return new Response('', { status: 404 })
+      }
       calls++
       if (calls === 1) throw new TypeError('temporary network failure')
       return new Response(JSON.stringify({
