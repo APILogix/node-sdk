@@ -208,8 +208,8 @@ export class LoadShedder {
    * and correlation group semantics.
    * Returns true if the event should be DROPPED.
    */
-  shouldShed(event: Record<string, unknown>): boolean {
-    const priority = this.classifyEvent(event)
+  shouldShed(event: Record<string, unknown>, priorityOverride?: TelemetryPriority): boolean {
+    const priority = priorityOverride ?? this.classifyEvent(event)
     const rawState = this.getPressureState()
     const state = normalizePressureState(rawState)
     const groupKey = this.resolveCorrelationKey(event)

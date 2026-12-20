@@ -41,6 +41,7 @@
 
 import type { SDKEvent, EventMetadata, Event } from '../types/event.js'
 import type { RemoteConfigResponse } from '../types/config.js'
+import type { TelemetryPriority } from '../types/telemetry-classes.js'
 import { client } from './client.js'
 import { getRequestContext, getSpanId, getTraceId } from './context.js'
 import { eventQueue } from '../transport/queue.js'
@@ -251,7 +252,7 @@ function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, la
   }
 
   // Gate 2: Load shedding under adaptive pressure with correlation groups
-  if (loadShedder.shouldShed(shallowCandidate)) {
+  if (loadShedder.shouldShed(shallowCandidate, priority)) {
     logger.debug('Event shed by load shedder', { eventType, priority })
     return rejectedReceipt(eventId, 'load_shed')
   }
@@ -299,7 +300,7 @@ function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, la
 
   const schedule = internalTelemetry && eventType === 'span' ? queueMicrotask : setImmediate
   schedule(() => {
-    processAdmitted(candidateEvent as unknown as SDKEvent, eventId, normalizedAtCapture && !deferOwned, labels, deferOwned, bypassSpanSampling).then(
+    processAdmitted(candidateEvent as unknown as SDKEvent, eventId, normalizedAtCapture && !deferOwned, labels, deferOwned, bypassSpanSampling, priority).then(
       result => {
         pendingPipelines.delete(pending)
         resolveProcessed(result)
@@ -376,7 +377,7 @@ function captureOwned(raw: Record<string, unknown>): Record<string, unknown> {
   return fields
 }
 
-async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: string | undefined, normalizedAtCapture: boolean, labels?: object, capturedOwned = false, bypassSpanSampling = false): Promise<boolean> {
+async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: string | undefined, normalizedAtCapture: boolean, labels?: object, capturedOwned = false, bypassSpanSampling = false, cachedPriority?: TelemetryPriority): Promise<boolean> {
   const logger = getLogger()
 
   try {
@@ -544,7 +545,7 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
         const current = SecurityScrubber.getInstance()
         if (json && current === activeScrubber && current.policyRevision === revision &&
             client.metadata === metadata && base === client.resource && canDispatch()) {
-          return routeProcessed(event, current, json)
+          return routeProcessed(event, current, json, cachedPriority)
         }
         activeScrubber = current
       }
@@ -741,7 +742,7 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
 
     const reusable = activeScrubber && !extensionResultApplied && activeScrubber.policyRevision === policyRevision
       ? activeScrubber : null
-    return routeProcessed(event, reusable)
+    return routeProcessed(event, reusable, undefined, extensionResultApplied ? undefined : cachedPriority)
   } catch (error) {
     logger.error('Event pipeline failed', { error })
     return false
@@ -752,10 +753,10 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
 
 // Worker defaults bypass extension processing only after rechecking that no hooks
 // are registered. Only classification reads the source before packing.
-function routeProcessed(event: SDKEvent, activeScrubber: SecurityScrubber | null, serialized?: string): boolean {
+function routeProcessed(event: SDKEvent, activeScrubber: SecurityScrubber | null, serialized?: string, cachedPriority?: TelemetryPriority): boolean {
   const logger = getLogger()
   // Step 12.5: Quota check before routing
-  const priority = loadShedder.classifyEvent(event as unknown as Record<string, unknown>)
+  const priority = cachedPriority ?? loadShedder.classifyEvent(event as unknown as Record<string, unknown>)
   if (!quotaController.shouldAdmit(priority)) {
     logger.debug('Event dropped — quota exhausted', {
       eventType: event.type,

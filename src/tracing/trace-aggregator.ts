@@ -160,7 +160,6 @@ export interface TraceAggregatorConfig {
 export class TraceAggregator {
   private readonly pending = new Map<string, PendingTrace>()
   private readonly finalizedTraces = new Set<string>()
-  private readonly finalizedOrder: string[] = []
   private readonly maxFinalizedHistory = 10_000
   private bufferedSpanCount = 0
   private lateSpansEmitted = 0
@@ -209,11 +208,11 @@ export class TraceAggregator {
    * Protects against resurrecting finalized traces into duplicate partial traces.
    */
   private markFinalized(traceId: string): void {
+    if (this.finalizedTraces.has(traceId)) return
     this.finalizedTraces.add(traceId)
-    this.finalizedOrder.push(traceId)
-    if (this.finalizedOrder.length > this.maxFinalizedHistory) {
-      const oldest = this.finalizedOrder.shift()
-      if (oldest) this.finalizedTraces.delete(oldest)
+    if (this.finalizedTraces.size > this.maxFinalizedHistory) {
+      const oldest = this.finalizedTraces.values().next().value
+      if (oldest !== undefined) this.finalizedTraces.delete(oldest)
     }
   }
 
