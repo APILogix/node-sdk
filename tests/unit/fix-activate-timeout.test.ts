@@ -8,9 +8,10 @@ import {
   MAX_ACTIVATE_TIMEOUT_MS,
   resolveActivateTimeoutMs,
 } from '../../src/core/init.js'
-import { init, shutdown } from '../../src/index.js'
+import { init, shutdown, getHealth } from '../../src/index.js'
 import { client } from '../../src/core/client.js'
 import { persistentStorage } from '../../src/storage/persistent-storage.js'
+import { TransportRouter } from '../../src/transport/transport-router.js'
 import { setLogLevel } from '../../src/utils/logger.js'
 import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 
@@ -319,5 +320,148 @@ describe('activateSDK() overall timeout (fail-open)', () => {
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
+  })
+
+  it('keeps state disabled, shuts down late TransportRouter, clears plugins, and allows a later init()', { timeout: 15_000 }, async t => {
+    globalThis.fetch = (async () => makeInitResponse()) as typeof fetch
+
+    let releaseLateRouter!: () => void
+    let lateShutdownCalls = 0
+    const origInitialize = TransportRouter.initialize.bind(TransportRouter)
+    let intercept = true
+    t.mock.method(TransportRouter, 'initialize', async (...args: Parameters<typeof TransportRouter.initialize>) => {
+      if (!intercept) return origInitialize(...args)
+      await new Promise<void>(resolve => { releaseLateRouter = resolve })
+      const fakeRouter = {
+        disable() {},
+        enable() {},
+        getHealth() { return { routes: {} } },
+        async flushAll() {},
+        async shutdown() { lateShutdownCalls++; return [] },
+      }
+      return fakeRouter as unknown as TransportRouter
+    })
+
+    const resolved = await init({
+      apiKey: 'test-late-resolve-key',
+      initTimeoutMs: 500,
+      activateTimeoutMs: 1_000, // clamped to 5,000ms
+      initRetries: 0,
+      handleSignals: false,
+      offlineQueue: false,
+      plugins: [{ meta: { name: 'reusable-plugin', version: '1.0.0' }, async setup() {} }],
+    })
+
+    assert.equal(resolved, undefined)
+    assert.equal(client.getState(), 'disabled')
+    assert.equal(client.getDisabledReason(), 'disabled: activation-timeout')
+    assert.equal(getHealth().disabledReason, 'disabled: activation-timeout')
+    assert.equal(client.plugins.length, 0, 'plugins must be cleared on activation timeout')
+
+    // Release the late TransportRouter.initialize() AFTER timeout fired.
+    releaseLateRouter()
+    await new Promise(resolve => setTimeout(resolve, 50))
+
+    assert.equal(lateShutdownCalls, 1, 'late-resolving TransportRouter must be shut down immediately')
+    assert.equal(client.getState(), 'disabled', 'state must remain disabled after late resolve')
+    assert.equal(client.getDisabledReason(), 'disabled: activation-timeout')
+    assert.equal(getHealth().disabledReason, 'disabled: activation-timeout')
+    assert.equal(TransportRouter.getInstance(), null, 'no live TransportRouter may remain')
+    assert.equal(client.initialized, false)
+
+    // A subsequent init() with the same plugin name must succeed cleanly.
+    intercept = false
+    const second = await init({
+      apiKey: 'test-late-resolve-key',
+      initTimeoutMs: 2_000,
+      activateTimeoutMs: 10_000,
+      initRetries: 0,
+      handleSignals: false,
+      offlineQueue: false,
+      plugins: [{ meta: { name: 'reusable-plugin', version: '1.0.0' }, async setup() {} }],
+    })
+    assert.ok(second !== undefined, 'subsequent init() must succeed after activation timeout')
+    assert.equal(client.initialized, true)
+    assert.equal(client.getDisabledReason(), null)
+    assert.equal(getHealth().disabledReason, null)
+  })
+
+  it('causes zero unhandledRejection events when activateSDK() rejects after timeout', { timeout: 15_000 }, async t => {
+    globalThis.fetch = (async () => makeInitResponse()) as typeof fetch
+
+    let rejectLate!: (err: Error) => void
+    t.mock.method(persistentStorage, 'init', () => new Promise<never>((_resolve, reject) => {
+      rejectLate = reject
+    }))
+
+    let unhandledCount = 0
+    const onUnhandled = () => { unhandledCount++ }
+    process.on('unhandledRejection', onUnhandled)
+    t.after(() => { process.removeListener('unhandledRejection', onUnhandled) })
+
+    const resolved = await init({
+      apiKey: 'test-late-reject-key',
+      initTimeoutMs: 500,
+      activateTimeoutMs: 1_000, // clamped to 5,000ms
+      initRetries: 0,
+      handleSignals: false,
+      offlineQueue: { enabled: true },
+    })
+
+    assert.equal(resolved, undefined)
+    assert.equal(client.getState(), 'disabled')
+    assert.equal(getHealth().disabledReason, 'disabled: activation-timeout')
+
+    rejectLate(new Error('late activation boom'))
+    await new Promise(resolve => setTimeout(resolve, 100))
+
+    assert.equal(unhandledCount, 0, 'late rejection must not emit unhandledRejection')
+    assert.equal(client.getState(), 'disabled')
+    assert.equal(getHealth().disabledReason, 'disabled: activation-timeout')
+  })
+
+  it('exposes disabledReason for missing-origin and init-timeout via client and getHealth()', async () => {
+    // 1. missing-origin (PRODUCTION_INGEST_ORIGIN is empty in this build)
+    delete process.env['PULSE_BASE_URL']
+    const savedEnv: Record<string, string | undefined> = {}
+    for (const key of ['LYNKTRACE_ENDPOINT', 'LYNKTRACE_API_URL', 'LYNKTRACE_BASE_URL', 'PULSE_ENDPOINT', 'PULSE_API_URL', 'SDK_ENDPOINT', 'API_BASE_URL', 'SDK_BASE_URL']) {
+      savedEnv[key] = process.env[key]
+      delete process.env[key]
+    }
+    try {
+      const missingRes = await init({
+        apiKey: 'test-missing-origin-reason',
+        initRetries: 0,
+        handleSignals: false,
+        offlineQueue: false,
+      })
+      assert.equal(missingRes, undefined)
+      assert.equal(client.getState(), 'disabled')
+      assert.equal(client.getDisabledReason(), 'disabled: missing-origin')
+      assert.equal(getHealth().disabledReason, 'disabled: missing-origin')
+    } finally {
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+    }
+
+    // 2. init-timeout
+    process.env['PULSE_BASE_URL'] = 'http://localhost:8000'
+    globalThis.fetch = (async (_url, reqInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        reqInit?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+      })) as typeof fetch
+    const timeoutRes = await init({
+      apiKey: 'test-init-timeout-reason',
+      initTimeoutMs: 200,
+      initRetries: 0,
+      handleSignals: false,
+      offlineQueue: false,
+    })
+    assert.equal(timeoutRes, undefined)
+    assert.equal(client.getState(), 'recovering')
+    assert.equal(client.getDisabledReason(), 'disabled: init-timeout')
+    assert.equal(getHealth().disabledReason, 'disabled: init-timeout')
   })
 })

@@ -305,6 +305,7 @@ function getSharedMemoryMonitor(): MemoryPressureMonitor {
  */
 export function getHealth(): {
   initialized: boolean
+  disabledReason: string | null
   circuitState: string
   queueSize: number
   queueDropped: number
@@ -351,6 +352,7 @@ export function getHealth(): {
 
   return {
     initialized: client.initialized,
+    disabledReason: client.getDisabledReason(),
     circuitState: transportRoutes.length === 0 ? 'uninitialized'
       : transportRoutes.some(route => route.circuitState === 'OPEN') ? 'OPEN'
       : transportRoutes.some(route => route.circuitState === 'HALF_OPEN') ? 'HALF_OPEN' : 'CLOSED',

@@ -29,6 +29,7 @@ class SDKClient {
   private readonly eventProcessorRegistry: EventProcessor[] = []
   private disabledBeforeSendHooksUntil = new WeakMap<Function, number>()
   private beforeSendTimeoutCount = 0
+  private disabledReasonValue: string | null = null
   private detectedResource: ResourceContext = Object.freeze({})
   private localResource: ResourceContext = Object.freeze({})
   private resourceValue: ResourceContext | null = null
@@ -67,6 +68,22 @@ class SDKClient {
 
   setState(nextState: SDKState): void {
     this.stateMachine.transition(nextState)
+    if (nextState === 'initializing' || nextState === 'initialized') {
+      this.disabledReasonValue = null
+    }
+  }
+
+  getDisabledReason(): string | null {
+    return this.disabledReasonValue
+  }
+
+  setDisabledReason(reason: string | null): void {
+    this.disabledReasonValue = reason
+  }
+
+  clearExtensions(): void {
+    this.pluginRegistry.length = 0
+    this.eventProcessorRegistry.length = 0
   }
 
   get remoteConfig(): Readonly<RemoteConfigResponse> | null {
@@ -192,6 +209,7 @@ class SDKClient {
     this.eventProcessorRegistry.length = 0
     this.disabledBeforeSendHooksUntil = new WeakMap<Function, number>()
     this.beforeSendTimeoutCount = 0
+    this.disabledReasonValue = null
     this.breadcrumbBuffer.clear()
   }
 

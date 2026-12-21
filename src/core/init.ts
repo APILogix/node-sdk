@@ -6,7 +6,7 @@ import { sdkInitOptionsSchema } from '../types/config.js'
 import { client } from './client.js'
 import { SDKError } from './errors.js'
 import { BACKEND_BASE_URL, DEFAULT_REMOTE_CONFIG, logMissingIngestOriginOnce, resolveApiBaseUrl } from '../constants/defaults.js'
-import { waitForShutdownCompletion, registerSignalHandlers, resetSignalHandlers, registerExitPersistenceHandler, registerBeforeExitFlushHandler, isSDKShuttingDown } from './lifecycle.js'
+import { waitForShutdownCompletion, registerSignalHandlers, resetSignalHandlers, registerExitPersistenceHandler, registerBeforeExitFlushHandler, resetBeforeExitFlushHandler, isSDKShuttingDown } from './lifecycle.js'
 import { getLogger, setDebugMode, setLogLevel } from '../utils/logger.js'
 import { RemoteConfigClient, type InitResponse } from './remote-config-client.js'
 import { validateApiKey } from './api-key.js'
@@ -70,7 +70,16 @@ export function resolveActivateTimeoutMs(value?: number): number {
 
 const ACTIVATE_TIMEOUT_SENTINEL = Symbol('lynktrace.activateTimeout')
 
-function disableTelemetryAfterActivationTimeout(): void {
+function disableTelemetryAfterActivationTimeout(
+  expectedManager?: ConfigManager,
+  expectedOptions?: SDKInitOptions,
+): void {
+  // Never clobber a newer init() that replaced singletons after this activation timed out.
+  if (expectedOptions !== undefined && client.options !== expectedOptions) return
+  if (expectedManager !== undefined) {
+    const currentManager = ConfigManager.getCurrent()
+    if (currentManager !== expectedManager && currentManager !== null) return
+  }
   try { BackgroundRecoveryWorker.stop() } catch {}
   try { tenantGovernor.shutdown() } catch {}
   try { costGovernor.shutdown() } catch {}
@@ -84,6 +93,7 @@ function disableTelemetryAfterActivationTimeout(): void {
   try { resetGlobalErrorHandlers() } catch {}
   try { resetAutoInstrumentations() } catch {}
   try { resetSignalHandlers() } catch {}
+  try { resetBeforeExitFlushHandler() } catch {}
   // Do not await resets that might themselves block on a stuck component;
   // kick them off so worker threads and storage timers still tear down.
   try { void TransportRouter.reset().catch(() => undefined) } catch {}
@@ -96,10 +106,12 @@ function disableTelemetryAfterActivationTimeout(): void {
   try { LimitsEngine.reset() } catch {}
   try { SecurityScrubber.reset() } catch {}
   try { ConfigManager.reset() } catch {}
+  try { client.clearExtensions() } catch {}
   try { client.clearConfig() } catch {}
   if (client.getState() !== 'stopping' && client.getState() !== 'stopped') {
     try { client.setState('disabled') } catch {}
   }
+  try { client.setDisabledReason('disabled: activation-timeout') } catch {}
 }
 
 /**
@@ -246,6 +258,7 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
     logMissingIngestOriginOnce(msg => logger.error(msg))
     TransportRouter.getInstance()?.disable()
     try { client.setState('disabled') } catch {}
+    try { client.setDisabledReason('disabled: missing-origin') } catch {}
     return undefined
   }
   const coldBootstrap = await prepareBootstrap(stopped)
@@ -264,6 +277,7 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
 
   const overallTimeoutMs = budgetMs ?? options.initTimeoutMs ?? 3_000
   let timeoutTimer: NodeJS.Timeout | undefined
+  let initTimedOut = false
 
   try {
     // Startup performs one config operation. Transient failures may use the
@@ -275,11 +289,10 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
       initRetries: options.initRetries,
     })
 
-    let timedOut = false
     const initAbortController = new AbortController()
     const timeoutPromise = new Promise<never>((_, reject) => {
       timeoutTimer = setTimeout(() => {
-        timedOut = true
+        initTimedOut = true
         initAbortController.abort()
         reject(
           new SDKError('Control-plane request timed out', 'NETWORK_ERROR', {
@@ -301,7 +314,7 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
       timeoutTimer = undefined
     }
 
-    const cancelled = () => timedOut || isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped'
+    const cancelled = () => initTimedOut || isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped'
     if (cancelled()) {
       return undefined
     }
@@ -312,6 +325,9 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
     }
     logger.error('Telemetry initialization failed; entering dormant state', { error })
     await enterDormantState(error, options)
+    if (initTimedOut && client.getState() !== 'stopping' && client.getState() !== 'stopped') {
+      try { client.setDisabledReason('disabled: init-timeout') } catch {}
+    }
     return undefined
   } finally {
     if (timeoutTimer) clearTimeout(timeoutTimer)
@@ -383,13 +399,20 @@ export async function activateSDK(
     // the application readiness path.
     const persistedEventsPromise = setupPersistentStorage(options.apiKey, config, options)
 
+    const ownsSingleton = () => client.options === options && (ConfigManager.getCurrent() === manager || ConfigManager.getCurrent() === null)
     const transportRouter = await TransportRouter.initialize(
       config.transport,
       options.apiKey,
       undefined,
       config.limits,
     )
-    if (cancelled()) return undefined
+    if (cancelled()) {
+      try { void transportRouter.shutdown().catch(() => undefined) } catch {}
+      if (TransportRouter.getInstance() === transportRouter) {
+        try { void TransportRouter.reset().catch(() => undefined) } catch {}
+      }
+      return undefined
+    }
     if (config.killswitches.disableTransport || config.killswitches.disableSDK) transportRouter.disable()
 
     killswitchEngine.registerSubsystem('disableTransport', {
@@ -421,7 +444,12 @@ export async function activateSDK(
     eventQueue.configure(config.limits.maxQueueSize)
 
     if (options.plugins?.length) await initializePlugins(options.plugins, config, client.metadata)
-    if (cancelled()) return undefined
+    if (cancelled()) {
+      if (ownsSingleton()) {
+        try { client.clearExtensions() } catch {}
+      }
+      return undefined
+    }
     const eventProcessors = options.eventProcessors ?? []
     if (eventProcessors.length > MAX_EVENT_PROCESSORS) {
       logger.warn('Ignoring event processors beyond the configured maximum', {
@@ -463,11 +491,15 @@ export async function activateSDK(
     client.setDetectedResource(sanitizeResourceAttributes(resources))
 
     const startTracing = async (): Promise<void> => {
+      if (cancelled()) return
       const active = manager.getConfig()
       if (active.killswitches.disableTracing) return
       initTracer(active, (client.resource ?? resources) as ResourceAttributes)
       registerAutoInstrumentations()
       await waitForPendingInstrumentations()
+      if (cancelled() && ownsSingleton()) {
+        await stopTracing()
+      }
     }
     const stopTracing = async (): Promise<void> => {
       await shutdownTracer()
@@ -484,6 +516,7 @@ export async function activateSDK(
     })
 
     const startMetrics = (): void => {
+      if (cancelled()) return
       const active = manager.getConfig()
       if (active.killswitches.disableMetrics) return
       otelMetrics.init(
@@ -517,6 +550,7 @@ export async function activateSDK(
     await featureController.register(
       'errors',
       () => {
+        if (cancelled()) return
         const active = manager.getConfig()
         if (!active.killswitches.disableErrors && EntitlementGate.isAllowed('errors')) setupGlobalErrorHandlers()
       },
@@ -533,6 +567,7 @@ export async function activateSDK(
     await featureController.register(
       'logging',
       () => {
+        if (cancelled()) return
         const active = manager.getConfig()
         const subsystem = LoggingSubsystem.initialize(
           active,
@@ -554,6 +589,7 @@ export async function activateSDK(
     await featureController.register(
       'profiling',
       async () => {
+        if (cancelled()) return
         const active = manager.getConfig()
         const subsystem = ProfilingSubsystem.initialize(
           active,
@@ -562,6 +598,12 @@ export async function activateSDK(
         )
         if (!killswitchEngine.isKilled('disableProfiling') && EntitlementGate.isAllowed('profiling')) {
           await subsystem.start()
+          if (cancelled()) {
+            try { await subsystem.stop() } catch {}
+            if (ProfilingSubsystem.getInstance() === subsystem) {
+              try { ProfilingSubsystem.reset() } catch {}
+            }
+          }
         }
       },
       async () => {
@@ -579,7 +621,10 @@ export async function activateSDK(
 
     await featureController.register(
       'crons',
-      () => { CronSubsystem.initialize(event => { processEvent(event) }, client.metadata, manager.getConfig().crons) },
+      () => {
+        if (cancelled()) return
+        CronSubsystem.initialize(event => { processEvent(event) }, client.metadata, manager.getConfig().crons)
+      },
       () => CronSubsystem.reset(),
     )
 
@@ -756,7 +801,7 @@ export async function activateSDK(
     return await Promise.race([activationBody, timeoutPromise])
   } catch (error) {
     if (error === ACTIVATE_TIMEOUT_SENTINEL || activateTimedOut) {
-      disableTelemetryAfterActivationTimeout()
+      disableTelemetryAfterActivationTimeout(manager, options)
       return undefined
     }
     if (cancelled()) return undefined
