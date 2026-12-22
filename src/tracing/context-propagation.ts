@@ -116,7 +116,7 @@ export const headerGetter: TextMapGetter<Record<string, string | string[] | unde
       return Array.isArray(value) ? value[0] : value
     }
     const lowerKey = key.toLowerCase()
-    if (lowerKey in carrier) {
+    if (Object.prototype.hasOwnProperty.call(carrier, lowerKey)) {
       const value = carrier[lowerKey]
       return Array.isArray(value) ? value[0] : value
     }
@@ -133,6 +133,15 @@ export const headerGetter: TextMapGetter<Record<string, string | string[] | unde
 /**
  * Standard setter for injecting headers into an outgoing request.
  */
+function isHexAscii(value: string, expectedLen: number): boolean {
+  if (value.length !== expectedLen) return false
+  for (let i = 0; i < expectedLen; i++) {
+    const c = value.charCodeAt(i)
+    if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102))) return false
+  }
+  return true
+}
+
 export const headerSetter: TextMapSetter<Record<string, string>> = {
   set(carrier, key, value): void {
     if (!carrier || typeof carrier !== 'object') return
@@ -181,8 +190,8 @@ export function extractTraceContext(
       if (
         typeof traceIdCandidate === 'string' &&
         typeof spanIdCandidate === 'string' &&
-        /^[0-9a-f]{32}$/i.test(traceIdCandidate) &&
-        /^[0-9a-f]{16}$/i.test(spanIdCandidate)
+        isHexAscii(traceIdCandidate, 32) &&
+        isHexAscii(spanIdCandidate, 16)
       ) {
         const sampledCandidate = headerGetter.get(headers, LYNKTRACE_SAMPLED_HEADER)
           ?? headerGetter.get(headers, PULSE_SAMPLED_HEADER)

@@ -181,7 +181,7 @@ function convertSpanEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['span
     const parentSpanId = span.parentSpanContext?.spanId
     const start = hrTimeToMs(span.startTime)
     const end = hrTimeToMs(span.endTime)
-    if (parentSpanId) {
+    if (parentSpanId && !getTraceAggregator().isFinalized(ctx.traceId)) {
         spanDurationTracker.recordChildInterval(
             ctx.traceId,
             parentSpanId,
@@ -272,7 +272,9 @@ function spanToEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['spanConte
     let count = 0
     let scalarSize = 0
     let longest = 0
-    for (const key of Object.keys(attrs)) {
+    const isNullProtoAttrs = Object.getPrototypeOf(attrs) === null
+    for (const key in attrs) {
+        if (!isNullProtoAttrs && !Object.prototype.hasOwnProperty.call(attrs, key)) continue
         let value = attrs[key]
         if (value === undefined) continue
         if (!capture.headers && (key.startsWith('http.request.header.') || key.startsWith('http.response.header.'))) continue

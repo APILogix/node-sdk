@@ -90,6 +90,15 @@ export class SamplingEngine {
     return this.decide(requestId, 'requests', route)
   }
 
+  /** Return the effective sampling rate (0..1) for requests on a route without hashing an ID. */
+  getRequestSampleRate(route?: string): number {
+    if (route) {
+      const routeRates = this.findRouteRates(route)
+      if (routeRates && routeRates.requests !== undefined) return routeRates.requests
+    }
+    return this.config.requests
+  }
+
   shouldSampleSpan(spanId: string, route?: string): SamplingDecision {
     return this.decide(spanId, 'spans', route)
   }
