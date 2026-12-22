@@ -23,7 +23,7 @@ import { LimitsEngine } from './limits-engine.js'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
 import { TransportRouter } from '../transport/transport-router.js'
 import { loadTransportClient } from '../transport/connection-manager.js'
-import { closePipelineWorker, warmPipelineWorker } from '../processors/pipeline-dispatch.js'
+import { closePipelineWorker } from '../processors/pipeline-dispatch.js'
 import { SerializationPool } from '../transport/serialization-pool.js'
 import { tenantGovernor } from './tenant-isolation.js'
 import { adaptivePressure } from '../utils/adaptive-pressure.js'
@@ -486,9 +486,6 @@ export async function activateSDK(
 
     const prepareTraffic = !config.killswitches.disableSDK && !config.killswitches.disableTransport &&
       !config.killswitches.disableTracing && (config.features.tracing || config.features.requestCapture)
-    if (prepareTraffic && !options.beforeSend && !client.plugins.length && !client.eventProcessors.length) {
-      warmPipelineWorker(securityScrubber, client.metadata)
-    }
 
     const resources = await context.with(suppressTracing(context.active()), () =>
       detectResourcesAsync(client.metadata.sdkVersion, fetch, {

@@ -44,6 +44,7 @@ export class ProfilingSubsystem {
   private activeHeapProfileKey: string | null = null
   private inspectorSession: unknown = null
   private inspectorAvailable = false
+  private inspectorInitPromise: Promise<boolean> | null = null
   private destroyed = false
 
   // Continuous wall-clock profiling state
@@ -81,58 +82,71 @@ export class ProfilingSubsystem {
 
   async start(): Promise<void> {
     if (this.destroyed || !this.config.enabled) return
-    if (this.inspectorAvailable) {
-      if (this.config.continuous && this.canProfile('cpu')) {
+    // Defer inspector.Session().connect() until profiling actually captures or
+    // continuous profiling starts, avoiding eager V8 inspector overhead when idle.
+    if (this.config.continuous && this.isProfilingAllowed('cpu')) {
+      if (await this.ensureInspectorSession()) {
         await this.startContinuousProfiling()
       }
-      return
     }
-    const logger = getLogger()
-    try {
-      let session: { post: (method: string, params?: unknown) => Promise<unknown>; disconnect: () => void } | null = null
+  }
+
+  private ensureInspectorSession(): Promise<boolean> {
+    if (this.destroyed || !this.config.enabled) return Promise.resolve(false)
+    if (this.inspectorAvailable && this.inspectorSession) return Promise.resolve(true)
+    if (this.inspectorInitPromise) return this.inspectorInitPromise
+
+    let promise!: Promise<boolean>
+    promise = (async (): Promise<boolean> => {
+      const logger = getLogger()
       try {
-        const inspectorPromises = await import('node:inspector/promises')
-        const s = new inspectorPromises.Session()
-        s.connect()
-        session = s as unknown as { post: (method: string, params?: unknown) => Promise<unknown>; disconnect: () => void }
-      } catch {
-        const inspector = await import('node:inspector')
-        const rawSession = new inspector.Session()
-        rawSession.connect()
-        session = {
-          post: (method: string, params?: unknown) => new Promise((resolve, reject) => {
-            if (typeof params === 'object' && params !== null) {
-              rawSession.post(method, params as Record<string, unknown>, (err: Error | null, res: unknown) => {
-                if (err) reject(err)
-                else resolve(res)
-              })
-            } else {
-              rawSession.post(method, (err: Error | null, res: unknown) => {
-                if (err) reject(err)
-                else resolve(res)
-              })
-            }
-          }),
-          disconnect: () => rawSession.disconnect(),
+        let session: { post: (method: string, params?: unknown) => Promise<unknown>; disconnect: () => void } | null = null
+        try {
+          const inspectorPromises = await import('node:inspector/promises')
+          const s = new inspectorPromises.Session()
+          s.connect()
+          session = s as unknown as { post: (method: string, params?: unknown) => Promise<unknown>; disconnect: () => void }
+        } catch {
+          const inspector = await import('node:inspector')
+          const rawSession = new inspector.Session()
+          rawSession.connect()
+          session = {
+            post: (method: string, params?: unknown) => new Promise((resolve, reject) => {
+              if (typeof params === 'object' && params !== null) {
+                rawSession.post(method, params as Record<string, unknown>, (err: Error | null, res: unknown) => {
+                  if (err) reject(err)
+                  else resolve(res)
+                })
+              } else {
+                rawSession.post(method, (err: Error | null, res: unknown) => {
+                  if (err) reject(err)
+                  else resolve(res)
+                })
+              }
+            }),
+            disconnect: () => rawSession.disconnect(),
+          }
         }
-      }
 
-      if (this.destroyed) {
-        try { session.disconnect() } catch {}
-        return
+        if (this.destroyed) {
+          try { session.disconnect() } catch {}
+          return false
+        }
+        this.inspectorSession = session
+        this.inspectorAvailable = true
+        logger.info('[ProfilingSubsystem] Inspector session connected')
+        return true
+      } catch (error) {
+        logger.warn('[ProfilingSubsystem] Failed to initialize inspector', { error })
+        this.inspectorAvailable = false
+        return false
+      } finally {
+        if (this.inspectorInitPromise === promise) this.inspectorInitPromise = null
       }
-      this.inspectorSession = session
-      this.inspectorAvailable = true
-      logger.info('[ProfilingSubsystem] Inspector session connected')
+    })()
 
-      // If continuous wall-clock profiling is enabled by remote config, launch immediately
-      if (!this.destroyed && this.config.continuous && this.canProfile('cpu')) {
-        await this.startContinuousProfiling()
-      }
-    } catch (error) {
-      logger.warn('[ProfilingSubsystem] Failed to initialize inspector', { error })
-      this.inspectorAvailable = false
-    }
+    this.inspectorInitPromise = promise
+    return promise
   }
 
   /**
@@ -140,11 +154,14 @@ export class ProfilingSubsystem {
    * Periodically flushes chunked profiles to the backend ingestion queue.
    */
   async startContinuousProfiling(): Promise<boolean> {
-    if (this.destroyed || !this.config.enabled || !EntitlementGate.isAllowed('profiling') || !this.inspectorAvailable) {
-      return false
-    }
+    if (!this.isProfilingAllowed('cpu')) return false
     if (this.isContinuousRunning) return true
     if (this.continuousStart || this.activeCpuProfileKey !== null) return false
+    if (!this.inspectorAvailable) {
+      if (!(await this.ensureInspectorSession())) return false
+      if (this.isContinuousRunning) return true
+      if (this.continuousStart || this.activeCpuProfileKey !== null) return false
+    }
     const session = this.inspectorSession as { post: (method: string, params?: unknown) => Promise<unknown> } | null
     if (!session) return false
 
@@ -342,9 +359,7 @@ export class ProfilingSubsystem {
   }
 
   async startCpuProfile(traceId?: string, spanId?: string): Promise<boolean> {
-    if (!this.canProfile('cpu')) return false
-    const session = this.inspectorSession as { post: (method: string) => Promise<void> } | null
-    if (!session) return false
+    if (!this.isProfilingAllowed('cpu')) return false
 
     const activeSpan = trace.getActiveSpan()
     const activeSpanContext = activeSpan?.spanContext()
@@ -356,6 +371,13 @@ export class ProfilingSubsystem {
     const key = `cpu:${resolvedTraceId}`
     if (this.activeCpuProfileKey !== null || this.continuousStart) return false
     if (this.activeProfiles.has(key)) return false
+
+    if (!this.inspectorAvailable) {
+      if (!(await this.ensureInspectorSession())) return false
+      if (this.activeCpuProfileKey !== null || this.continuousStart || this.activeProfiles.has(key)) return false
+    }
+    const session = this.inspectorSession as { post: (method: string) => Promise<void> } | null
+    if (!session) return false
 
     // If continuous profiling is active, record the trace association and let continuous profiling track it
     if (this.isContinuousRunning) {
@@ -462,9 +484,7 @@ export class ProfilingSubsystem {
    * Starts a heap allocation profile using the V8 SamplingHeapProfiler.
    */
   async startHeapProfile(traceId?: string, spanId?: string): Promise<boolean> {
-    if (!this.canProfile('heap')) return false
-    const session = this.inspectorSession as { post: (method: string, params?: unknown) => Promise<void> } | null
-    if (!session) return false
+    if (!this.isProfilingAllowed('heap')) return false
 
     const activeSpan = trace.getActiveSpan()
     const activeSpanContext = activeSpan?.spanContext()
@@ -476,6 +496,13 @@ export class ProfilingSubsystem {
     const key = `heap:${resolvedTraceId}`
     if (this.activeHeapProfileKey !== null) return false
     if (this.activeProfiles.has(key)) return false
+
+    if (!this.inspectorAvailable) {
+      if (!(await this.ensureInspectorSession())) return false
+      if (this.activeHeapProfileKey !== null || this.activeProfiles.has(key)) return false
+    }
+    const session = this.inspectorSession as { post: (method: string, params?: unknown) => Promise<void> } | null
+    if (!session) return false
 
     this.activeHeapProfileKey = key
     try {
@@ -565,7 +592,7 @@ export class ProfilingSubsystem {
 
     // Dynamic continuous profiling transition driven by remote config
     if (!prevContinuous && this.config.continuous) {
-      if (this.inspectorAvailable && this.canProfile('cpu')) {
+      if (this.isProfilingAllowed('cpu')) {
         void this.startContinuousProfiling()
       }
     } else if (prevContinuous && !this.config.continuous) {
@@ -601,12 +628,17 @@ export class ProfilingSubsystem {
     }
     this.inspectorSession = null
     this.inspectorAvailable = false
+    this.inspectorInitPromise = null
     getLogger().info('[ProfilingSubsystem] Stopped')
   }
 
-  private canProfile(type: 'cpu' | 'heap'): boolean {
-    if (this.destroyed || !this.config.enabled || !EntitlementGate.isAllowed('profiling') || !this.inspectorAvailable) return false
+  private isProfilingAllowed(type: 'cpu' | 'heap'): boolean {
+    if (this.destroyed || !this.config.enabled || !EntitlementGate.isAllowed('profiling')) return false
     return type === 'cpu' ? this.config.cpu : this.config.heap
+  }
+
+  private canProfile(type: 'cpu' | 'heap'): boolean {
+    return this.isProfilingAllowed(type) && this.inspectorAvailable
   }
 
   private shouldProfile(traceId: string): boolean {
