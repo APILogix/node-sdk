@@ -54,7 +54,7 @@ import { LynkTraceSpan, boundSpanAttributes, type SpanOptions, type SpanLink, ty
 import { getLogger } from '../utils/logger.js'
 import { generateId } from '../utils/uuid.js'
 import type { RemoteConfigResponse } from '../types/config.js'
-import { processFinishedSpan, drainPendingEventProcessing, rememberSpanAttributes } from '../core/event-pipeline.js'
+import { processFinishedSpan, drainPendingEventProcessing, getPipelineHeadroom, rememberSpanAttributes } from '../core/event-pipeline.js'
 import {
     getRequestContext,
     LYNKTRACE_CONTEXT_ATTRIBUTES,
@@ -1577,7 +1577,13 @@ export async function shutdownTracer(): Promise<void> {
 async function flushPendingTracesInChunks(): Promise<void> {
     const aggregator = getTraceAggregator()
     while (aggregator.pendingCount > 0) {
-        if (aggregator.flushBatch(500) === 0) break
+        let headroom = getPipelineHeadroom()
+        if (headroom <= 0) {
+            await drainPendingEventProcessing()
+            headroom = getPipelineHeadroom()
+        }
+        const chunk = Math.min(500, Math.max(1, headroom))
+        if (aggregator.flushBatch(chunk) === 0) break
         await drainPendingEventProcessing()
     }
 }

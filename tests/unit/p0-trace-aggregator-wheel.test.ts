@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { TraceAggregator } from '../../src/tracing/trace-aggregator.js'
+import { client } from '../../src/core/client.js'
+import { ConfigManager } from '../../src/core/config-manager.js'
+import { RemoteConfigClient } from '../../src/core/remote-config-client.js'
+import {
+  drainPendingEventProcessing,
+  enqueueEvent,
+  getPipelineHeadroom,
+  resetEventPipeline,
+} from '../../src/core/event-pipeline.js'
+import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 
 describe('P0-5 TraceAggregator single timer wheel & per-tick finalization cap', () => {
   it('coalesces 100 pending root traces onto a single timer and yields after maxFinalizationsPerTick', async () => {
@@ -142,6 +152,78 @@ describe('P0-5 TraceAggregator single timer wheel & per-tick finalization cap', 
     } finally {
       aggregator.stop()
       aggregator.flushAll()
+    }
+  })
+
+  it('caps backlog catch-up using 50% of remaining event-pipeline headroom with a safe minimum drain', async () => {
+    const remoteClient = new RemoteConfigClient({
+      apiKey: 'test-api-key-1234567890abcdef',
+      baseUrl: 'http://127.0.0.1:8000',
+    })
+    ConfigManager.getInstance().initialize(remoteClient, {
+      ...TEST_REMOTE_CONFIG,
+      killswitches: { ...TEST_REMOTE_CONFIG.killswitches, disableTransport: true },
+    })
+    client.setState('initializing')
+    client.setState('initialized')
+
+    const aggregator = new TraceAggregator({
+      maxPendingTraces: 1200,
+      gracePeriodMs: 10,
+      maxFinalizationDelayMs: 50,
+      maxFinalizationsPerTick: 8,
+    })
+
+    try {
+      const baseTime = Date.now()
+      for (let i = 0; i < 600; i++) {
+        aggregator.addSpan({
+          traceId: `headroom-trace-${i}`,
+          spanId: `root-${i}`,
+          name: 'GET /headroom',
+          startTime: baseTime,
+          endTime: baseTime + 2,
+          duration: 2,
+          status: 'ok',
+          isSampled: false,
+        })
+      }
+
+      // Synchronously occupy 980 of 1,000 pending pipeline slots -> headroom = 20 -> cap = floor(20 * 0.5) = 10.
+      for (let i = 0; i < 980; i++) {
+        assert.equal(enqueueEvent({ type: 'log', eventId: `fill-${i}`, message: 'fill', timestamp: baseTime } as any).accepted, true)
+      }
+      assert.equal(getPipelineHeadroom(), 20)
+
+      const snap = (aggregator as unknown as {
+        scheduled: Map<string, number>
+        drainDueTraces: () => void
+        clearWheelTimers: () => void
+      })
+      snap.clearWheelTimers()
+      const past = performance.now() - 10
+      for (const id of snap.scheduled.keys()) snap.scheduled.set(id, past)
+
+      snap.drainDueTraces()
+      assert.equal(aggregator.pendingCount, 590)
+
+      // Fill 16 more slots -> headroom = 4 -> floor(4 * 0.5) = 2, floored up to safe minDrain = 8.
+      for (let i = 980; i < 996; i++) {
+        assert.equal(enqueueEvent({ type: 'log', eventId: `fill-${i}`, message: 'fill', timestamp: baseTime } as any).accepted, true)
+      }
+      assert.equal(getPipelineHeadroom(), 4)
+      snap.clearWheelTimers()
+      snap.drainDueTraces()
+      assert.equal(aggregator.pendingCount, 582)
+    } finally {
+      aggregator.stop()
+      aggregator.flushAll()
+      await drainPendingEventProcessing(true)
+      resetEventPipeline()
+      if (client.getState() === 'initialized') client.setState('stopping')
+      if (client.getState() === 'stopping') client.setState('stopped')
+      if (client.getState() === 'stopped') client.setState('created')
+      ConfigManager.reset()
     }
   })
 })

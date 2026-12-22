@@ -337,6 +337,11 @@ export function processEvent(rawEvent: SDKEvent | Event): boolean {
   return enqueueEvent(rawEvent).accepted
 }
 
+/** Remaining slots before MAX_PENDING_PIPELINES rejects incoming events. */
+export function getPipelineHeadroom(): number {
+  return Math.max(0, MAX_PENDING_PIPELINES - pendingPipelines.size)
+}
+
 /**
  * Drain in-flight pipeline work to completion.
  * @param rejectNew Whether to reject new incoming events while draining (true during shutdown, false during flush).

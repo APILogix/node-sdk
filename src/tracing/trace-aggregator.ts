@@ -38,7 +38,7 @@
  */
 
 import { getLogger } from '../utils/logger.js'
-import { processEvent, processTraceDocument } from '../core/event-pipeline.js'
+import { getPipelineHeadroom, processEvent, processTraceDocument } from '../core/event-pipeline.js'
 import { SamplingEngine } from '../core/sampling-engine.js'
 import type { EventMetadata } from '../types/event.js'
 import { spanDurationTracker } from './span-duration.js'
@@ -322,13 +322,17 @@ export class TraceAggregator {
     const due: string[] = []
     let hitCap = false
     let minFutureDue = Infinity
-    // Keep normal ticks bounded at maxFinalizationsPerTick, but scale up under
-    // severe backlog (>= 25% of maxPendingTraces) so setImmediate cannot starve
-    // behind sustained ingress and drive pending into maxPendingTraces eviction.
+    // Keep normal ticks bounded at maxFinalizationsPerTick. Under severe
+    // backlog (>= 25% of maxPendingTraces), scale up while leaving 50% of
+    // remaining event-pipeline headroom for live request/span ingress.
     const backlogThreshold = Math.max(this.maxFinalizationsPerTick * 4, Math.floor(this.maxPendingTraces / 4))
-    const effectiveCap = this.scheduled.size >= backlogThreshold
-      ? Math.max(this.maxFinalizationsPerTick, Math.min(256, Math.ceil(this.scheduled.size / 2)))
-      : this.maxFinalizationsPerTick
+    let effectiveCap = this.maxFinalizationsPerTick
+    if (this.scheduled.size >= backlogThreshold) {
+      const targetCap = Math.max(this.maxFinalizationsPerTick, Math.min(256, Math.ceil(this.scheduled.size / 2)))
+      const minDrain = Math.min(8, this.maxFinalizationsPerTick)
+      const headroomCap = Math.floor(getPipelineHeadroom() * 0.5)
+      effectiveCap = Math.min(targetCap, Math.max(minDrain, headroomCap))
+    }
 
     for (const [traceId, dueAt] of this.scheduled) {
       if (dueAt <= now) {
