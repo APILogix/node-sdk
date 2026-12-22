@@ -436,7 +436,7 @@ export class SecurityScrubber {
             hasEqOrColon = true
           } else if (ch === 61) {
             hasEqOrColon = true
-          } else if (ch === 32 || ch === 9 || ch === 10 || ch === 13) {
+          } else if (ch === 32 || ch === 9 || ch === 10 || ch === 11 || ch === 12 || ch === 13 || ch > 127) {
             hasSpace = true
           } else if (ch === 64) {
             hasAt = true
