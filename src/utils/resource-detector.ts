@@ -19,6 +19,10 @@ import { existsSync, readFileSync } from 'node:fs'
 import { open as openFile } from 'node:fs/promises'
 import { SDK_NAME } from '../constants/version.js'
 import { sanitizeResourceAttributes } from './resource-context.js'
+import { hasProxyForTarget } from './proxy.js'
+import { nodeHttpFetch } from '../transport/node-http-client.js'
+
+const NATIVE_FETCH = globalThis.fetch
 import {
   osDetector,
   resourceFromAttributes,
@@ -120,9 +124,16 @@ async function readDmiHint(filename: string, signal: AbortSignal): Promise<strin
 /** Resolve VM/task metadata within one budget, without probing unhinted hosts or serverless runtimes. */
 export async function detectResourcesAsync(
   sdkVersion: string,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl?: typeof fetch,
   options: MetadataDetectionOptions = {},
 ): Promise<ResourceAttributes> {
+  const effectiveFetch: typeof fetch = fetchImpl ?? (
+    globalThis.fetch !== NATIVE_FETCH
+      ? globalThis.fetch
+      : (input, reqInit) => hasProxyForTarget(String(input))
+          ? globalThis.fetch(input, reqInit)
+          : nodeHttpFetch(input, reqInit)
+  )
   const resource = detectResources(sdkVersion)
   const serverless = detectServerlessEnvironment()
   const isCloudRun = Boolean(process.env.K_SERVICE)
@@ -142,7 +153,7 @@ export async function detectResourcesAsync(
   }
   const requestText = async (url: string, init: RequestInit = {}, maxBytes = 65_536): Promise<string | null> => {
     if (controller.signal.aborted) return null
-    const response = await fetchImpl(url, { ...init, signal: controller.signal, redirect: 'error' })
+    const response = await effectiveFetch(url, { ...init, signal: controller.signal, redirect: 'error' })
     if (!response.ok || (provider === 'gcp' && response.headers.get('metadata-flavor') !== 'Google')) return null
     const reader = response.body?.getReader()
     if (!reader) return null

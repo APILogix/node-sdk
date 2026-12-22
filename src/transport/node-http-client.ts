@@ -14,7 +14,7 @@ export interface NodeHttpAgents {
 export interface NodeHttpRequestInit {
   readonly method: string
   readonly headers: Record<string, string>
-  readonly body: Uint8Array
+  readonly body?: Uint8Array | undefined
   readonly signal?: AbortSignal | undefined
   readonly keepAlive?: boolean | undefined
 }
@@ -64,9 +64,14 @@ function executeOnce(
       ? false
       : (isHttps ? agents?.https : agents?.http) ?? false
 
-    const headers: http.OutgoingHttpHeaders = {
-      ...init.headers,
-      'Content-Length': String(init.body.byteLength),
+    const method = (init.method || 'GET').toUpperCase()
+    const hasBody = init.body !== undefined && init.body.byteLength > 0
+    const headers: http.OutgoingHttpHeaders = { ...init.headers }
+    const hasContentLength = Object.keys(headers).some(k => k.toLowerCase() === 'content-length')
+    if (hasBody) {
+      if (!hasContentLength) headers['Content-Length'] = String(init.body!.byteLength)
+    } else if (method !== 'GET' && method !== 'HEAD') {
+      if (!hasContentLength) headers['Content-Length'] = '0'
     }
 
     let settled = false
@@ -97,7 +102,7 @@ function executeOnce(
         hostname: parsed.hostname,
         port: parsed.port || undefined,
         path: `${parsed.pathname}${parsed.search}`,
-        method: init.method,
+        method,
         headers,
         agent,
       },
@@ -175,7 +180,11 @@ function executeOnce(
       fail(wrapped)
     })
 
-    req.end(init.body)
+    if (hasBody) {
+      req.end(init.body)
+    } else {
+      req.end()
+    }
   })
 }
 
@@ -209,4 +218,70 @@ export function sendNodeHttpRequest(
     }
     throw new Error('Unreachable transport retry state')
   })
+}
+
+function toHeaderRecord(input?: HeadersInit): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!input) return out
+  if (input instanceof Headers) {
+    input.forEach((value, key) => { out[key] = value })
+    return out
+  }
+  if (Array.isArray(input)) {
+    for (const pair of input) {
+      const [key, value] = pair
+      if (key !== undefined && value !== undefined) out[String(key)] = String(value)
+    }
+    return out
+  }
+  for (const [key, value] of Object.entries(input)) {
+    if (value !== undefined) out[key] = String(value)
+  }
+  return out
+}
+
+function toBodyBytes(body: BodyInit | null | undefined): Uint8Array | undefined {
+  if (body === undefined || body === null) return undefined
+  if (typeof body === 'string') return Buffer.from(body, 'utf8')
+  if (body instanceof Uint8Array) return body
+  if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+  if (body instanceof ArrayBuffer) return new Uint8Array(body)
+  throw new TypeError('Unsupported request body type for node:http fetch adapter')
+}
+
+/**
+ * Lightweight `fetch`-compatible adapter backed by `node:http` / `node:https`.
+ * Avoids triggering Node's built-in `globalThis.fetch` (`undici` + `llhttp` WASM)
+ * for one-shot control-plane and cloud metadata calls.
+ */
+export async function nodeHttpFetch(
+  input: Parameters<typeof fetch>[0],
+  init?: RequestInit,
+): Promise<Response> {
+  const url = typeof input === 'string'
+    ? input
+    : input instanceof URL
+      ? input.href
+      : input.url
+  const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+  const headers = toHeaderRecord(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+  const body = toBodyBytes(init?.body)
+  const signal = init?.signal ?? undefined
+  const response = await sendNodeHttpRequest(
+    url,
+    {
+      method,
+      headers,
+      body,
+      signal,
+      keepAlive: false,
+    },
+    undefined,
+    0,
+  )
+  if (init?.redirect === 'error' && response.status >= 300 && response.status < 400) {
+    void response.body?.cancel().catch(() => {})
+    throw new TypeError(`Unexpected redirect response (${response.status})`)
+  }
+  return response
 }

@@ -8,8 +8,11 @@ import { validateApiKey } from './api-key.js'
 import { hmacSha256, sha256 } from '../utils/hash.js'
 import { getLogger } from '../utils/logger.js'
 import { isRetryableError } from './retry-classifier.js'
-import { getProxyDispatcher } from '../utils/proxy.js'
+import { getProxyDispatcher, hasProxyForTarget } from '../utils/proxy.js'
+import { nodeHttpFetch } from '../transport/node-http-client.js'
 import { sendWithFallback, validFallback } from '../transport/failover.js'
+
+const NATIVE_FETCH = globalThis.fetch
 
 const CONTROL_PLANE_TIMEOUT_MS = 5_000
 const INIT_TIMEOUT_MS = 10_000
@@ -54,6 +57,7 @@ export class RemoteConfigClient {
   private readonly timeoutMs: number
   private readonly initTimeoutMs: number
   private readonly initRetries: number
+  private readonly hasCustomFetch: boolean
   private readonly fetchImpl: typeof fetch
 
   constructor(options: RemoteConfigClientOptions) {
@@ -71,7 +75,8 @@ export class RemoteConfigClient {
     this.timeoutMs = options.timeoutMs ?? CONTROL_PLANE_TIMEOUT_MS
     this.initTimeoutMs = options.initTimeoutMs ?? options.timeoutMs ?? INIT_TIMEOUT_MS
     this.initRetries = Math.floor(Math.min(MAX_INIT_RETRIES, Math.max(0, options.initRetries ?? DEFAULT_INIT_RETRIES)))
-    this.fetchImpl = options.fetchImpl ?? fetch
+    this.hasCustomFetch = options.fetchImpl !== undefined
+    this.fetchImpl = options.fetchImpl ?? globalThis.fetch
   }
 
   /** Perform the one and only startup request. */
@@ -266,13 +271,25 @@ export class RemoteConfigClient {
 
       // Application metadata, capabilities, versions, and local overrides are
       // not configuration inputs; the backend resolves all policy from the API key.
-      const dispatcher = getProxyDispatcher(url)
+      const currentGlobalFetch = globalThis.fetch
+      const useNodeHttp = !this.hasCustomFetch && currentGlobalFetch === NATIVE_FETCH
+      const sendImpl: typeof fetch = useNodeHttp
+        ? (input, reqInit) => {
+            const target = String(input)
+            if (hasProxyForTarget(target)) {
+              const dispatcher = getProxyDispatcher(target)
+              return currentGlobalFetch(input, { ...reqInit, ...(dispatcher ? { dispatcher } : {}) } as RequestInit)
+            }
+            return nodeHttpFetch(target, reqInit)
+          }
+        : (this.hasCustomFetch ? this.fetchImpl : currentGlobalFetch)
+      const dispatcher = !useNodeHttp ? getProxyDispatcher(url) : undefined
       const response = await Promise.race([deadline, context.with(suppressTracing(context.active()), () => {
         const request = {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Connection': 'keep-alive',
+            ...(useNodeHttp ? {} : { 'Connection': 'keep-alive' }),
             'x-lynktrace-internal': '1',
             'x-pulse-internal': '1',
             'X-API-Key': this.apiKey,
@@ -286,8 +303,8 @@ export class RemoteConfigClient {
           ...(dispatcher ? { dispatcher } : {}),
         } as RequestInit
         return this.secondary
-          ? sendWithFallback(this.fetchImpl, url, this.secondary + CONTROL_PLANE_PATH_PREFIX + path, request, controller.signal, timeoutMs)
-          : this.fetchImpl(url, request)
+          ? sendWithFallback(sendImpl, url, this.secondary + CONTROL_PLANE_PATH_PREFIX + path, request, controller.signal, timeoutMs)
+          : sendImpl(url, request)
       })])
 
       if (response.status === 304) {

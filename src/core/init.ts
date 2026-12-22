@@ -484,7 +484,7 @@ export async function activateSDK(
     void payloadScrubberPromise.catch(() => {})
 
     const resources = await context.with(suppressTracing(context.active()), () =>
-      detectResourcesAsync(client.metadata.sdkVersion, fetch, {
+      detectResourcesAsync(client.metadata.sdkVersion, undefined, {
         enabled: options.resourceDetection?.cloudMetadata !== false && !client.resource?.['cloud.region'],
         timeoutMs: options.resourceDetection?.timeoutMs ?? 300,
       }),
