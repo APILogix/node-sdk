@@ -567,7 +567,16 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
 
     // Step 7.5: Sanitize & scrub PII before plugin/user processors observe the event
     let activeScrubber = SecurityScrubber.getInstance()
-    if (deferred && activeScrubber && canDispatch() && !('extra' in event || 'contexts' in event) &&
+    const inlineFast = Boolean(
+      deferred && activeScrubber && !('extra' in event || 'contexts' in event) &&
+      (labels || !('resource' in event)) &&
+      (
+        (capturedOwned && !!labels && event.type === 'span' && smallSpanScope(event)) ||
+        (event.type === 'request' && isSimpleRequest(event)) ||
+        (event.type === 'trace' && capturedOwned && boundedTrace((event as { rootSpan?: unknown }).rootSpan))
+      )
+    )
+    if (deferred && !inlineFast && activeScrubber && canDispatch() && !('extra' in event || 'contexts' in event) &&
         (labels || !('resource' in event))) {
       const revision = activeScrubber.policyRevision
       const metadata = client.metadata
@@ -593,7 +602,9 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
     }
     if (deferred && !normalizedAtCapture) {
       const prevLevel = event.type === 'log' ? (event as { level?: unknown }).level : undefined
-      event = normalizeEvent(event, client.metadata)
+      event = capturedOwned && labels && event.type === 'span'
+        ? normalizeOwnedSpan(event as unknown as Record<string, unknown>, client.metadata)
+        : normalizeEvent(event, client.metadata)
       if (event.type === 'log' && (event as { level?: unknown }).level !== prevLevel) {
         priorityInvalidated = true
       }
@@ -918,6 +929,22 @@ function canDispatch(): boolean {
 
 // Middleware normally adds a framework tag. Count bounded scalar tags in
 // the small-span allowance without admitting arbitrary user context.
+function isSimpleRequest(event: SDKEvent): boolean {
+  const rec = event as unknown as Record<string, unknown>
+  if (rec['body'] !== undefined) return false
+  const headers = rec['headers']
+  if (headers !== undefined) {
+    if (typeof headers !== 'object' || headers === null) return false
+    for (const _k in headers as Record<string, unknown>) return false
+  }
+  const query = rec['query']
+  if (query !== undefined) {
+    if (typeof query !== 'object' || query === null) return false
+    for (const _k in query as Record<string, unknown>) return false
+  }
+  return true
+}
+
 function smallSpanScope(event: SDKEvent): boolean {
   if ('user' in event) return false
   if (!('tags' in event) || !event.tags) return true
