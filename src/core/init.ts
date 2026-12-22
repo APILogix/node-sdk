@@ -22,7 +22,6 @@ import { FeatureController } from './feature-controller.js'
 import { LimitsEngine } from './limits-engine.js'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
 import { TransportRouter } from '../transport/transport-router.js'
-import { loadTransportClient } from '../transport/connection-manager.js'
 import { closePipelineWorker } from '../processors/pipeline-dispatch.js'
 import { SerializationPool } from '../transport/serialization-pool.js'
 import { tenantGovernor } from './tenant-isolation.js'
@@ -484,9 +483,6 @@ export async function activateSDK(
     const payloadScrubberPromise = configurePayloadScrubber(config)
     void payloadScrubberPromise.catch(() => {})
 
-    const prepareTraffic = !config.killswitches.disableSDK && !config.killswitches.disableTransport &&
-      !config.killswitches.disableTracing && (config.features.tracing || config.features.requestCapture)
-
     const resources = await context.with(suppressTracing(context.active()), () =>
       detectResourcesAsync(client.metadata.sdkVersion, fetch, {
         enabled: options.resourceDetection?.cloudMetadata !== false && !client.resource?.['cloud.region'],
@@ -773,9 +769,6 @@ export async function activateSDK(
 
     const persistedEvents = await persistedEventsPromise
     if (cancelled()) return undefined
-    // Load after instrumentation registration, outside the first POST's
-    // socket deadline. Connections themselves are still lazy.
-    if (prepareTraffic) loadTransportClient()
     registerBeforeExitFlushHandler()
     registerExitPersistenceHandler()
     client.markInitialized()

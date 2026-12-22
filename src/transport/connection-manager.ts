@@ -1,3 +1,5 @@
+import http from 'node:http'
+import https from 'node:https'
 import type { EnterpriseRoute } from './route-registry.js'
 import { createRequire } from 'node:module'
 import type { Agent, Dispatcher, Pool } from 'undici'
@@ -125,6 +127,8 @@ export class ConnectionManager {
   private totalInUse = 0
   private readonly dispatchers = new Map<EnterpriseRoute, ManagedDispatcher>()
   private readonly closingDispatchers = new Map<Promise<void>, ManagedDispatcher>()
+  private nodeHttpAgent: http.Agent | undefined
+  private nodeHttpsAgent: https.Agent | undefined
   private destroyed = false
 
   constructor(private readonly options: ConnectionManagerOptions) {
@@ -209,11 +213,36 @@ export class ConnectionManager {
     return dispatcher
   }
 
+  /** Lazily construct dedicated node:http / node:https agents (never mutates globalAgent). */
+  getNodeAgents(): { http: http.Agent; https: https.Agent } | undefined {
+    if (this.destroyed) return undefined
+    if (!this.nodeHttpAgent || !this.nodeHttpsAgent) {
+      const maxSockets = Math.max(1, this.options.maxTotalConnections)
+      const maxFreeSockets = Math.max(1, Math.min(maxSockets, 32))
+      const timeout = Math.max(1_000, this.options.idleConnectionTimeoutMs)
+      const agentOptions: http.AgentOptions = {
+        keepAlive: true,
+        scheduling: 'lifo',
+        maxSockets,
+        maxFreeSockets,
+        timeout,
+        agentKeepAliveTimeoutBuffer: 1_000,
+      }
+      this.nodeHttpAgent = new http.Agent(agentOptions)
+      this.nodeHttpsAgent = new https.Agent(agentOptions)
+    }
+    return { http: this.nodeHttpAgent, https: this.nodeHttpsAgent }
+  }
+
   /** Stop the pools after the transport has drained its in-flight sends. */
   async shutdown(timeoutMs = 4000): Promise<void> {
     this.destroyed = true
     this.globalSemaphore.dispose()
     for (const sem of this.routeSemaphores.values()) sem.dispose()
+    this.nodeHttpAgent?.destroy()
+    this.nodeHttpsAgent?.destroy()
+    this.nodeHttpAgent = undefined
+    this.nodeHttpsAgent = undefined
     for (const managed of this.dispatchers.values()) this.closeDispatcher(managed)
     this.dispatchers.clear()
     if (this.closingDispatchers.size === 0) return

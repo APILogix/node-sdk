@@ -163,7 +163,7 @@ export class TransportRouter {
   private constructor(
     private transportConfig: TransportRemoteConfig,
     private readonly apiKey: string,
-    private readonly fetchImpl: typeof fetch,
+    private readonly fetchImpl: typeof fetch | undefined,
     limitsConfig: LimitsConfig,
     options?: TransportRouterOptions,
   ) {
@@ -214,7 +214,7 @@ export class TransportRouter {
       TransportRouter.instance = null
     }
     SerializationPool.initialize(1)
-    const router = new TransportRouter(config, apiKey, fetchImpl ?? fetch, limitsConfig, options)
+    const router = new TransportRouter(config, apiKey, fetchImpl, limitsConfig, options)
     router.sendBatch(residual)
     TransportRouter.instance = router
     return router
@@ -618,7 +618,7 @@ export class TransportRouter {
         keepAlive: config.keepAlive,
         retry: config.retry,
         onDrop: info => this.recordDrop(info),
-        fetchImpl: this.fetchImpl,
+        ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
       })
       queues.set(route, queue)
       batchManagers.set(route, manager)

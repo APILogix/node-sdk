@@ -24,8 +24,9 @@ import { client } from '../core/client.js'
 import { detectResources } from '../utils/resource-detector.js'
 import { invokeAsyncHook } from '../utils/observe-async-result.js'
 import { sanitizeResourceAttributes, type ResourceValue } from '../utils/resource-context.js'
-import { getProxyDispatcher } from '../utils/proxy.js'
+import { getProxyDispatcher, hasProxyForTarget } from '../utils/proxy.js'
 import { sendWithFallback } from './failover.js'
+import { sendNodeHttpRequest } from './node-http-client.js'
 import { encodeWire, prepareScrubbedBatch, restoreEvent } from './wire-snapshot.js'
 import { SAFETY_CEILINGS } from '../constants/limits.js'
 
@@ -240,8 +241,10 @@ export class BatchManager {
   private readonly maxBatchBytes: number
   private readonly maxDeferredBatchSize: number
   private readonly fetchImpl: typeof fetch
+  private readonly hasCustomFetch: boolean
 
   constructor(private readonly options: BatchManagerOptions) {
+    this.hasCustomFetch = options.fetchImpl !== undefined
     this.fetchImpl = options.fetchImpl ?? fetch
     const fallbackBytes = Math.max(1, Math.min(options.maxPayloadBytes - 1, Math.floor(options.maxPayloadBytes * 0.9)))
     this.maxBatchBytes = options.maxBatchBytes !== undefined
@@ -805,8 +808,33 @@ export class BatchManager {
           compression: compressionAlgo,
         })
 
-        const dispatcher = getProxyDispatcher(this.options.definition.url)
-          ?? this.options.connectionManager.getDispatcher?.(this.options.route)
+        const { url, fallbackUrl } = this.options.definition
+        const useNodeHttp = !this.hasCustomFetch
+        const sendImpl: typeof fetch = useNodeHttp
+          ? (input, reqInit) => {
+              const target = String(input)
+              if (hasProxyForTarget(target)) {
+                const dispatcher = getProxyDispatcher(target)
+                return this.fetchImpl(input, { ...reqInit, ...(dispatcher ? { dispatcher } : {}) } as RequestInit)
+              }
+              return sendNodeHttpRequest(
+                target,
+                {
+                  method: reqInit?.method ?? this.options.definition.method,
+                  headers,
+                  body: requestBody,
+                  signal: reqInit?.signal ?? controller.signal,
+                  keepAlive: this.options.keepAlive,
+                },
+                this.options.connectionManager.getNodeAgents?.(),
+                this.options.socketTimeoutMs,
+              )
+            }
+          : this.fetchImpl
+
+        const dispatcher = !useNodeHttp
+          ? (getProxyDispatcher(url) ?? this.options.connectionManager.getDispatcher?.(this.options.route))
+          : undefined
         const request = {
           method: this.options.definition.method,
           headers,
@@ -815,12 +843,11 @@ export class BatchManager {
           redirect: 'manual',
           ...(dispatcher ? { dispatcher } : {}),
         } as RequestInit
-        const { url, fallbackUrl } = this.options.definition
         const response = await otelContext.with(suppressTracing(otelContext.active()), () =>
           fallbackUrl
-            ? sendWithFallback(this.fetchImpl, url, fallbackUrl, request, controller.signal,
+            ? sendWithFallback(sendImpl, url, fallbackUrl, request, controller.signal,
               Math.min(this.options.socketTimeoutMs, deadline === undefined ? Infinity : Math.max(1, deadline - Date.now())), events.length)
-            : this.fetchImpl(url, request)
+            : sendImpl(url, request)
         )
 
         const latency = Date.now() - startedAt
