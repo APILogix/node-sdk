@@ -4,17 +4,38 @@ import { gzip as gzipCb, brotliCompress as brotliCb, constants } from 'zlib'
 const gzipAsync = promisify(gzipCb)
 const brotliAsync = promisify(brotliCb)
 
+const MAX_CONCURRENT_GZIP = 2
+let activeGzipCalls = 0
+const gzipWaiters: Array<() => void> = []
+
+export function getGzipConcurrencyState(): { active: number; queued: number; max: number } {
+  return { active: activeGzipCalls, queued: gzipWaiters.length, max: MAX_CONCURRENT_GZIP }
+}
+
 export type CompressionAlgorithm = 'gzip' | 'brotli' | 'none'
 
 /**
  * Compresses a buffer using gzip.
- * Uses Z_BEST_SPEED for minimal latency in hot paths.
+ * Uses Z_BEST_SPEED for minimal latency in hot paths and caps concurrent
+ * libuv jobs so telemetry compression cannot starve other threadpool work.
  */
 export async function compressGzip(data: Buffer): Promise<Buffer> {
-  // Each output chunk requires another libuv completion. Allow a typical
-  // telemetry batch to finish in one pass even when the loop is busy.
-  const chunkSize = Math.max(16_384, Math.min(262_144, Math.ceil(data.length / 4)))
-  return gzipAsync(data, { level: constants.Z_BEST_SPEED, chunkSize }) as Promise<Buffer>
+  if (activeGzipCalls >= MAX_CONCURRENT_GZIP) {
+    await new Promise<void>(resolve => {
+      gzipWaiters.push(resolve)
+    })
+  }
+  activeGzipCalls++
+  try {
+    // Each output chunk requires another libuv completion. Allow a typical
+    // telemetry batch to finish in one pass even when the loop is busy.
+    const chunkSize = Math.max(16_384, Math.min(262_144, Math.ceil(data.length / 4)))
+    return await gzipAsync(data, { level: constants.Z_BEST_SPEED, chunkSize }) as Buffer
+  } finally {
+    activeGzipCalls--
+    const next = gzipWaiters.shift()
+    if (next) next()
+  }
 }
 
 /**

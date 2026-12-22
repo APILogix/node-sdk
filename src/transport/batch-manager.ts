@@ -23,13 +23,37 @@ import { generateId } from '../utils/uuid.js'
 import { client } from '../core/client.js'
 import { detectResources } from '../utils/resource-detector.js'
 import { invokeAsyncHook } from '../utils/observe-async-result.js'
-import { sanitizeResourceAttributes } from '../utils/resource-context.js'
+import { sanitizeResourceAttributes, type ResourceValue } from '../utils/resource-context.js'
 import { getProxyDispatcher } from '../utils/proxy.js'
 import { sendWithFallback } from './failover.js'
 import { encodeWire, prepareScrubbedBatch, restoreEvent } from './wire-snapshot.js'
 import { SAFETY_CEILINGS } from '../constants/limits.js'
 
 const WORKER_SERIALIZATION_THRESHOLD_BYTES = 50 * 1024 // 50KB
+
+let cachedResourceInput: unknown
+let cachedResourceScrubber: SecurityScrubber | null | undefined
+let cachedResourceRevision = -1
+let cachedResourceValue: Readonly<Record<string, ResourceValue>> | undefined
+
+function getCachedResourceAttributes(scrubber: SecurityScrubber | null): Readonly<Record<string, ResourceValue>> {
+  const raw = client.resource ?? detectResources(client.metadata.sdkVersion)
+  const revision = scrubber ? scrubber.policyRevision : -1
+  if (
+    cachedResourceValue &&
+    raw === cachedResourceInput &&
+    scrubber === cachedResourceScrubber &&
+    revision === cachedResourceRevision
+  ) {
+    return cachedResourceValue
+  }
+  const sanitized = Object.freeze(sanitizeResourceAttributes(raw, scrubber))
+  cachedResourceInput = raw
+  cachedResourceScrubber = scrubber
+  cachedResourceRevision = revision
+  cachedResourceValue = sanitized
+  return sanitized
+}
 
 export type FlushReason = 'size' | 'bytes' | 'timer' | 'shutdown' | 'immediate' | 'other'
 export type FlushReasonCounts = Record<FlushReason, number>
@@ -567,7 +591,7 @@ export class BatchManager {
         const shouldOffload = Boolean(pool && (this.options.route === 'profiles' || events.length > 5 || estimatedBytes >= offloadThreshold))
 
         // Attach detected resource attributes to batch envelope, omitting undefined values
-        const resource = sanitizeResourceAttributes(client.resource ?? detectResources(client.metadata.sdkVersion), scrubber)
+        const resource = getCachedResourceAttributes(scrubber)
 
         const prepared = scrubber && prepareScrubbedBatch(events, scrubber, this.options.route, resource)
         if (!prepared) for (const event of events) restoreEvent(event)
