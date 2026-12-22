@@ -96,8 +96,8 @@ export class ProfilingSubsystem {
     if (this.inspectorAvailable && this.inspectorSession) return Promise.resolve(true)
     if (this.inspectorInitPromise) return this.inspectorInitPromise
 
-    let promise!: Promise<boolean>
-    promise = (async (): Promise<boolean> => {
+    const ref: { p: Promise<boolean> | null } = { p: null }
+    const promise = (async (): Promise<boolean> => {
       const logger = getLogger()
       try {
         let session: { post: (method: string, params?: unknown) => Promise<unknown>; disconnect: () => void } | null = null
@@ -141,10 +141,11 @@ export class ProfilingSubsystem {
         this.inspectorAvailable = false
         return false
       } finally {
-        if (this.inspectorInitPromise === promise) this.inspectorInitPromise = null
+        if (this.inspectorInitPromise === ref.p) this.inspectorInitPromise = null
       }
     })()
 
+    ref.p = promise
     this.inspectorInitPromise = promise
     return promise
   }
