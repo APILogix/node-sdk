@@ -1,0 +1,6 @@
+=== Phase 2b Stub-Floor Calibration (2026-12-19T08:11:15.921Z) ===
+Node: v26.15.1, WT_ROOT: C:\Users\vikas\AppData\Local\Temp\sdk-wt\be13483
+capture-otel @ 1000: valid=5/5 | OFF=999.6 RPS, 2.11ms, 9.7%, 64.7MiB | ON=999.3 RPS, 3.72ms, 19.3%, 131.8MiB | OVH thr=0.03%, p95=+1.61ms, cpu=+9.58pp (+128.3 us/req), mem=+67.06MiB
+capture-otel @ sat: valid=5/5 | OFF=11106.3 RPS, 26.29ms, 74.7%, 72.1MiB | ON=7004.5 RPS, 51.93ms, 100.9%, 175.7MiB | OVH thr=36.93%, p95=+25.64ms, cpu=+26.13pp (+77.5 us/req), mem=+103.60MiB
+post-otel @ 1000: valid=5/5 | OFF=999.4 RPS, 1.87ms, 6.1%, 63.9MiB | ON=999.6 RPS, 3.44ms, 27.0%, 139.9MiB | OVH thr=-0.02%, p95=+1.56ms, cpu=+20.91pp (+231.3 us/req), mem=+76.05MiB
+post-otel @ sat: valid=5/5 | OFF=12222.9 RPS, 23.57ms, 75.9%, 72.7MiB | ON=7391.5 RPS, 49.30ms, 109.3%, 202.1MiB | OVH thr=39.53%, p95=+25.73ms, cpu=+33.31pp (+85.3 us/req), mem=+129.46MiB

@@ -1,0 +1,13 @@
+diff --git "a/C:\\Users\\vikas\\AppData\\Local\\Temp\\sdk-wt\\be13483\\dist\\processors\\pipeline-dispatch.js" "b/C:\\Users\\vikas\\OneDrive\\Desktop\\APITOOLSDK\\sdk-node\\scratch\\diag\\variants\\no-worker\\dist\\processors\\pipeline-dispatch.js"
+index de1a665..a4120ef 100644
+--- "a/C:\\Users\\vikas\\AppData\\Local\\Temp\\sdk-wt\\be13483\\dist\\processors\\pipeline-dispatch.js"
++++ "b/C:\\Users\\vikas\\OneDrive\\Desktop\\APITOOLSDK\\sdk-node\\scratch\\diag\\variants\\no-worker\\dist\\processors\\pipeline-dispatch.js"
+@@ -99,6 +99,8 @@ function send(group) {
+ // Leave capacity for ordinary admission and fall back locally under pressure.
+ // The caller retains the bounded input until the job has settled.
+ export function dispatchPipeline(input, metadata, policy, smallOwnedSpan = false) {
++    local++;
++    return undefined;
+     // Standalone span bursts otherwise consume every dispatch slot before the
+     // corresponding requests and trace trees arrive. Keep the original limit
+     // for all general payloads, including all caller-supplied spans.

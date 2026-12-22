@@ -1,0 +1,17 @@
+{
+  "reqs": 5000,
+  "events": 25000,
+  "wallMs": 2671.62,
+  "scavengeCount": 69,
+  "scavengeMs": 98.83,
+  "markCompactCount": 0,
+  "markCompactMs": 0,
+  "totalGcPauseMs": 98.83,
+  "freedMiB": 128.8,
+  "freedKiBPerReq": 26.38,
+  "scavengesPer1kReq": 13.8,
+  "impliedAllocMiBPerSecAt1k": 25.8,
+  "impliedAllocMiBPerSecAt5k": 128.8,
+  "gcOverheadPctOfWorkerWall": 3.7,
+  "note": "Worker-only normalize+scrub+stringify; steady-state semi-space freed 1.9 MiB per scavenge (note: live heap stayed flat at 7.2 MiB!). High CPU contention stretched wallMs to 2.67s, so gcOverheadPct uses wallMs as upper-bound context."
+}

@@ -54,7 +54,8 @@ import { errorDeduplicator, traceDeduplicator } from '../processors/deduplicator
 import { sourceMapResolver } from '../processors/source-map-resolver.js'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
 import { receiveWorkerEvent, rememberScrubbed } from '../transport/wire-snapshot.js'
-import { dispatchPipeline, closePipelineWorker, pipelineStats } from '../processors/pipeline-dispatch.js'
+import { dispatchWire, closePipelineWorker, pipelineStats } from '../processors/pipeline-dispatch.js'
+import type { WireFragment } from '../transport/wire-snapshot.js'
 import { attachSourceContext } from '../processors/source-context.js'
 import { applyScopeToEvent } from './scope.js'
 import { loadShedder } from '../transport/load-shedder.js'
@@ -571,7 +572,7 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
       const revision = activeScrubber.policyRevision
       const metadata = client.metadata
       const base = client.resource
-      const work = dispatchPipeline({ event, labels: labels ? providerLabels(labels, activeScrubber) : undefined },
+      const work = dispatchWire({ event, labels: labels ? providerLabels(labels, activeScrubber) : undefined },
         metadata, activeScrubber, capturedOwned && !!labels && smallSpanScope(event))
       if (work) {
         const json = await work
@@ -809,7 +810,7 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
 function routeProcessed(
   event: SDKEvent,
   activeScrubber: SecurityScrubber | null,
-  serialized?: string,
+  serialized?: WireFragment,
   cachedPriority?: TelemetryPriority,
   priorPriority?: TelemetryPriority,
 ): boolean {

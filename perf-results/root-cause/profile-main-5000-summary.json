@@ -1,0 +1,300 @@
+{
+  "rate": 5000,
+  "ok": 9990,
+  "rps": 645.6481001087267,
+  "durMs": 15472.824900000001,
+  "procCpuUs": 21157000,
+  "mainThreadCpuUs": 14610000,
+  "totalHits": 9489,
+  "topCpu": [
+    {
+      "fn": "writeUtf8String @ native:0",
+      "hits": 861,
+      "pct": 9.07366424280746
+    },
+    {
+      "fn": "(garbage collector) @ native:0",
+      "hits": 494,
+      "pct": 5.2060280324586365
+    },
+    {
+      "fn": "rememberScrubbed @ wire-snapshot.js:51",
+      "hits": 271,
+      "pct": 2.8559384550532196
+    },
+    {
+      "fn": "patched @ instrumentation.js:122",
+      "hits": 234,
+      "pct": 2.466013278533038
+    },
+    {
+      "fn": "(idle) @ native:0",
+      "hits": 216,
+      "pct": 2.276319949415112
+    },
+    {
+      "fn": "postMessage @ worker:468",
+      "hits": 184,
+      "pct": 1.939087364316577
+    },
+    {
+      "fn": "scrubValueWithBudget @ security-scrubber.js:322",
+      "hits": 180,
+      "pct": 1.8969332911792602
+    },
+    {
+      "fn": "AsyncContextFrame @ async_context_frame:43",
+      "hits": 161,
+      "pct": 1.696701443777005
+    },
+    {
+      "fn": "BaseContext @ context.js:29",
+      "hits": 160,
+      "pct": 1.6861629254926755
+    },
+    {
+      "fn": "spanToEvent @ tracer.js:155",
+      "hits": 153,
+      "pct": 1.6123932975023711
+    },
+    {
+      "fn": "markFinalized @ trace-aggregator.js:90",
+      "hits": 145,
+      "pct": 1.5280851512277374
+    },
+    {
+      "fn": "captureOwned @ event-pipeline.js:332",
+      "hits": 141,
+      "pct": 1.4859310780904205
+    },
+    {
+      "fn": "boundedSpan @ event-pipeline.js:790",
+      "hits": 121,
+      "pct": 1.275160712403836
+    },
+    {
+      "fn": "scrubPiiInString @ security-scrubber.js:652",
+      "hits": 120,
+      "pct": 1.2646221941195068
+    },
+    {
+      "fn": "admitEvent @ event-pipeline.js:137",
+      "hits": 113,
+      "pct": 1.1908525661292022
+    },
+    {
+      "fn": "handle @ application.js:152",
+      "hits": 107,
+      "pct": 1.1276214564232268
+    },
+    {
+      "fn": "lynktraceExpressMiddleware @ express.js:191",
+      "hits": 105,
+      "pct": 1.1065444198545684
+    },
+    {
+      "fn": "processAdmitted @ event-pipeline.js:337",
+      "hits": 103,
+      "pct": 1.08546738328591
+    },
+    {
+      "fn": "(program) @ native:0",
+      "hits": 93,
+      "pct": 0.9800822004426177
+    },
+    {
+      "fn": "set toTemporalInstant @ native:0",
+      "hits": 93,
+      "pct": 0.9800822004426177
+    },
+    {
+      "fn": "generateId @ uuid.js:44",
+      "hits": 86,
+      "pct": 0.9063125724523132
+    },
+    {
+      "fn": "_bindFunction @ AbstractAsyncHooksContextManager.js:32",
+      "hits": 84,
+      "pct": 0.8852355358836548
+    },
+    {
+      "fn": "incomingRequest @ http.js:300",
+      "hits": 82,
+      "pct": 0.8641584993149962
+    },
+    {
+      "fn": "captureCompletion @ express.js:330",
+      "hits": 79,
+      "pct": 0.8325429444620086
+    },
+    {
+      "fn": "isValidHex @ spancontext-utils.js:17",
+      "hits": 79,
+      "pct": 0.8325429444620086
+    },
+    {
+      "fn": "truncateObject @ normalizer.js:306",
+      "hits": 77,
+      "pct": 0.8114659078933502
+    },
+    {
+      "fn": "getIncomingRequestAttributes @ utils.js:513",
+      "hits": 75,
+      "pct": 0.7903888713246918
+    },
+    {
+      "fn": "bind @ event-emitter-patch.js:65",
+      "hits": 74,
+      "pct": 0.7798503530403625
+    },
+    {
+      "fn": "parse @ native:0",
+      "hits": 72,
+      "pct": 0.7587733164717041
+    },
+    {
+      "fn": "sendBatch @ batch-manager.js:248",
+      "hits": 66,
+      "pct": 0.6955422067657288
+    }
+  ],
+  "totalAllocMiB": 1400.594856262207,
+  "allocMiBPerSec": 90.51966045723215,
+  "topAlloc": [
+    {
+      "fn": "next @ native:0",
+      "mib": 98.37318420410156,
+      "pct": 7.02367167523604
+    },
+    {
+      "fn": "join @ native:0",
+      "mib": 95.16443634033203,
+      "pct": 6.794572742777244
+    },
+    {
+      "fn": "byteLengthUtf8 @ node:buffer:911",
+      "mib": 82.73794555664062,
+      "pct": 5.907343239674954
+    },
+    {
+      "fn": "Map @ native:0",
+      "mib": 73.86588287353516,
+      "pct": 5.273893627644926
+    },
+    {
+      "fn": "processAdmitted @ event-pipeline.js:337",
+      "mib": 56.472801208496094,
+      "pct": 4.032058304084172
+    },
+    {
+      "fn": "(V8 API) @ native:0",
+      "mib": 47.028472900390625,
+      "pct": 3.3577499367587547
+    },
+    {
+      "fn": "spanToEvent @ tracer.js:155",
+      "mib": 40.629920959472656,
+      "pct": 2.9009046247608294
+    },
+    {
+      "fn": "admitEvent @ event-pipeline.js:137",
+      "mib": 39.685028076171875,
+      "pct": 2.8334409410927033
+    },
+    {
+      "fn": "generateId @ uuid.js:44",
+      "mib": 34.54790496826172,
+      "pct": 2.466659420730727
+    },
+    {
+      "fn": "routeProcessed @ event-pipeline.js:672",
+      "mib": 28.375991821289062,
+      "pct": 2.0259957184918265
+    },
+    {
+      "fn": "(anon) @ AbstractAsyncHooksContextManager.js:128",
+      "mib": 26.715240478515625,
+      "pct": 1.9074210046587687
+    },
+    {
+      "fn": "_bindEventEmitter @ AbstractAsyncHooksContextManager.js:57",
+      "mib": 23.226707458496094,
+      "pct": 1.6583459060017993
+    },
+    {
+      "fn": "patched @ instrumentation.js:122",
+      "mib": 19.783538818359375,
+      "pct": 1.412509743978074
+    },
+    {
+      "fn": "copyBoundedEventFields @ normalizer.js:458",
+      "mib": 18.93334197998047,
+      "pct": 1.351807190732388
+    },
+    {
+      "fn": "captureOwned @ event-pipeline.js:332",
+      "mib": 18.186126708984375,
+      "pct": 1.2984573395848404
+    },
+    {
+      "fn": "buildTree @ trace-aggregator.js:556",
+      "mib": 17.57105255126953,
+      "pct": 1.2545421306316746
+    },
+    {
+      "fn": "scrub @ security-scrubber.js:170",
+      "mib": 17.305313110351562,
+      "pct": 1.2355688037106296
+    },
+    {
+      "fn": "startSpan @ Tracer.js:42",
+      "mib": 16.877975463867188,
+      "pct": 1.2050576502122639
+    },
+    {
+      "fn": "WeakSet @ native:0",
+      "mib": 15.051727294921875,
+      "pct": 1.0746667551736333
+    },
+    {
+      "fn": "lynktraceExpressMiddleware @ express.js:191",
+      "mib": 14.784324645996094,
+      "pct": 1.0555746781372088
+    },
+    {
+      "fn": "scrubValueWithBudget @ security-scrubber.js:322",
+      "mib": 14.671638488769531,
+      "pct": 1.0475290854575892
+    },
+    {
+      "fn": "captureCompletion @ express.js:330",
+      "mib": 14.000930786132812,
+      "pct": 0.9996417396175045
+    },
+    {
+      "fn": "_bindFunction @ AbstractAsyncHooksContextManager.js:32",
+      "mib": 12.731964111328125,
+      "pct": 0.909039759385248
+    },
+    {
+      "fn": "withContext @ context.js:203",
+      "mib": 12.515335083007812,
+      "pct": 0.8935728292197014
+    },
+    {
+      "fn": "rememberScrubbed @ wire-snapshot.js:51",
+      "mib": 12.274658203125,
+      "pct": 0.8763889249088493
+    }
+  ],
+  "gc": {
+    "scavengeCount": 89,
+    "scavengeMs": 6.26,
+    "markCompactCount": 0,
+    "markCompactMs": 0,
+    "totalPauseMs": 6.26,
+    "pauseMsPerSec": 0.4045802909590219,
+    "freedMiB": 1059.6999999999994,
+    "gcLines": 92
+  }
+}

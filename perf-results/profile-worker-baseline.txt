@@ -1,0 +1,21 @@
+﻿Processed 10000 events (2000 reqs) in 489.4 ms (244.7 us/req, 4087 req/s max worker rate, 7.8 MiB JSON)
+ 17.11%    51  (anon) @ file:///C:/Users/vikas/.gemini/antigravity/brain/9a9cb70a-ade5-4fde-aca1-54da9730cf69/scratch/prof-worker.mjs:0
+ 14.77%    44  scrubValueWithBudget @ dist/processors/security-scrubber.js:302
+ 12.42%    37  scrubPiiInString @ dist/processors/security-scrubber.js:618
+ 10.74%    32  normalizeEvent @ dist/processors/normalizer.js:93
+  9.40%    28  (anon) @ dist/processors/normalizer.js:212
+  6.04%    18  truncateObject @ dist/processors/normalizer.js:269
+  3.69%    11  copyBoundedEventFields @ dist/processors/normalizer.js:388
+  3.69%    11  isIPv6 @ node:internal/net:48
+  2.68%     8  scrub @ dist/processors/security-scrubber.js:158
+  2.35%     7  (garbage collector) @ <native>
+  1.68%     5  RegExp: (?<!\d)(?:\d{4}[-\s]\d{4}[-\s]\d{4}[-\s]\d{1,4}|\d{4}[-\s]\d{6}[-\s]\d{4,5}|\d{13,19})(?!\d) @ <native>
+  1.68%     5  mapSpanTree @ dist/utils/span-tree.js:2
+  1.68%     5  (anon) @ dist/processors/security-scrubber.js:202
+  1.34%     4  (program) @ <native>
+  1.34%     4  scrubUrlQueryString @ dist/processors/security-scrubber.js:522
+  1.34%     4  parse @ <native>
+  1.01%     3  isKeySensitive @ dist/processors/security-scrubber.js:234
+  0.67%     2  compileForInternalLoader @ node:internal/bootstrap/realm:392
+  0.67%     2  (anon) @ dist/processors/security-scrubber.js:654
+  0.67%     2  URL @ node:internal/url:824

@@ -1,0 +1,121 @@
+{
+  "warmupTotalMiB": 68.46,
+  "midTotalMiB": 72.81,
+  "endTotalMiB": 73.97,
+  "topGrown": [
+    {
+      "key": "native:Node / zlib_memory",
+      "dMiB": 1.357,
+      "dCount": 5,
+      "wMiB": 0,
+      "mMiB": 0.271,
+      "eMiB": 1.357
+    },
+    {
+      "key": "array:",
+      "dMiB": 1.308,
+      "dCount": 375,
+      "wMiB": 5.033,
+      "mMiB": 6.464,
+      "eMiB": 6.341
+    },
+    {
+      "key": "native:system / JSArrayBufferData",
+      "dMiB": 0.698,
+      "dCount": 5,
+      "wMiB": 17.217,
+      "mMiB": 17.393,
+      "eMiB": 17.915
+    },
+    {
+      "key": "hidden:system / WeakArrayList",
+      "dMiB": 0.254,
+      "dCount": 199,
+      "wMiB": 0.408,
+      "mMiB": 0.591,
+      "eMiB": 0.662
+    },
+    {
+      "key": "code:",
+      "dMiB": 0.182,
+      "dCount": 96,
+      "wMiB": 1.829,
+      "mMiB": 2.044,
+      "eMiB": 2.011
+    },
+    {
+      "key": "code:system / TrustedByteArray",
+      "dMiB": 0.144,
+      "dCount": 528,
+      "wMiB": 1.604,
+      "mMiB": 1.758,
+      "eMiB": 1.748
+    },
+    {
+      "key": "object:Object",
+      "dMiB": 0.109,
+      "dCount": 1806,
+      "wMiB": 0.949,
+      "mMiB": 1.09,
+      "eMiB": 1.058
+    },
+    {
+      "key": "code:system / ProtectedFixedArray",
+      "dMiB": 0.055,
+      "dCount": 94,
+      "wMiB": 0.491,
+      "mMiB": 0.554,
+      "eMiB": 0.546
+    },
+    {
+      "key": "concatenated string:(concatenated string)",
+      "dMiB": 0.049,
+      "dCount": 1597,
+      "wMiB": 0.521,
+      "mMiB": 0.579,
+      "eMiB": 0.57
+    }
+  ],
+  "topShrunk": [
+    {
+      "key": "concatenated string:(concatenated string)",
+      "dMiB": 0.049,
+      "dCount": 1597,
+      "wMiB": 0.521,
+      "mMiB": 0.579,
+      "eMiB": 0.57
+    },
+    {
+      "key": "code:system / ProtectedFixedArray",
+      "dMiB": 0.055,
+      "dCount": 94,
+      "wMiB": 0.491,
+      "mMiB": 0.554,
+      "eMiB": 0.546
+    },
+    {
+      "key": "object:Object",
+      "dMiB": 0.109,
+      "dCount": 1806,
+      "wMiB": 0.949,
+      "mMiB": 1.09,
+      "eMiB": 1.058
+    },
+    {
+      "key": "code:system / TrustedByteArray",
+      "dMiB": 0.144,
+      "dCount": 528,
+      "wMiB": 1.604,
+      "mMiB": 1.758,
+      "eMiB": 1.748
+    },
+    {
+      "key": "code:",
+      "dMiB": 0.182,
+      "dCount": 96,
+      "wMiB": 1.829,
+      "mMiB": 2.044,
+      "eMiB": 2.011
+    }
+  ]
+}

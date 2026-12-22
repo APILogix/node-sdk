@@ -1,0 +1,10 @@
+=== Phase 2b Stub-Floor Calibration (2026-12-19T07:16:23.840Z) ===
+Node: v26.15.1, WT_ROOT: C:\Users\vikas\AppData\Local\Temp\sdk-wt\be13483
+capture @ 1000: valid=5/5 | OFF=999.3 RPS, 1.90ms, 9.6%, 64.3MiB | ON=999.6 RPS, 1.96ms, 7.0%, 64.7MiB | OVH thr=-0.03%, p95=+0.06ms, cpu=+-2.59pp (+-22.9 us/req), mem=+0.37MiB
+capture @ sat: valid=5/5 | OFF=11330.5 RPS, 25.87ms, 78.5%, 72.1MiB | ON=11516.1 RPS, 25.69ms, 80.9%, 72.5MiB | OVH thr=-1.64%, p95=+-0.18ms, cpu=+2.40pp (+0.1 us/req), mem=+0.49MiB
+capture-otel @ 1000: valid=5/5 | OFF=999.3 RPS, 1.89ms, 8.4%, 64.6MiB | ON=999.2 RPS, 3.29ms, 23.0%, 128.3MiB | OVH thr=0.01%, p95=+1.40ms, cpu=+14.59pp (+146.0 us/req), mem=+63.68MiB
+capture-otel @ sat: valid=5/5 | OFF=12020.3 RPS, 24.11ms, 77.7%, 72.9MiB | ON=7938.1 RPS, 46.53ms, 106.0%, 186.6MiB | OVH thr=33.96%, p95=+22.42ms, cpu=+28.25pp (+68.0 us/req), mem=+113.68MiB
+post @ 1000: valid=5/5 | OFF=999.5 RPS, 1.87ms, 15.2%, 64.5MiB | ON=999.5 RPS, 1.99ms, 12.7%, 76.7MiB | OVH thr=0.00%, p95=+0.12ms, cpu=+-2.49pp (+-18.7 us/req), mem=+12.20MiB
+post @ sat: valid=5/5 | OFF=11799.5 RPS, 24.82ms, 76.1%, 73.2MiB | ON=11458.5 RPS, 25.96ms, 87.0%, 92.7MiB | OVH thr=2.89%, p95=+1.14ms, cpu=+10.94pp (+12.6 us/req), mem=+19.45MiB
+post-otel @ 1000: valid=5/5 | OFF=999.7 RPS, 1.79ms, 9.3%, 64.6MiB | ON=999.5 RPS, 3.52ms, 24.3%, 136.2MiB | OVH thr=0.03%, p95=+1.72ms, cpu=+14.99pp (+152.0 us/req), mem=+71.65MiB
+post-otel @ sat: valid=5/5 | OFF=11275.3 RPS, 25.84ms, 76.1%, 72.6MiB | ON=7093.6 RPS, 55.78ms, 108.4%, 200.5MiB | OVH thr=37.09%, p95=+29.93ms, cpu=+32.23pp (+87.9 us/req), mem=+127.98MiB

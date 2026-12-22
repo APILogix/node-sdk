@@ -1,0 +1,17 @@
+diff --git a/src/transport/batch-manager.ts b/src/transport/batch-manager.ts
+index d5fd266..a9de072 100644
+--- a/src/transport/batch-manager.ts
++++ b/src/transport/batch-manager.ts
+@@ -252,6 +252,12 @@ export class BatchManager {
+ 
+         const batch = this.nextSerializableBatch()
+         if (!batch) break
++        if (this.options.queue.isEmpty()) {
++          this.firstQueuedAt = 0
++          this.clearTimer()
++        } else {
++          this.firstQueuedAt = Date.now()
++        }
+         batchesSent++
+         this.activeSends++
+         this.batched += batch.events.length

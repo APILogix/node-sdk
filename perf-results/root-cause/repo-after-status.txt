@@ -1,0 +1,25 @@
+﻿ M dist-tests/src/core/context.js
+ M dist-tests/src/core/event-pipeline.js
+ M dist-tests/src/core/scope.js
+ M dist-tests/src/instrumentation/express.js
+ M dist-tests/src/processors/normalizer.js
+ M dist-tests/src/processors/security-scrubber.js
+ M dist-tests/src/tracing/span-duration.js
+ M dist-tests/src/tracing/trace-aggregator.js
+ M dist-tests/src/tracing/tracer.js
+ M dist-tests/src/transport/batch-manager.js
+ M dist-tests/src/transport/serialization-pool.js
+ M dist/cjs/core/scope.js
+ M dist/cjs/processors/normalizer.js
+ M dist/cjs/processors/security-scrubber.js
+ M dist/cjs/tracing/tracer.js
+ M dist/cjs/transport/batch-manager.js
+ M dist/core/scope.js
+ M dist/processors/normalizer.js
+ M dist/processors/security-scrubber.js
+ M dist/tracing/tracer.js
+ M dist/transport/batch-manager.js
+ M src/transport/batch-manager.ts
+?? PATCH_LOG.md
+?? perf-results/
+?? scratch/

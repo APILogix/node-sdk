@@ -1,0 +1,68 @@
+﻿=== CPU SELF TIME (9307 samples) ===
+  8.41%    783  writev @ <native>
+  5.48%    510  (garbage collector) @ <native>
+  3.75%    349  (idle) @ <native>
+  2.75%    256  postMessage @ node:internal/worker:470
+  2.34%    218  patched @ node_modules/@opentelemetry/instrumentation-express/build/src/instrumentation.js:122
+  1.98%    184  BaseContext @ node_modules/@opentelemetry/api/build/src/context/context.js:29
+  1.74%    162  rememberScrubbed @ dist/transport/wire-snapshot.js:51
+  1.69%    157  (program) @ <native>
+  1.69%    157  markFinalized @ dist/tracing/trace-aggregator.js:90
+  1.57%    146  scrubValueWithBudget @ dist/processors/security-scrubber.js:302
+  1.50%    140  boundedSpan @ dist/core/event-pipeline.js:790
+  1.38%    128  spanToEvent @ dist/tracing/tracer.js:159
+  1.34%    125  captureOwned @ dist/core/event-pipeline.js:332
+  1.31%    122  AsyncContextFrame @ node:internal/async_context_frame:67
+  1.19%    111  parse @ <native>
+  1.16%    108  set Storage @ <native>
+  1.05%     98  processAdmitted @ dist/core/event-pipeline.js:337
+  1.00%     93  handle @ node_modules/express/lib/application.js:152
+  0.98%     91  _bindFunction @ node_modules/@opentelemetry/context-async-hooks/build/src/AbstractAsyncHooksContextManager.js:32
+  0.97%     90  captureCompletion @ dist/instrumentation/express.js:330
+  0.91%     85  admitEvent @ dist/core/event-pipeline.js:137
+  0.90%     84  getIncomingRequestAttributes @ node_modules/@opentelemetry/instrumentation-http/build/src/utils.js:513
+  0.87%     81  scrubPiiInString @ dist/processors/security-scrubber.js:618
+  0.83%     77  lynktraceExpressMiddleware @ dist/instrumentation/express.js:191
+  0.76%     71  truncateObject @ dist/processors/normalizer.js:269
+  0.74%     69  normalizeEvent @ dist/processors/normalizer.js:93
+  0.73%     68  incomingRequest @ node_modules/@opentelemetry/instrumentation-http/build/src/http.js:300
+  0.68%     63  bind @ dist/instrumentation/event-emitter-patch.js:65
+  0.68%     63  (anon) @ <native>
+  0.58%     54  sendBatch @ dist/transport/batch-manager.js:248
+  0.56%     52  isGlobalOrSystemEmitter @ dist/instrumentation/event-emitter-patch.js:33
+  0.56%     52  setAttribute @ node_modules/@opentelemetry/sdk-trace/build/src/Span.js:80
+  0.55%     51  with @ node_modules/@opentelemetry/context-async-hooks/build/src/AsyncLocalStorageContextManager.js:43
+  0.50%     47  generateId @ dist/utils/uuid.js:44
+  0.50%     47  startSpan @ node_modules/@opentelemetry/sdk-trace/build/src/Tracer.js:42
+
+=== HEAP ALLOCATIONS (total 1622.9 MiB) ===
+  8.14%    132.1 MiB  next @ <native>
+  6.06%     98.3 MiB  Map @ <native>
+  5.34%     86.7 MiB  join @ <native>
+  5.23%     85.0 MiB  createFromString @ node:buffer:508
+  4.20%     68.2 MiB  (V8 API) @ <native>
+  3.84%     62.4 MiB  truncateObject @ dist/processors/normalizer.js:269
+  3.30%     53.5 MiB  processAdmitted @ dist/core/event-pipeline.js:337
+  3.20%     52.0 MiB  scrubValueWithBudget @ dist/processors/security-scrubber.js:302
+  3.07%     49.9 MiB  admitEvent @ dist/core/event-pipeline.js:137
+  2.52%     40.9 MiB  spanToEvent @ dist/tracing/tracer.js:159
+  2.25%     36.5 MiB  copyBoundedEventFields @ dist/processors/normalizer.js:388
+  2.06%     33.5 MiB  generateId @ dist/utils/uuid.js:44
+  1.70%     27.5 MiB  (anon) @ node_modules\@opentelemetry\context-async-hooks\build\src\AbstractAsyncHooksContextManager.js:128
+  1.28%     20.8 MiB  _bindEventEmitter @ node_modules\@opentelemetry\context-async-hooks\build\src\AbstractAsyncHooksContextManager.js:57
+  1.26%     20.5 MiB  patched @ node_modules\@opentelemetry\instrumentation-express\build\src\instrumentation.js:122
+  1.16%     18.9 MiB  routeProcessed @ dist/core/event-pipeline.js:672
+  1.15%     18.6 MiB  set @ <native>
+  1.13%     18.3 MiB  nextTick @ node:internal/process/task_queues:113
+  1.06%     17.3 MiB  keys @ <native>
+  1.04%     16.9 MiB  normalizeEvent @ dist/processors/normalizer.js:93
+  1.01%     16.5 MiB  startSpan @ node_modules\@opentelemetry\sdk-trace\build\src\Tracer.js:42
+  1.00%     16.2 MiB  dispatchPipeline @ dist/processors/pipeline-dispatch.js:101
+  0.96%     15.6 MiB  buildTree @ dist/tracing/trace-aggregator.js:556
+  0.96%     15.5 MiB  lynktraceExpressMiddleware @ dist/instrumentation/express.js:191
+  0.90%     14.6 MiB  applyScopeToEvent @ dist/core/scope.js:396
+  0.82%     13.3 MiB  enforceAttributeLimits @ dist/core/limits-engine.js:40
+  0.78%     12.7 MiB  withContext @ dist/core/context.js:203
+  0.71%     11.5 MiB  contextWrapper @ node_modules\@opentelemetry\context-async-hooks\build\src\AbstractAsyncHooksContextManager.js:34
+  0.69%     11.2 MiB  captureCompletion @ dist/instrumentation/express.js:330
+  0.68%     11.1 MiB  _bindFunction @ node_modules\@opentelemetry\context-async-hooks\build\src\AbstractAsyncHooksContextManager.js:32

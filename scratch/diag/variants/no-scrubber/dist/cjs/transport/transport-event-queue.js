@@ -1,0 +1,362 @@
+"use strict";
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+var transport_event_queue_exports = {};
+__export(transport_event_queue_exports, {
+  MAX_BUFFERED_BYTES_PER_ROUTE: () => MAX_BUFFERED_BYTES_PER_ROUTE,
+  TransportEventQueue: () => TransportEventQueue,
+  estimateEventBytes: () => estimateEventBytes
+});
+module.exports = __toCommonJS(transport_event_queue_exports);
+var import_wire_snapshot = require("./wire-snapshot.js");
+const MAX_BUFFERED_BYTES_PER_ROUTE = 16 * 1024 * 1024;
+const MAX_SINGLE_EVENT_BUFFER_BYTES = 1024 * 1024;
+const EVENT_SIZE_ESTIMATE_NODE_LIMIT = 2e3;
+class InternalRing {
+  constructor(cap) {
+    this.cap = cap;
+    this.buf = new Array(cap);
+  }
+  cap;
+  buf;
+  head = 0;
+  len = 0;
+  get length() {
+    return this.len;
+  }
+  pushBack(item) {
+    const tail = (this.head + this.len) % this.cap;
+    this.buf[tail] = item;
+    this.len++;
+  }
+  pushFront(item) {
+    this.head = (this.head - 1 + this.cap) % this.cap;
+    this.buf[this.head] = item;
+    this.len++;
+  }
+  popFront() {
+    if (this.len === 0) return void 0;
+    const item = this.buf[this.head];
+    this.buf[this.head] = void 0;
+    this.head = (this.head + 1) % this.cap;
+    this.len--;
+    return item;
+  }
+  peekFront() {
+    return this.len === 0 ? void 0 : this.buf[this.head];
+  }
+  clear() {
+    this.buf = new Array(this.cap);
+    this.head = 0;
+    this.len = 0;
+  }
+  values() {
+    const events = [];
+    for (let i = 0; i < this.len; i++) events.push(this.buf[(this.head + i) % this.cap].event);
+    return events;
+  }
+}
+class TransportEventQueue {
+  snapshot() {
+    return [...this.criticalRing.values(), ...this.ordinaryRing.values()].map(import_wire_snapshot.snapshotEventForExit);
+  }
+  route;
+  maxSize;
+  priority;
+  overflowStrategy;
+  criticalReserve;
+  capacity;
+  criticalRing;
+  ordinaryRing;
+  nextTailSeq = 1;
+  nextHeadSeq = 0;
+  bufferedBytes = 0;
+  onDrop;
+  dropped = 0;
+  constructor(options) {
+    if (!Number.isInteger(options.maxSize) || options.maxSize < 1) {
+      throw new RangeError("Transport queue maxSize must be a positive integer");
+    }
+    if (!Number.isInteger(options.criticalReserve) || options.criticalReserve < 0 || options.criticalReserve > options.maxSize) {
+      throw new RangeError("Transport queue criticalReserve must be an integer within queue capacity");
+    }
+    this.route = options.route;
+    this.maxSize = options.maxSize;
+    this.priority = options.priority;
+    this.onDrop = options.onDrop;
+    this.overflowStrategy = options.overflowStrategy;
+    this.capacity = options.maxSize;
+    this.criticalReserve = options.criticalReserve;
+    this.criticalRing = new InternalRing(this.capacity);
+    this.ordinaryRing = new InternalRing(this.capacity);
+  }
+  enqueue(event) {
+    event = (0, import_wire_snapshot.packForQueue)(event);
+    const incomingCritical = isCritical(event);
+    const eventBytes = estimateEventBytes(event);
+    if (eventBytes > MAX_SINGLE_EVENT_BUFFER_BYTES) {
+      this.notifyDrop(event, "event_too_large");
+      return false;
+    }
+    if (this.bufferedBytes + eventBytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
+      if (incomingCritical || this.overflowStrategy === "drop_oldest") {
+        while (this.bufferedBytes + eventBytes > MAX_BUFFERED_BYTES_PER_ROUTE && this.ordinaryRing.length > 0) {
+          const evicted = this.ordinaryRing.popFront();
+          this.bufferedBytes -= evicted.bytes;
+          this.notifyDrop(evicted.event);
+        }
+      }
+      if (this.bufferedBytes + eventBytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
+        this.notifyDrop(event);
+        return false;
+      }
+    }
+    const ordinaryCount = this.ordinaryRing.length;
+    const ordinaryCapacity = this.capacity - this.criticalReserve;
+    const totalCount = this.criticalRing.length + ordinaryCount;
+    if (!incomingCritical && ordinaryCount >= ordinaryCapacity) {
+      if (this.overflowStrategy === "drop_oldest" && ordinaryCapacity > 0 && ordinaryCount > 0) {
+        const evicted = this.ordinaryRing.popFront();
+        this.bufferedBytes -= evicted.bytes;
+        this.ordinaryRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes });
+        this.bufferedBytes += eventBytes;
+        this.notifyDrop(evicted.event);
+        return true;
+      }
+      this.notifyDrop(event);
+      return false;
+    }
+    if (totalCount >= this.capacity) {
+      if ((incomingCritical || this.overflowStrategy === "drop_oldest") && ordinaryCount > 0) {
+        const evicted = this.ordinaryRing.popFront();
+        this.bufferedBytes -= evicted.bytes;
+        if (incomingCritical) {
+          this.criticalRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes });
+        } else {
+          this.ordinaryRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes });
+        }
+        this.bufferedBytes += eventBytes;
+        this.notifyDrop(evicted.event);
+        return true;
+      }
+      this.notifyDrop(event);
+      return false;
+    }
+    if (incomingCritical) {
+      this.criticalRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes });
+    } else {
+      this.ordinaryRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes });
+    }
+    this.bufferedBytes += eventBytes;
+    return true;
+  }
+  /** Internal wire path. Use drain() when returning events to other consumers. */
+  drainForSend(maxEvents) {
+    return this.drain(maxEvents, true);
+  }
+  drain(maxEvents, forSend = false) {
+    const totalCount = this.criticalRing.length + this.ordinaryRing.length;
+    const amount = Math.min(maxEvents, totalCount);
+    if (amount <= 0) return [];
+    const events = new Array(amount);
+    for (let i = 0; i < amount; i++) {
+      const crit = this.criticalRing.peekFront();
+      const ord = this.ordinaryRing.peekFront();
+      if (crit && (!ord || crit.seq < ord.seq)) {
+        const item = this.criticalRing.popFront();
+        events[i] = item.event;
+        this.bufferedBytes -= item.bytes;
+      } else {
+        const item = this.ordinaryRing.popFront();
+        events[i] = item.event;
+        this.bufferedBytes -= item.bytes;
+      }
+    }
+    if (!forSend) for (const event of events) (0, import_wire_snapshot.restoreEvent)(event);
+    return events;
+  }
+  /**
+   * Requeue failed events at the front while preserving critical reserve.
+   * Strict O(k) time with zero full-buffer allocations or array shifts.
+   */
+  requeueFront(events) {
+    if (!events || events.length === 0) return;
+    const ordinaryCapacity = this.capacity - this.criticalReserve;
+    for (let index = events.length - 1; index >= 0; index--) {
+      const event = events[index];
+      if (!event) continue;
+      const bytes = estimateEventBytes(event);
+      if (bytes > MAX_SINGLE_EVENT_BUFFER_BYTES) {
+        this.notifyDrop(event, "event_too_large");
+        continue;
+      }
+      const critical = isCritical(event);
+      if (this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE && critical) {
+        while (this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE && this.ordinaryRing.length > 0) {
+          const evicted = this.ordinaryRing.popFront();
+          this.bufferedBytes -= evicted.bytes;
+          this.notifyDrop(evicted.event);
+        }
+      }
+      const totalCount = this.criticalRing.length + this.ordinaryRing.length;
+      if (!critical) {
+        if (this.ordinaryRing.length >= ordinaryCapacity || totalCount >= this.capacity || this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
+          this.notifyDrop(event);
+          continue;
+        }
+        this.ordinaryRing.pushFront({ event, seq: this.nextHeadSeq--, bytes });
+        this.bufferedBytes += bytes;
+      } else {
+        if (totalCount >= this.capacity) {
+          if (this.ordinaryRing.length > 0) {
+            const evicted = this.ordinaryRing.popFront();
+            this.bufferedBytes -= evicted.bytes;
+            this.notifyDrop(evicted.event);
+            if (this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
+              this.notifyDrop(event);
+              continue;
+            }
+            this.criticalRing.pushFront({ event, seq: this.nextHeadSeq--, bytes });
+            this.bufferedBytes += bytes;
+          } else {
+            this.notifyDrop(event);
+          }
+        } else if (this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
+          this.notifyDrop(event);
+        } else {
+          this.criticalRing.pushFront({ event, seq: this.nextHeadSeq--, bytes });
+          this.bufferedBytes += bytes;
+        }
+      }
+    }
+  }
+  notifyDrop(event, reason = "queue_full") {
+    this.dropped++;
+    try {
+      this.onDrop?.({
+        route: this.route,
+        reason,
+        count: 1,
+        eventType: event.type,
+        eventId: event.eventId,
+        critical: isCritical(event)
+      });
+    } catch {
+    }
+  }
+  getSize() {
+    return this.criticalRing.length + this.ordinaryRing.length;
+  }
+  size() {
+    return this.criticalRing.length + this.ordinaryRing.length;
+  }
+  isEmpty() {
+    return this.size() === 0;
+  }
+  clear() {
+    this.criticalRing.clear();
+    this.ordinaryRing.clear();
+    this.nextTailSeq = 1;
+    this.nextHeadSeq = 0;
+    this.bufferedBytes = 0;
+  }
+  droppedCount() {
+    return this.dropped;
+  }
+}
+function isCritical(event) {
+  if (event.type === "error") {
+    return event.severity === "fatal" || event.classification?.fatal === true;
+  }
+  if (event.type === "log") return event.level === "fatal";
+  return event.type === "cron_checkin" && event.status === "error";
+}
+function estimateEventBytes(event) {
+  try {
+    return (0, import_wire_snapshot.packedBytes)(event) || measureEvent(event);
+  } catch {
+    return MAX_SINGLE_EVENT_BUFFER_BYTES + 1;
+  }
+}
+function measureEvent(event) {
+  const nodeLimit = event.type === "trace" ? 5e4 : EVENT_SIZE_ESTIMATE_NODE_LIMIT;
+  const stack = [event];
+  const seen = /* @__PURE__ */ new WeakSet();
+  let bytes = 64 + (0, import_wire_snapshot.snapshotBytes)(event);
+  let visited = 0;
+  while (stack.length > 0 && visited < nodeLimit && bytes <= MAX_SINGLE_EVENT_BUFFER_BYTES) {
+    const value = stack.pop();
+    visited++;
+    bytes += 32;
+    if (typeof value === "string") {
+      bytes += value.length * 2;
+      continue;
+    }
+    if (typeof value === "number") {
+      bytes += 16;
+      continue;
+    }
+    if (typeof value === "boolean") {
+      bytes += 8;
+      continue;
+    }
+    if (typeof value !== "object" || value === null) continue;
+    if (seen.has(value)) continue;
+    seen.add(value);
+    if (ArrayBuffer.isView(value)) {
+      bytes += value.buffer.byteLength;
+      continue;
+    }
+    if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) {
+      bytes += value.byteLength;
+      continue;
+    }
+    if (Array.isArray(value)) {
+      const limit = Math.min(value.length, event.type === "trace" ? 1e4 : 100);
+      bytes += 24 + limit * 8;
+      if (value.length > limit) bytes += MAX_SINGLE_EVENT_BUFFER_BYTES;
+      for (let index = 0; index < limit; index++) stack.push(value[index]);
+      continue;
+    }
+    let keyCount = 0;
+    for (const key in value) {
+      if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+      if (keyCount >= 100) {
+        bytes += MAX_SINGLE_EVENT_BUFFER_BYTES;
+        break;
+      }
+      keyCount++;
+      bytes += key.length * 2 + 16;
+      try {
+        stack.push(value[key]);
+      } catch {
+        bytes += 64;
+      }
+    }
+  }
+  if (stack.length > 0 || visited >= nodeLimit) {
+    return MAX_SINGLE_EVENT_BUFFER_BYTES + 1;
+  }
+  return Math.ceil(bytes);
+}
+// Annotate the CommonJS export names for ESM import in node:
+0 && (module.exports = {
+  MAX_BUFFERED_BYTES_PER_ROUTE,
+  TransportEventQueue,
+  estimateEventBytes
+});

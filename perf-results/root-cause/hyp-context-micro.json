@@ -1,0 +1,27 @@
+{
+  "wtRoot": "C:\\Users\\vikas\\AppData\\Local\\Temp\\sdk-wt\\be13483",
+  "node": "v26.15.1",
+  "results": [
+    {
+      "label": "double-als-be13483",
+      "n": 20000,
+      "wallUsPerCall": 11.006574999999998,
+      "threadCpuUsPerCall": 5.45
+    },
+    {
+      "label": "single-als-variant",
+      "n": 20000,
+      "wallUsPerCall": 4.046784999999988,
+      "threadCpuUsPerCall": 3.9
+    },
+    {
+      "label": "otel-2x-setValue-plus-with",
+      "n": 20000,
+      "wallUsPerCall": 2.9100349999999935,
+      "threadCpuUsPerCall": 2.35
+    }
+  ],
+  "deltaWallUsPerCall": 6.96,
+  "deltaThreadCpuUsPerCall": 1.55,
+  "note": "Per withContext() call; express.ts + request lifecycle calls withContext multiple times per request."
+}

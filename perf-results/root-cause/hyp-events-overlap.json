@@ -1,0 +1,29 @@
+{
+  "sharedIdenticalKeys": [
+    "attributes",
+    "duration",
+    "endTime",
+    "events",
+    "kind",
+    "links",
+    "name",
+    "spanId",
+    "startTime",
+    "status",
+    "traceId"
+  ],
+  "onlyInStandaloneSpan": [
+    "eventId",
+    "exclusiveDuration",
+    "metadata",
+    "resource",
+    "timestamp",
+    "type"
+  ],
+  "onlyInTraceRootSpan": [
+    "children"
+  ],
+  "spanBytes": 671,
+  "rootSpanBytes": 339,
+  "traceEnvelopeBytes": 697
+}

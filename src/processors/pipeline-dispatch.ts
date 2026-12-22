@@ -2,7 +2,9 @@ import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from '
 import type { PipelineBatch } from './pipeline-worker.js'
 import type { SecurityScrubber } from './security-scrubber.js'
 
-type Finish = (value?: string) => void
+import type { WireFragment } from '../transport/wire-snapshot.js'
+
+type Finish = (value?: WireFragment) => void
 type Settings = { policy: SecurityScrubber; revision: number; metadata: NonNullable<PipelineBatch['config']>['metadata'] }
 type Waiters = { callbacks: Finish[]; reserved: number }
 type Group = Settings & Pick<PipelineBatch, 'events' | 'labels'> & Waiters
@@ -41,7 +43,7 @@ export function closePipelineWorker(): void {
   for (const id of inflight.keys()) settle(id)
 }
 
-function finish(batch: Waiters, results?: (string | null)[]) {
+function finish(batch: Waiters, results?: (WireFragment | null)[]) {
   const { callbacks } = batch
   reserved -= batch.reserved
   pending -= callbacks.length
@@ -54,7 +56,7 @@ function finish(batch: Waiters, results?: (string | null)[]) {
   if (!pending) worker?.unref()
 }
 
-function settle(id: number, results?: (string | null)[]) {
+function settle(id: number, results?: (WireFragment | null)[]) {
   const batch = inflight.get(id)
   if (!batch) return
   clearTimeout(batch.timer)
@@ -68,8 +70,19 @@ function receive({ id, results, bytes }: Reply): void {
   if (!bytes) return settle(id, results)
   const batch = inflight.get(id)
   if (!batch) return
-  const lines = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8').split('\n')
-  settle(id, lines.length === batch.callbacks.length ? lines.map(line => line || null) : undefined)
+  // JSON strings cannot contain an unescaped LF. Split on the wire bytes
+  // and keep each record independent so one slow route cannot pin a whole
+  // worker reply. Avoid decoding and re-encoding every successful event.
+  const lines: (Uint8Array | null)[] = []
+  let start = 0
+  for (let i = 0; i < batch.callbacks.length; i++) {
+    const next = bytes.indexOf(10, start)
+    if ((next === -1) !== (i === batch.callbacks.length - 1)) return settle(id)
+    const end = next === -1 ? bytes.length : next
+    lines.push(end === start ? null : bytes.slice(start, end))
+    start = end + 1
+  }
+  settle(id, lines)
 }
 
 // Under continuous HTTP load a completed worker batch can sit behind an
@@ -106,6 +119,24 @@ function start(): Worker {
   return instance
 }
 
+// Overlap module loading and privacy compilation with SDK activation. Never
+// hold init open, reserve a dispatch slot, or send application data here.
+// Real batches still validate configuration identity and revision.
+export function warmPipelineWorker(policy: SecurityScrubber, metadata: Settings['metadata']): void {
+  if (worker || Date.now() < retryAt) return
+  try {
+    worker = start()
+    worker.unref()
+    worker.postMessage({
+      id: 0, config: { privacy: policy.getPrivacyConfig(), metadata }, events: [], labels: [],
+    } satisfies PipelineBatch)
+    if (Object.isFrozen(metadata)) sent = { policy, revision: policy.policyRevision, metadata }
+  } catch {
+    // Keep the normal lazy start and local fallback available.
+    closePipelineWorker()
+  }
+}
+
 function send(group: Group) {
   if (queued !== group) return
   queued = undefined
@@ -134,8 +165,8 @@ function send(group: Group) {
 
 // Leave capacity for ordinary admission and fall back locally under pressure.
 // The caller retains the bounded input until the job has settled.
-export function dispatchPipeline(input: { event: PipelineBatch['events'][number]; labels?: object | undefined }, metadata: Settings['metadata'],
-  policy: SecurityScrubber, smallOwnedSpan = false): Promise<string | undefined> | undefined {
+export function dispatchWire(input: { event: PipelineBatch['events'][number]; labels?: object | undefined }, metadata: Settings['metadata'],
+  policy: SecurityScrubber, smallOwnedSpan = false): Promise<WireFragment | undefined> | undefined {
   if (pending >= 256 && (!queued || pending - reserved >= MAX_GENERAL_JOBS)) collectReadyBatch()
   // Standalone span bursts otherwise consume every dispatch slot before the
   // corresponding requests and trace trees arrive. Keep the original limit
@@ -158,10 +189,15 @@ export function dispatchPipeline(input: { event: PipelineBatch['events'][number]
     reserved++
     group.reserved++
   }
-  return new Promise<string | undefined>(resolve => {
+  return new Promise<WireFragment | undefined>(resolve => {
     group.events.push(input.event)
     group.labels.push(input.labels)
     group.callbacks.push(resolve)
     if (group.events.length === 64) send(group)
   })
+}
+
+export function dispatchPipeline(...args: Parameters<typeof dispatchWire>): Promise<string | undefined> | undefined {
+  return dispatchWire(...args)?.then(value =>
+    value instanceof Uint8Array ? Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('utf8') : value)
 }

@@ -1,0 +1,56 @@
+=== Phase 0 Environment Gate: initial ===
+Timestamp: 2026-12-19T07:03:20.894Z
+Node: v26.15.1 (x64, win32)
+Worktree: C:\Users\vikas\AppData\Local\Temp\sdk-wt\be13483
+Single-host load gen: YES (load generator runs in parent process on same machine; results are upper bounds)
+OS: Caption                : Microsoft Windows 11 Home Single Language
+Version                : 10.0.26300
+BuildNumber            : 26300
+TotalVisibleMemorySize : 16397508
+FreePhysicalMemory     : 5377456
+CPU: Name                      : 13th Gen Intel(R) Core(TM) i5-13420H
+NumberOfCores             : 8
+NumberOfLogicalProcessors : 12
+MaxClockSpeed             : 2100
+CurrentClockSpeed         : 2100
+LoadPercentage            : 27
+Battery/AC: BatteryStatus            : 2
+EstimatedChargeRemaining : 94
+Power plan: Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)
+Processor Performance (5x1s):
+Path                                                               CookedValue
+----                                                               -----------
+\\vikas\processor information(_total)\% processor performance 92.2413421388479
+\\vikas\processor information(_total)\% processor time        35.1985608713921
+\\vikas\processor information(_total)\% processor performance 91.0209938343448
+\\vikas\processor information(_total)\% processor time        31.6581796982331
+\\vikas\processor information(_total)\% processor performance 91.4701784795824
+\\vikas\processor information(_total)\% processor time        35.0093401227954
+\\vikas\processor information(_total)\% processor performance 91.1177515811886
+\\vikas\processor information(_total)\% processor time        41.8712879521002
+\\vikas\processor information(_total)\% processor performance 98.9042035526054
+\\vikas\processor information(_total)\% processor time        40.0499329178033
+Top 8 CPU processes:
+Name                           Id  CPU_s WS_MiB
+----                           --  ----- ------
+Antigravity                 10004 7690.7  183.9
+msedgewebview2               3356 7433.8  102.9
+OmenCommandCenterBackground 14348   5116  175.2
+Antigravity                 29056 4808.5    435
+msedgewebview2               2800 4671.9     90
+LightStudio-background      14972 4010.3   84.6
+language_server             23208 1325.6  374.3
+chrome                      20748   1022  359.7
+Windows Defender exclusions:
+N/A: Must be an administrator to view exclusions
+Defender scan check (node_modules / spool / temp): NOT VERIFIABLE without Administrator elevation unless listed above.
+
+--- Pre-flight OFF @ 1000 RPS (exit=0) ---
+{"rps":999.2666666666667,"p50":0.8648000000011962,"p95":1.8253999999997177,"p99":2.240400000000591,"cpuPct":18.617882799262908,"mainCpuPct":15.50269897729114,"peakMiB":63.5625,"loopP99":16.293887,"failed":0,"missed":1}
+Gate 1k (P95 < 5 ms, failed=0): PASS (p95=1.83 ms, rps=999.3, failed=0)
+
+--- Pre-flight OFF @ 5000 RPS (exit=0) ---
+{"rps":4996.533333333334,"p50":2.4616000000005442,"p95":5.622299999999996,"p99":7.922599999999875,"cpuPct":24.276317788829335,"mainCpuPct":21.156309760185696,"peakMiB":63.80078125,"loopP99":16.203775,"failed":0,"missed":6}
+Gate 5k (RPS >= 4500, P95 < 15 ms, failed=0): PASS (rps=4996.5, p95=5.62 ms, failed=0)
+
+=== PHASE 0 VERDICT: PASS ===

@@ -1,0 +1,70 @@
+diff --git "a/C:\\Users\\vikas\\AppData\\Local\\Temp\\sdk-wt\\be13483\\dist\\processors\\pipeline-worker.js" "b/C:\\Users\\vikas\\OneDrive\\Desktop\\APITOOLSDK\\sdk-node\\scratch\\diag\\variants\\worker-stats\\dist\\processors\\pipeline-worker.js"
+index 1f31eaa..3ebb6c2 100644
+--- "a/C:\\Users\\vikas\\AppData\\Local\\Temp\\sdk-wt\\be13483\\dist\\processors\\pipeline-worker.js"
++++ "b/C:\\Users\\vikas\\OneDrive\\Desktop\\APITOOLSDK\\sdk-node\\scratch\\diag\\variants\\worker-stats\\dist\\processors\\pipeline-worker.js"
+@@ -4,7 +4,17 @@ import { SecurityScrubber } from './security-scrubber.js';
+ // Messages on one port are FIFO. A replacement worker always receives
+ // configuration in its first batch. Never share a scrubber across revisions.
+ let current;
+-parentPort?.on('message', ({ id, config, events, labels }) => {
++let __wElu0 = performance.eventLoopUtilization();
++let __wCpu0 = typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage() : null;
++let __wProcessed = 0;
++parentPort?.on('message', (msg) => {
++    if (msg && msg.__diagStats) {
++        const elu = performance.eventLoopUtilization(__wElu0);
++        const cpu = __wCpu0 ? process.threadCpuUsage(__wCpu0) : null;
++        parentPort.postMessage({ __diagStatsReply: true, reqId: msg.reqId, processed: __wProcessed, elu, threadCpuUs: cpu ? cpu.user + cpu.system : null });
++        return;
++    }
++    const { id, config, events, labels } = msg;
+     if (config)
+         current = { policy: SecurityScrubber.createIsolated(config.privacy), metadata: config.metadata };
+     if (!current)
+@@ -22,5 +32,6 @@ parentPort?.on('message', ({ id, config, events, labels }) => {
+             return null;
+         }
+     });
++    __wProcessed += events.length;
+     parentPort.postMessage({ id, results });
+ });
+
+diff --git "a/C:\\Users\\vikas\\AppData\\Local\\Temp\\sdk-wt\\be13483\\dist\\processors\\pipeline-dispatch.js" "b/C:\\Users\\vikas\\OneDrive\\Desktop\\APITOOLSDK\\sdk-node\\scratch\\diag\\variants\\worker-stats\\dist\\processors\\pipeline-dispatch.js"
+index de1a665..7117c02 100644
+--- "a/C:\\Users\\vikas\\AppData\\Local\\Temp\\sdk-wt\\be13483\\dist\\processors\\pipeline-dispatch.js"
++++ "b/C:\\Users\\vikas\\OneDrive\\Desktop\\APITOOLSDK\\sdk-node\\scratch\\diag\\variants\\worker-stats\\dist\\processors\\pipeline-dispatch.js"
+@@ -12,7 +12,18 @@ const MAX_GENERAL_JOBS = 1024;
+ const MAX_SMALL_SPANS = 512;
+ let completed = 0;
+ let local = 0;
++let __diagReqSeq = 0;
++const __diagWaiters = new Map();
+ export function pipelineStats() { return { pending, completed, local }; }
++export function __diagWorkerStats() {
++    if (!worker) return Promise.resolve({ processed: 0, elu: null, threadCpuUs: 0 });
++    const reqId = ++__diagReqSeq;
++    return new Promise((resolve) => {
++        const timer = setTimeout(() => { __diagWaiters.delete(reqId); resolve({ processed: 0, elu: null, threadCpuUs: null }); }, 2000);
++        __diagWaiters.set(reqId, (data) => { clearTimeout(timer); resolve(data); });
++        try { worker.postMessage({ __diagStats: true, reqId }); } catch { clearTimeout(timer); __diagWaiters.delete(reqId); resolve({ processed: 0, elu: null, threadCpuUs: null }); }
++    });
++}
+ export function closePipelineWorker() {
+     const current = worker;
+     worker = undefined;
+@@ -62,7 +73,14 @@ function start() {
+     };
+     instance.on('error', fail);
+     instance.once('exit', fail);
+-    instance.on('message', ({ id, results }) => settle(id, results));
++    instance.on('message', (msg) => {
++        if (msg && msg.__diagStatsReply) {
++            const fn = __diagWaiters.get(msg.reqId);
++            if (fn) { __diagWaiters.delete(msg.reqId); fn(msg); }
++            return;
++        }
++        settle(msg.id, msg.results);
++    });
+     return instance;
+ }
+ function send(group) {

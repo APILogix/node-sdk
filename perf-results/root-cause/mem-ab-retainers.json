@@ -1,0 +1,27 @@
+{
+  "bigArrayBufferDataCount": 7,
+  "totalBigMiB": 16.63,
+  "top15BuffersMiB": [
+    16.125,
+    0.125,
+    0.125,
+    0.063,
+    0.063,
+    0.063,
+    0.063
+  ],
+  "topRetainers": [
+    [
+      "object:ArrayBuffer --(internal:backing_store)--> JSArrayBufferData(0.06 MiB)",
+      4
+    ],
+    [
+      "object:ArrayBuffer --(internal:backing_store)--> JSArrayBufferData(0.13 MiB)",
+      2
+    ],
+    [
+      "object:ArrayBuffer --(internal:backing_store)--> JSArrayBufferData(16.13 MiB)",
+      1
+    ]
+  ]
+}

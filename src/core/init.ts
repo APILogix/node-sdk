@@ -22,6 +22,8 @@ import { FeatureController } from './feature-controller.js'
 import { LimitsEngine } from './limits-engine.js'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
 import { TransportRouter } from '../transport/transport-router.js'
+import { loadTransportClient } from '../transport/connection-manager.js'
+import { closePipelineWorker, warmPipelineWorker } from '../processors/pipeline-dispatch.js'
 import { SerializationPool } from '../transport/serialization-pool.js'
 import { tenantGovernor } from './tenant-isolation.js'
 import { adaptivePressure } from '../utils/adaptive-pressure.js'
@@ -81,6 +83,7 @@ function disableTelemetryAfterActivationTimeout(
     if (currentManager !== expectedManager && currentManager !== null) return
   }
   try { BackgroundRecoveryWorker.stop() } catch {}
+  try { closePipelineWorker() } catch {}
   try { tenantGovernor.shutdown() } catch {}
   try { costGovernor.shutdown() } catch {}
   try { cardinalityGovernor.shutdown() } catch {}
@@ -481,6 +484,12 @@ export async function activateSDK(
     const payloadScrubberPromise = configurePayloadScrubber(config)
     void payloadScrubberPromise.catch(() => {})
 
+    const prepareTraffic = !config.killswitches.disableSDK && !config.killswitches.disableTransport &&
+      !config.killswitches.disableTracing && (config.features.tracing || config.features.requestCapture)
+    if (prepareTraffic && !options.beforeSend && !client.plugins.length && !client.eventProcessors.length) {
+      warmPipelineWorker(securityScrubber, client.metadata)
+    }
+
     const resources = await context.with(suppressTracing(context.active()), () =>
       detectResourcesAsync(client.metadata.sdkVersion, fetch, {
         enabled: options.resourceDetection?.cloudMetadata !== false && !client.resource?.['cloud.region'],
@@ -767,6 +776,9 @@ export async function activateSDK(
 
     const persistedEvents = await persistedEventsPromise
     if (cancelled()) return undefined
+    // Load after instrumentation registration, outside the first POST's
+    // socket deadline. Connections themselves are still lazy.
+    if (prepareTraffic) loadTransportClient()
     registerBeforeExitFlushHandler()
     registerExitPersistenceHandler()
     client.markInitialized()
@@ -996,6 +1008,7 @@ function setupPersistentStorage(
 
 async function enterDormantState(_error?: unknown, options?: SDKInitOptions): Promise<void> {
   const logger = getLogger()
+  try { closePipelineWorker() } catch {}
   try { await TransportRouter.reset() } catch {}
   try { FeatureController.reset() } catch {}
   try { KillswitchEngine.reset() } catch {}

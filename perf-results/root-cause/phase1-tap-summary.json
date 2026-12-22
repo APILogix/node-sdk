@@ -1,0 +1,211 @@
+{
+  "unit": {
+    "totals": {
+      "tests": 875,
+      "suites": 233,
+      "pass": 874,
+      "fail": 1,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "durationMs": 212442.0053
+    },
+    "parsedPassed": 874,
+    "parsedFailed": 1,
+    "parsedSkipped": 0,
+    "parsedTodo": 0,
+    "failedItems": [
+      {
+        "kind": "unit",
+        "name": " > selectively excludes disabled libraries with { enabled: true, disabled: [\"redis\", \"bullmq\"] }",
+        "status": "not ok",
+        "directive": null,
+        "durMs": 144.7595,
+        "file": "C:\\\\Users\\\\vikas\\\\AppData\\\\Local\\\\Temp\\\\sdk-wt\\\\be13483\\\\dist-tests\\\\tests\\\\unit\\\\simplified-remote-config.test.js:316:5"
+      }
+    ],
+    "fileCount": 130
+  },
+  "integration": {
+    "totals": {
+      "tests": 107,
+      "suites": 29,
+      "pass": 107,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "durationMs": 170744.7409
+    },
+    "parsedPassed": 107,
+    "parsedFailed": 0,
+    "parsedSkipped": 0,
+    "parsedTodo": 0,
+    "failedItems": [],
+    "fileCount": 25
+  },
+  "combinedPassed": 981,
+  "combinedTests": 982,
+  "slowestTests": [
+    {
+      "kind": "integration",
+      "name": " > reports drops via getDebugState when the queue is saturated",
+      "status": "ok",
+      "directive": null,
+      "durMs": 6962.9645,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": "HTTP Status Enrichment > provides safe manual database span instrumentation via withDbSpan and withDbSpanSync",
+      "status": "ok",
+      "directive": null,
+      "durMs": 6773.1443,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": "Full SDK lifecycle integration > measures Pulse-instrumented server performance and validates overhead delta < 10% / < 5ms with zero event loop lag spikes",
+      "status": "ok",
+      "directive": null,
+      "durMs": 6423.6775,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": "HTTP Status Enrichment > instruments native ESM static imports in child process using --import ./dist/register.js",
+      "status": "ok",
+      "directive": null,
+      "durMs": 5587.2705,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": "Pulse SDK — Final Adversarial Initialization, Recovery & Event-Loop Audit > survives 5 init→capture→shutdown cycles without leaks",
+      "status": "ok",
+      "directive": null,
+      "durMs": 4544.7137,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": "resource-wire audit > runs 5 consecutive high-volume telemetry soak cycles and verifies bounded post-GC heap stabilization",
+      "status": "ok",
+      "directive": null,
+      "durMs": 4541.6431,
+      "file": null
+    },
+    {
+      "kind": "unit",
+      "name": "P0-1: Import-time side effects > default initTimeoutMs is 3000ms (not 10000ms)",
+      "status": "ok",
+      "directive": null,
+      "durMs": 4473.3326,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": "Pulse APM Tracing Production Reliability Integration Suite > keeps events allowed by a 150ms beforeSend hook when the configured deadline is 1s",
+      "status": "ok",
+      "directive": null,
+      "durMs": 4013.5753,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": "native ESM SQS, late SNS, and TypeORM drivers emit spans, respect controls, and reinitialize",
+      "status": "ok",
+      "directive": null,
+      "durMs": 3754.6008,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": " > terminates process with exitCode 1 on uncaughtException even with active HTTP server sockets",
+      "status": "ok",
+      "directive": null,
+      "durMs": 3544.0731,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": " > successfully delivers fatal crash error telemetry before process terminates",
+      "status": "ok",
+      "directive": null,
+      "durMs": 3454.277,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": "public telemetry adapters serialize authoritative application and SDK metadata",
+      "status": "ok",
+      "directive": null,
+      "durMs": 3367.0219,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": "all signals carry one safe deployment snapshot, including environment, region, host and OTel service name",
+      "status": "ok",
+      "directive": null,
+      "durMs": 3328.2186,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": " > drives all telemetry types through the mock backend and captures payloads",
+      "status": "ok",
+      "directive": null,
+      "durMs": 3291.9786,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": " > honors --unhandled-rejections=warn without crashing or setting an exit code",
+      "status": "ok",
+      "directive": null,
+      "durMs": 3197.6525,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": " > F-13: continues exporting telemetry after an uncaught exception with exit disabled",
+      "status": "ok",
+      "directive": null,
+      "durMs": 3118.6017,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": " > invokes onFatalError callback prior to terminating process",
+      "status": "ok",
+      "directive": null,
+      "durMs": 3103.1687,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": " > handles crash storm / multiple re-entrant uncaught exceptions without deadlock",
+      "status": "ok",
+      "directive": null,
+      "durMs": 3079.3708,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": " > respects exitOnUncaughtException: false opt-out allowing host to handle termination",
+      "status": "ok",
+      "directive": null,
+      "durMs": 3072.4627,
+      "file": null
+    },
+    {
+      "kind": "integration",
+      "name": " > leaves a host-owned uncaughtException recovery path with exit code 0",
+      "status": "ok",
+      "directive": null,
+      "durMs": 3038.1625,
+      "file": null
+    }
+  ]
+}

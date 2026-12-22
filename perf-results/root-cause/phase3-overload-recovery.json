@@ -1,0 +1,160 @@
+{
+  "5000": {
+    "overloadRate": 5000,
+    "overload": {
+      "rps": 951.1333333333333,
+      "ok": 14523,
+      "failed": 0,
+      "missed": 60453,
+      "p50": 280.16610000000037,
+      "p95": 421.8235000000004,
+      "p99": 565.4070000000011
+    },
+    "s0": {
+      "pipeline": {
+        "pending": 0,
+        "completed": 7395,
+        "local": 0
+      },
+      "queued": 0,
+      "dropped": 0,
+      "memMiB": 250.28125
+    },
+    "s1": {
+      "pipeline": {
+        "pending": 228,
+        "completed": 76743,
+        "local": 2885
+      },
+      "queued": 0,
+      "dropped": 0,
+      "memMiB": 437.44921875
+    },
+    "ovEvents": {
+      "request": 14523,
+      "span": 43569,
+      "trace": 14523,
+      "unpaired": 0,
+      "unique": 72615,
+      "missingSpans": 0,
+      "extraSpans": 0
+    },
+    "recovery1k": {
+      "rps": 995.9,
+      "ok": 9999,
+      "failed": 0,
+      "missed": 0,
+      "p50": 43.52149999999892,
+      "p95": 132.91449999999895,
+      "p99": 167.40699999999924
+    },
+    "r0": {
+      "pipeline": {
+        "pending": 0,
+        "completed": 77125,
+        "local": 2885
+      },
+      "queued": 0,
+      "dropped": 0,
+      "memMiB": 437.72265625
+    },
+    "r1": {
+      "pipeline": {
+        "pending": 0,
+        "completed": 127120,
+        "local": 2885
+      },
+      "queued": 0,
+      "dropped": 0,
+      "memMiB": 418.66015625
+    },
+    "recEvents": {
+      "span": 29997,
+      "request": 9999,
+      "trace": 9999,
+      "unpaired": 0,
+      "unique": 49995,
+      "missingSpans": 0,
+      "extraSpans": 0
+    }
+  },
+  "10000": {
+    "overloadRate": 10000,
+    "overload": {
+      "rps": 965.4666666666667,
+      "ok": 14738,
+      "failed": 0,
+      "missed": 135260,
+      "p50": 274.21359999999913,
+      "p95": 437.83050000000003,
+      "p99": 513.6393000000007
+    },
+    "s0": {
+      "pipeline": {
+        "pending": 0,
+        "completed": 7120,
+        "local": 0
+      },
+      "queued": 0,
+      "dropped": 0,
+      "memMiB": 255.8515625
+    },
+    "s1": {
+      "pipeline": {
+        "pending": 233,
+        "completed": 77820,
+        "local": 2513
+      },
+      "queued": 0,
+      "dropped": 0,
+      "memMiB": 443.890625
+    },
+    "ovEvents": {
+      "request": 14738,
+      "span": 44214,
+      "trace": 14738,
+      "unpaired": 0,
+      "unique": 73690,
+      "missingSpans": 0,
+      "extraSpans": 0
+    },
+    "recovery1k": {
+      "rps": 996.8,
+      "ok": 9998,
+      "failed": 0,
+      "missed": 0,
+      "p50": 40.91140000000087,
+      "p95": 124.10190000000148,
+      "p99": 161.7922000000035
+    },
+    "r0": {
+      "pipeline": {
+        "pending": 0,
+        "completed": 78297,
+        "local": 2513
+      },
+      "queued": 0,
+      "dropped": 0,
+      "memMiB": 444.08203125
+    },
+    "r1": {
+      "pipeline": {
+        "pending": 0,
+        "completed": 128287,
+        "local": 2513
+      },
+      "queued": 0,
+      "dropped": 0,
+      "memMiB": 408.8125
+    },
+    "recEvents": {
+      "span": 29994,
+      "request": 9998,
+      "trace": 9998,
+      "unpaired": 0,
+      "unique": 49990,
+      "missingSpans": 0,
+      "extraSpans": 0
+    }
+  }
+}

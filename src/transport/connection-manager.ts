@@ -2,6 +2,18 @@ import type { EnterpriseRoute } from './route-registry.js'
 import { createRequire } from 'node:module'
 import type { Agent, Dispatcher, Pool } from 'undici'
 
+let transportClient: typeof import('undici') | undefined
+
+// Load the implementation once, without opening sockets or creating pools.
+// On hosts without undici the ordinary fetch path remains available.
+export function loadTransportClient(): typeof import('undici') | undefined {
+  try {
+    return transportClient ??= createRequire(import.meta.url)('undici') as typeof import('undici')
+  } catch {
+    return undefined
+  }
+}
+
 interface ManagedDispatcher {
   dispatcher: Agent
   createdAt: number
@@ -169,12 +181,8 @@ export class ConnectionManager {
     const previous = this.dispatchers.get(route)
     if (previous && now - previous.createdAt < this.options.connectionTTLMs) return previous.dispatcher
 
-    let undiciMod: typeof import('undici')
-    try {
-      undiciMod = createRequire(import.meta.url)('undici') as typeof import('undici')
-    } catch {
-      return undefined
-    }
+    const undiciMod = loadTransportClient()
+    if (!undiciMod) return undefined
     const { Agent, Pool } = undiciMod
     // Agent.close() may detach its origin pools while waiting for their active
     // requests. Keep the public pool objects so a later deadline can still abort

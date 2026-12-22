@@ -1,0 +1,80 @@
+{
+  "phases": {
+    "00-before-import": {
+      "rssMiB": 42.81640625,
+      "heapUsedMiB": 5.935386657714844,
+      "heapTotalMiB": 6.87890625,
+      "externalMiB": 2.6247634887695312,
+      "arrayBuffersMiB": 0.1336507797241211
+    },
+    "01-after-import": {
+      "rssMiB": 81.2734375,
+      "heapUsedMiB": 18.073020935058594,
+      "heapTotalMiB": 27.1328125,
+      "externalMiB": 5.375746726989746,
+      "arrayBuffersMiB": 0.6525774002075195
+    },
+    "02-after-init": {
+      "rssMiB": 114.69921875,
+      "heapUsedMiB": 32.85637664794922,
+      "heapTotalMiB": 48.2578125,
+      "externalMiB": 5.338046073913574,
+      "arrayBuffersMiB": 0.752873420715332
+    },
+    "03-steady-load": {
+      "rssMiB": 484.28125,
+      "heapUsedMiB": 227.39592742919922,
+      "heapTotalMiB": 274.92578125,
+      "externalMiB": 65.2703332901001,
+      "arrayBuffersMiB": 60.66528606414795
+    },
+    "04-after-flush-before-gc": {
+      "rssMiB": 217.51171875,
+      "heapUsedMiB": 48.24408721923828,
+      "heapTotalMiB": 64.5234375,
+      "externalMiB": 18.937532424926758,
+      "arrayBuffersMiB": 14.334843635559082
+    },
+    "05-after-gc": {
+      "rssMiB": 202.40234375,
+      "heapUsedMiB": 44.37749481201172,
+      "heapTotalMiB": 58.7734375,
+      "externalMiB": 5.235712051391602,
+      "arrayBuffersMiB": 0.6330232620239258
+    },
+    "06-after-shutdown-gc": {
+      "rssMiB": 178.2265625,
+      "heapUsedMiB": 36.48109436035156,
+      "heapTotalMiB": 42.890625,
+      "externalMiB": 5.226772308349609,
+      "arrayBuffersMiB": 0.6242341995239258
+    }
+  },
+  "mainInfo": {
+    "handles": 3,
+    "requests": 2
+  },
+  "workerMem": {
+    "beforeMiB": {
+      "rss": 139.8203125,
+      "heapTotal": 5.62890625,
+      "heapUsed": 4.380851745605469,
+      "external": 1.8569469451904297,
+      "arrayBuffers": 0.13158321380615234
+    },
+    "afterImportMiB": {
+      "rss": 145.05078125,
+      "heapTotal": 9.62890625,
+      "heapUsed": 7.6087799072265625,
+      "external": 2.596405029296875,
+      "arrayBuffers": 0.2040081024169922
+    },
+    "loadedAtImport": true
+  },
+  "workerSnap": "C:\\Users\\vikas\\OneDrive\\Desktop\\APITOOLSDK\\sdk-node\\perf-results\\root-cause\\mem-worker-after-import.heapsnapshot",
+  "loadStats": {
+    "ok": 6487,
+    "issued": 6487,
+    "rps": 648.7
+  }
+}

@@ -1,0 +1,8 @@
+=== git log --all --stat -- *payload-check* ===
+(none)
+=== git log --all -S payload-check --oneline ===
+(none)
+=== scratch/ check before this session ===
+Test-Path scratch returned False at session start (see initial scan).
+=== perf-results/payload-baseline.json exists? ===
+true (6080 bytes)

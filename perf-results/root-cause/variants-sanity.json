@@ -1,0 +1,43 @@
+{
+  "worker-stats": {
+    "patchFilesOk": true,
+    "files": 2,
+    "behaviorOk": true,
+    "sampleStats": {
+      "__diagStatsReply": true,
+      "reqId": 1,
+      "processed": 1,
+      "elu": {
+        "idle": 0.9561,
+        "active": 4.655300000751026,
+        "utilization": 0.8296147129286744
+      },
+      "threadCpuUs": 0
+    }
+  },
+  "no-worker": {
+    "patchFilesOk": true,
+    "files": 1,
+    "behaviorOk": true
+  },
+  "no-scrubber": {
+    "patchFilesOk": true,
+    "files": 1,
+    "behaviorOk": true
+  },
+  "no-normalizer": {
+    "patchFilesOk": true,
+    "files": 1,
+    "behaviorOk": true
+  },
+  "noop-sink": {
+    "patchFilesOk": true,
+    "files": 1,
+    "behaviorOk": "verified-at-runtime (0 collector POSTs)"
+  },
+  "single-als": {
+    "patchFilesOk": true,
+    "files": 1,
+    "behaviorOk": true
+  }
+}

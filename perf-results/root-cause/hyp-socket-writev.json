@@ -1,0 +1,28 @@
+{
+  "off": {
+    "ok": 9995,
+    "writeCalls": 9995,
+    "writeBytes": 2138930,
+    "writevCalls": 0,
+    "writevChunks": 0,
+    "writevBytes": 0,
+    "totalSyscalls": 9995,
+    "totalBytes": 2138930,
+    "syscallsPerReq": 1,
+    "writevPerReq": 0,
+    "avgBytesPerWrite": 214
+  },
+  "on": {
+    "ok": 9998,
+    "writeCalls": 9998,
+    "writeBytes": 2139572,
+    "writevCalls": 587,
+    "writevChunks": 1174,
+    "writevBytes": 7914668,
+    "totalSyscalls": 10585,
+    "totalBytes": 10054240,
+    "syscallsPerReq": 1.0587117423484698,
+    "writevPerReq": 0.058711742348469695,
+    "avgBytesPerWrite": 949.8573452999527
+  }
+}

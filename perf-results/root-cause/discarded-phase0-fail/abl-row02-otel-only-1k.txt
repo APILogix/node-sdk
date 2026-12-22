@@ -1,0 +1,50 @@
+=== Experiment: abl-row02-otel-only-1k ===
+Timestamp: 2026-12-19T08:26:01.459Z
+Node: v26.15.1
+Config: {"wtRoot":"C:/Users/vikas/AppData/Local/Temp/sdk-wt/be13483","modeKind":"otel-only","expectIntegrity":false,"allowHighLocalFallback":true,"rate":1000,"runs":5,"seconds":15,"spanRate":1}
+
+--- Attempt 1 (SDK_FIRST=0, exit=0) ---
+OFF: {"rps":927.5333333333333,"p95":216.10260000000017,"cpuPct":20.671501826228592,"mainCpuPct":17.475491780752147,"peakMiB":67.26953125,"loopP99":76.742655,"failed":0}
+ON:  {"rps":743.5333333333333,"p95":743.9550000000017,"cpuPct":45.15422012763286,"mainCpuPct":42.481437889432115,"workerCpuPct":null,"peakMiB":134.48046875,"loopP99":471.597055,"mainElu":0.9817681424578779,"warns":{"stderr":0,"drop":0,"overload":0,"discard":0},"events":{"unpaired":0,"unique":0,"embedded":0,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":0,"totalEvents":0,"totalWireBytes":0,"totalRawBytes":0,"postsByRoute":{},"eventsByRoute":{},"avgEventsPerPost":0,"batchSizeMin":0,"batchSizeP50":0,"batchSizeMax":0},"failed":0,"missed":3660}
+STATUS: DISCARDED — OFF 1k gate fail (p95=216.10, failed=0)
+
+--- Attempt 2 (SDK_FIRST=1, exit=0) ---
+OFF: {"rps":901.9333333333333,"p95":441.96630000000005,"cpuPct":22.369333424630934,"mainCpuPct":20.704452997075787,"peakMiB":66.2265625,"loopP99":138.543103,"failed":0}
+ON:  {"rps":767,"p95":631.8161,"cpuPct":37.24726582559883,"mainCpuPct":33.98473159269966,"workerCpuPct":null,"peakMiB":128.3671875,"loopP99":317.718527,"mainElu":0.6756559290205415,"warns":{"stderr":0,"drop":0,"overload":0,"discard":0},"events":{"unpaired":0,"unique":0,"embedded":0,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":0,"totalEvents":0,"totalWireBytes":0,"totalRawBytes":0,"postsByRoute":{},"eventsByRoute":{},"avgEventsPerPost":0,"batchSizeMin":0,"batchSizeP50":0,"batchSizeMax":0},"failed":0,"missed":3239}
+STATUS: DISCARDED — OFF 1k gate fail (p95=441.97, failed=0)
+
+--- Attempt 3 (SDK_FIRST=0, exit=0) ---
+OFF: {"rps":902.8666666666667,"p95":438.6790000000001,"cpuPct":24.14749261853239,"mainCpuPct":22.995392170930046,"peakMiB":66.09375,"loopP99":128.974847,"failed":0}
+ON:  {"rps":744.2,"p95":585.8837000000021,"cpuPct":44.31921206598213,"mainCpuPct":41.653247048120065,"workerCpuPct":null,"peakMiB":134.0546875,"loopP99":409.993215,"mainElu":0.9930549095251533,"warns":{"stderr":0,"drop":0,"overload":0,"discard":0},"events":{"unpaired":0,"unique":0,"embedded":0,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":0,"totalEvents":0,"totalWireBytes":0,"totalRawBytes":0,"postsByRoute":{},"eventsByRoute":{},"avgEventsPerPost":0,"batchSizeMin":0,"batchSizeP50":0,"batchSizeMax":0},"failed":0,"missed":3584}
+STATUS: DISCARDED — OFF 1k gate fail (p95=438.68, failed=0)
+
+--- Attempt 4 (SDK_FIRST=1, exit=0) ---
+OFF: {"rps":999.4,"p95":125.4922000000006,"cpuPct":24.144016360118695,"mainCpuPct":21.226753141985732,"peakMiB":65.4921875,"loopP99":54.427647,"failed":0}
+ON:  {"rps":687.8,"p95":673.6512000000002,"cpuPct":43.22308969139181,"mainCpuPct":40.989204046283824,"workerCpuPct":null,"peakMiB":135.05859375,"loopP99":465.829887,"mainElu":0.9970469718062244,"warns":{"stderr":0,"drop":0,"overload":0,"discard":0},"events":{"unpaired":0,"unique":0,"embedded":0,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":0,"totalEvents":0,"totalWireBytes":0,"totalRawBytes":0,"postsByRoute":{},"eventsByRoute":{},"avgEventsPerPost":0,"batchSizeMin":0,"batchSizeP50":0,"batchSizeMax":0},"failed":0,"missed":4428}
+STATUS: DISCARDED — OFF 1k gate fail (p95=125.49, failed=0)
+
+--- Attempt 5 (SDK_FIRST=0, exit=0) ---
+OFF: {"rps":999.2,"p95":2.4945000000006985,"cpuPct":12.377988753275522,"mainCpuPct":8.842371739833187,"peakMiB":63.7421875,"loopP99":16.556031,"failed":0}
+ON:  {"rps":667.4666666666667,"p95":743.0109000000011,"cpuPct":43.751688232218555,"mainCpuPct":41.24182143936602,"workerCpuPct":null,"peakMiB":131.84765625,"loopP99":500.170751,"mainElu":0.9982669305556956,"warns":{"stderr":0,"drop":0,"overload":0,"discard":0},"events":{"unpaired":0,"unique":0,"embedded":0,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":0,"totalEvents":0,"totalWireBytes":0,"totalRawBytes":0,"postsByRoute":{},"eventsByRoute":{},"avgEventsPerPost":0,"batchSizeMin":0,"batchSizeP50":0,"batchSizeMax":0},"failed":0,"missed":4734}
+STATUS: VALID
+
+--- Attempt 6 (SDK_FIRST=1, exit=0) ---
+OFF: {"rps":998.2666666666667,"p95":112.46909999999843,"cpuPct":25.175810582034302,"mainCpuPct":21.874497890972894,"peakMiB":68.8671875,"loopP99":56.623103,"failed":0}
+ON:  {"rps":629.2,"p95":696.7692000000006,"cpuPct":41.39336043041611,"mainCpuPct":38.63293089475941,"workerCpuPct":null,"peakMiB":137.296875,"loopP99":443.285503,"mainElu":0.9984758080024001,"warns":{"stderr":0,"drop":0,"overload":0,"discard":0},"events":{"unpaired":0,"unique":0,"embedded":0,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":0,"totalEvents":0,"totalWireBytes":0,"totalRawBytes":0,"postsByRoute":{},"eventsByRoute":{},"avgEventsPerPost":0,"batchSizeMin":0,"batchSizeP50":0,"batchSizeMax":0},"failed":0,"missed":5306}
+STATUS: DISCARDED — OFF 1k gate fail (p95=112.47, failed=0)
+
+--- Attempt 7 (SDK_FIRST=0, exit=0) ---
+OFF: {"rps":907.2666666666667,"p95":422.4214000000029,"cpuPct":24.519421158374858,"mainCpuPct":22.86457450315784,"peakMiB":66.19921875,"loopP99":151.650303,"failed":0}
+ON:  {"rps":694.7333333333333,"p95":832.3280999999988,"cpuPct":40.496355291942415,"mainCpuPct":38.128109016162206,"workerCpuPct":null,"peakMiB":137.31640625,"loopP99":610.271231,"mainElu":0.9829491324620736,"warns":{"stderr":0,"drop":0,"overload":0,"discard":0},"events":{"unpaired":0,"unique":0,"embedded":0,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":0,"totalEvents":0,"totalWireBytes":0,"totalRawBytes":0,"postsByRoute":{},"eventsByRoute":{},"avgEventsPerPost":0,"batchSizeMin":0,"batchSizeP50":0,"batchSizeMax":0},"failed":0,"missed":4385}
+STATUS: DISCARDED — OFF 1k gate fail (p95=422.42, failed=0)
+
+--- Attempt 8 (SDK_FIRST=1, exit=0) ---
+OFF: {"rps":998.5333333333333,"p95":145.47119999999995,"cpuPct":25.480329511860937,"mainCpuPct":21.95156686715587,"peakMiB":67.49609375,"loopP99":62.259199,"failed":0}
+ON:  {"rps":718.7333333333333,"p95":763.8368999999984,"cpuPct":41.69741041047521,"mainCpuPct":39.308426954145716,"workerCpuPct":null,"peakMiB":136.94140625,"loopP99":529.006591,"mainElu":0.9850099135530018,"warns":{"stderr":0,"drop":0,"overload":0,"discard":0},"events":{"unpaired":0,"unique":0,"embedded":0,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":0,"totalEvents":0,"totalWireBytes":0,"totalRawBytes":0,"postsByRoute":{},"eventsByRoute":{},"avgEventsPerPost":0,"batchSizeMin":0,"batchSizeP50":0,"batchSizeMax":0},"failed":0,"missed":4211}
+STATUS: DISCARDED — OFF 1k gate fail (p95=145.47, failed=0)
+
+=== SUMMARY (1 valid, 7 discarded) ===
+OFF rps=999.2 [999.2..999.2], p95=2.49ms, cpu=12.4%, mem=63.7MiB
+ON  rps=667.5 [667.5..667.5], p95=743.01ms, cpu=43.8%, mainCpu=41.2%, mem=131.8MiB, loopP99=500.2ms
+OVH thr=33.20%, p95=+740.52ms, cpu=+31.37pp, mem=+68.11MiB, cpuUs/req=+553.3
+POSTs/1k req=0.0 [0.0..0.0], avgEvents/POST=0.00, wireB/req=0

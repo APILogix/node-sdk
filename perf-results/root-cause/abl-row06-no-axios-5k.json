@@ -1,0 +1,1161 @@
+{
+  "name": "abl-row06-no-axios-5k",
+  "cfg": {
+    "configOverride": {
+      "instrumentation": {
+        "axios": false
+      }
+    },
+    "seconds": 15,
+    "spanRate": 1,
+    "expectIntegrity": true,
+    "distRoot": "C:/Users/vikas/OneDrive/Desktop/APITOOLSDK/sdk-node/scratch/diag/variants/worker-stats/dist",
+    "rate": 5000,
+    "runs": 5,
+    "wtRoot": "C:/Users/vikas/AppData/Local/Temp/sdk-wt/be13483",
+    "modeKind": "full-sdk"
+  },
+  "pairs": [
+    {
+      "run": 1,
+      "sdkFirst": 0,
+      "valid": false,
+      "reasons": [
+        "localFallback=5096 (6.8% > 5%)"
+      ],
+      "exitCode": 0,
+      "off": {
+        "rate": 5000,
+        "mode": "off",
+        "modeKind": "full-sdk",
+        "duration": 15,
+        "rps": 4978.933333333333,
+        "completed": 74684,
+        "ok": 74701,
+        "failed": 0,
+        "missed": 299,
+        "p50": 2.775100000000748,
+        "p95": 7.544399999998859,
+        "p99": 15.151499999999942,
+        "durationMs": 15066.5807,
+        "cpuPct": 29.449283074559844,
+        "cpuTotalUs": 4437000,
+        "cpuUserUs": 1890000,
+        "cpuSystemUs": 2547000,
+        "mainCpuPct": 27.37847479886395,
+        "mainCpuUs": 4125000,
+        "mainElu": {
+          "idle": 9626.8604,
+          "active": 5439.593600003636,
+          "utilization": 0.3610400695480386
+        },
+        "workerCpuUs": null,
+        "workerCpuPct": null,
+        "workerElu": null,
+        "peakMiB": 66.87109375,
+        "endMemMiB": {
+          "rss": 65.41015625,
+          "heapUsed": 11.846473693847656,
+          "heapTotal": 18.37890625,
+          "external": 2.8427305221557617,
+          "arrayBuffers": 0.13958740234375
+        },
+        "loopP50": 5.664767,
+        "loopP95": 15.982591,
+        "loopP99": 17.498111,
+        "loopMax": 34.308095,
+        "warns": {
+          "stderr": 0,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "events": {
+          "unpaired": 0,
+          "unique": 0,
+          "embedded": 0,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 0,
+          "totalEvents": 0,
+          "totalWireBytes": 0,
+          "totalRawBytes": 0,
+          "postsByRoute": {},
+          "eventsByRoute": {},
+          "avgEventsPerPost": 0,
+          "batchSizeMin": 0,
+          "batchSizeP50": 0,
+          "batchSizeMax": 0
+        }
+      },
+      "on": {
+        "rate": 5000,
+        "mode": "on",
+        "modeKind": "full-sdk",
+        "duration": 15,
+        "rps": 980.3333333333334,
+        "completed": 14705,
+        "ok": 14961,
+        "failed": 0,
+        "missed": 60039,
+        "p50": 292.11569999999483,
+        "p95": 419.3840999999993,
+        "p99": 478.3954999999987,
+        "durationMs": 15307.187600000001,
+        "cpuPct": 152.0919492748622,
+        "cpuTotalUs": 23281000,
+        "cpuUserUs": 20531000,
+        "cpuSystemUs": 2750000,
+        "mainCpuPct": 97.58814218753025,
+        "mainCpuUs": 14938000,
+        "mainElu": {
+          "idle": 13.560900000000004,
+          "active": 15293.603499996401,
+          "utilization": 0.9991140815081333
+        },
+        "workerCpuUs": 2437000,
+        "workerCpuPct": 15.920625419133165,
+        "workerElu": {
+          "idle": 16129.8386,
+          "active": 3037.943600001181,
+          "utilization": 0.15849218069688803
+        },
+        "peakMiB": 438.91015625,
+        "endMemMiB": {
+          "rss": 432.015625,
+          "heapUsed": 162.29088592529297,
+          "heapTotal": 260.08203125,
+          "external": 42.16317081451416,
+          "arrayBuffers": 37.558143615722656
+        },
+        "loopP50": 153.354239,
+        "loopP95": 255.197183,
+        "loopP99": 272.629759,
+        "loopMax": 293.601279,
+        "warns": {
+          "stderr": 74,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "workerCompleted": 69335,
+        "localFallback": 5096,
+        "workerPending": 302,
+        "pendingDrops": null,
+        "events": {
+          "request": 14961,
+          "span": 44883,
+          "trace": 14961,
+          "unpaired": 0,
+          "unique": 74805,
+          "embedded": 44883,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 765,
+          "totalEvents": 74805,
+          "totalWireBytes": 9916611,
+          "totalRawBytes": 123836528,
+          "postsByRoute": {
+            "requests": 74,
+            "spans": 442,
+            "traces": 249
+          },
+          "eventsByRoute": {
+            "requests": 14961,
+            "spans": 44883,
+            "traces": 14961
+          },
+          "avgEventsPerPost": 97.7843137254902,
+          "batchSizeMin": 1,
+          "batchSizeP50": 92,
+          "batchSizeMax": 361
+        }
+      }
+    },
+    {
+      "run": 2,
+      "sdkFirst": 1,
+      "valid": true,
+      "reasons": [],
+      "exitCode": 0,
+      "off": {
+        "rate": 5000,
+        "mode": "off",
+        "modeKind": "full-sdk",
+        "duration": 15,
+        "rps": 4986.2,
+        "completed": 74793,
+        "ok": 74793,
+        "failed": 0,
+        "missed": 207,
+        "p50": 2.733800000001793,
+        "p95": 7.2062000000005355,
+        "p99": 10.95789999999397,
+        "durationMs": 15046.524,
+        "cpuPct": 41.02608682244484,
+        "cpuTotalUs": 6173000,
+        "cpuUserUs": 2563000,
+        "cpuSystemUs": 3610000,
+        "mainCpuPct": 37.49038648394806,
+        "mainCpuUs": 5641000,
+        "mainElu": {
+          "idle": 9463.071600000001,
+          "active": 5583.3850999971855,
+          "utilization": 0.3710764076434174
+        },
+        "workerCpuUs": null,
+        "workerCpuPct": null,
+        "workerElu": null,
+        "peakMiB": 65.9921875,
+        "endMemMiB": {
+          "rss": 65.88671875,
+          "heapUsed": 12.57672119140625,
+          "heapTotal": 19.37890625,
+          "external": 2.8427305221557617,
+          "arrayBuffers": 0.13958740234375
+        },
+        "loopP50": 5.615615,
+        "loopP95": 15.966207,
+        "loopP99": 17.006591,
+        "loopMax": 20.676607,
+        "warns": {
+          "stderr": 0,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "events": {
+          "unpaired": 0,
+          "unique": 0,
+          "embedded": 0,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 0,
+          "totalEvents": 0,
+          "totalWireBytes": 0,
+          "totalRawBytes": 0,
+          "postsByRoute": {},
+          "eventsByRoute": {},
+          "avgEventsPerPost": 0,
+          "batchSizeMin": 0,
+          "batchSizeP50": 0,
+          "batchSizeMax": 0
+        }
+      },
+      "on": {
+        "rate": 5000,
+        "mode": "on",
+        "modeKind": "full-sdk",
+        "duration": 15,
+        "rps": 983.3333333333334,
+        "completed": 14750,
+        "ok": 15006,
+        "failed": 0,
+        "missed": 59994,
+        "p50": 278.72220000000016,
+        "p95": 366.85859999999957,
+        "p99": 402.1778999999997,
+        "durationMs": 15228.760599999998,
+        "cpuPct": 152.6716494578029,
+        "cpuTotalUs": 23250000,
+        "cpuUserUs": 20172000,
+        "cpuSystemUs": 3078000,
+        "mainCpuPct": 97.2698986416531,
+        "mainCpuUs": 14813000,
+        "mainElu": {
+          "idle": 13.929599999999994,
+          "active": 15214.835600003982,
+          "utilization": 0.9990853099501464
+        },
+        "workerCpuUs": 2767000,
+        "workerCpuPct": 18.169567916117877,
+        "workerElu": {
+          "idle": 15683.6052,
+          "active": 3267.172400005269,
+          "utilization": 0.17240307859474646
+        },
+        "peakMiB": 431.60546875,
+        "endMemMiB": {
+          "rss": 423.828125,
+          "heapUsed": 156.92474365234375,
+          "heapTotal": 277.8671875,
+          "external": 38.28437805175781,
+          "arrayBuffers": 33.668314933776855
+        },
+        "loopP50": 136.970239,
+        "loopP95": 201.195519,
+        "loopP99": 215.744511,
+        "loopMax": 235.929599,
+        "warns": {
+          "stderr": 73,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "workerCompleted": 72946,
+        "localFallback": 1498,
+        "workerPending": 282,
+        "pendingDrops": null,
+        "events": {
+          "span": 45018,
+          "request": 15006,
+          "trace": 15006,
+          "unpaired": 0,
+          "unique": 75030,
+          "embedded": 45018,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 762,
+          "totalEvents": 75030,
+          "totalWireBytes": 9938218,
+          "totalRawBytes": 124204006,
+          "postsByRoute": {
+            "spans": 463,
+            "requests": 76,
+            "traces": 223
+          },
+          "eventsByRoute": {
+            "spans": 45018,
+            "requests": 15006,
+            "traces": 15006
+          },
+          "avgEventsPerPost": 98.46456692913385,
+          "batchSizeMin": 1,
+          "batchSizeP50": 90,
+          "batchSizeMax": 347
+        }
+      }
+    },
+    {
+      "run": 3,
+      "sdkFirst": 0,
+      "valid": true,
+      "reasons": [],
+      "exitCode": 0,
+      "off": {
+        "rate": 5000,
+        "mode": "off",
+        "modeKind": "full-sdk",
+        "duration": 15,
+        "rps": 4979.8,
+        "completed": 74697,
+        "ok": 74697,
+        "failed": 0,
+        "missed": 303,
+        "p50": 2.595299999999952,
+        "p95": 6.426100000000588,
+        "p99": 10.340700000000652,
+        "durationMs": 15052.665,
+        "cpuPct": 46.822273663832945,
+        "cpuTotalUs": 7048000,
+        "cpuUserUs": 3344000,
+        "cpuSystemUs": 3704000,
+        "mainCpuPct": 43.075428836023384,
+        "mainCpuUs": 6484000,
+        "mainElu": {
+          "idle": 9986.4493,
+          "active": 5066.063299997222,
+          "utilization": 0.33655931302779024
+        },
+        "workerCpuUs": null,
+        "workerCpuPct": null,
+        "workerElu": null,
+        "peakMiB": 65.4375,
+        "endMemMiB": {
+          "rss": 64.53125,
+          "heapUsed": 11.206954956054688,
+          "heapTotal": 18.37890625,
+          "external": 2.8427305221557617,
+          "arrayBuffers": 0.13958740234375
+        },
+        "loopP50": 5.844991,
+        "loopP95": 15.966207,
+        "loopP99": 16.400383,
+        "loopMax": 20.529151,
+        "warns": {
+          "stderr": 0,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "events": {
+          "unpaired": 0,
+          "unique": 0,
+          "embedded": 0,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 0,
+          "totalEvents": 0,
+          "totalWireBytes": 0,
+          "totalRawBytes": 0,
+          "postsByRoute": {},
+          "eventsByRoute": {},
+          "avgEventsPerPost": 0,
+          "batchSizeMin": 0,
+          "batchSizeP50": 0,
+          "batchSizeMax": 0
+        }
+      },
+      "on": {
+        "rate": 5000,
+        "mode": "on",
+        "modeKind": "full-sdk",
+        "duration": 15,
+        "rps": 1030.5333333333333,
+        "completed": 15458,
+        "ok": 15713,
+        "failed": 0,
+        "missed": 59287,
+        "p50": 260.2610000000059,
+        "p95": 395.12259999999515,
+        "p99": 490.7553000000007,
+        "durationMs": 15330.9407,
+        "cpuPct": 156.65053090969167,
+        "cpuTotalUs": 24016000,
+        "cpuUserUs": 21531000,
+        "cpuSystemUs": 2485000,
+        "mainCpuPct": 97.13037374151477,
+        "mainCpuUs": 14891000,
+        "mainElu": {
+          "idle": 14.52800000000002,
+          "active": 15316.51149999809,
+          "utilization": 0.999052379977235
+        },
+        "workerCpuUs": 2890000,
+        "workerCpuPct": 18.850767585318494,
+        "workerElu": {
+          "idle": 15606.4612,
+          "active": 3317.642800002146,
+          "utilization": 0.1753130716255718
+        },
+        "peakMiB": 454.66796875,
+        "endMemMiB": {
+          "rss": 404.79296875,
+          "heapUsed": 63.299781799316406,
+          "heapTotal": 258.53125,
+          "external": 13.172651290893555,
+          "arrayBuffers": 8.568964004516602
+        },
+        "loopP50": 131.661823,
+        "loopP95": 213.778431,
+        "loopP99": 240.386047,
+        "loopMax": 310.902783,
+        "warns": {
+          "stderr": 79,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "workerCompleted": 75952,
+        "localFallback": 2388,
+        "workerPending": 35,
+        "pendingDrops": null,
+        "events": {
+          "span": 47139,
+          "request": 15713,
+          "trace": 15713,
+          "unpaired": 0,
+          "unique": 78565,
+          "embedded": 47139,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 812,
+          "totalEvents": 78565,
+          "totalWireBytes": 10413883,
+          "totalRawBytes": 130067505,
+          "postsByRoute": {
+            "spans": 460,
+            "requests": 81,
+            "traces": 271
+          },
+          "eventsByRoute": {
+            "spans": 47139,
+            "requests": 15713,
+            "traces": 15713
+          },
+          "avgEventsPerPost": 96.75492610837438,
+          "batchSizeMin": 1,
+          "batchSizeP50": 88,
+          "batchSizeMax": 356
+        }
+      }
+    },
+    {
+      "run": 4,
+      "sdkFirst": 1,
+      "valid": true,
+      "reasons": [],
+      "exitCode": 0,
+      "off": {
+        "rate": 5000,
+        "mode": "off",
+        "modeKind": "full-sdk",
+        "duration": 15,
+        "rps": 4980.4,
+        "completed": 74706,
+        "ok": 74706,
+        "failed": 0,
+        "missed": 294,
+        "p50": 2.85570000000007,
+        "p95": 7.211899999994785,
+        "p99": 11.36420000000362,
+        "durationMs": 15043.6184,
+        "cpuPct": 36.460643005940646,
+        "cpuTotalUs": 5485000,
+        "cpuUserUs": 2438000,
+        "cpuSystemUs": 3047000,
+        "mainCpuPct": 33.230037262843624,
+        "mainCpuUs": 4999000,
+        "mainElu": {
+          "idle": 9465.917,
+          "active": 5577.553399998129,
+          "utilization": 0.3707624139705704
+        },
+        "workerCpuUs": null,
+        "workerCpuPct": null,
+        "workerElu": null,
+        "peakMiB": 66.41015625,
+        "endMemMiB": {
+          "rss": 65.4609375,
+          "heapUsed": 11.431655883789062,
+          "heapTotal": 18.87890625,
+          "external": 2.8427305221557617,
+          "arrayBuffers": 0.13958740234375
+        },
+        "loopP50": 5.566463,
+        "loopP95": 15.990783,
+        "loopP99": 17.301503,
+        "loopMax": 20.742143,
+        "warns": {
+          "stderr": 0,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "events": {
+          "unpaired": 0,
+          "unique": 0,
+          "embedded": 0,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 0,
+          "totalEvents": 0,
+          "totalWireBytes": 0,
+          "totalRawBytes": 0,
+          "postsByRoute": {},
+          "eventsByRoute": {},
+          "avgEventsPerPost": 0,
+          "batchSizeMin": 0,
+          "batchSizeP50": 0,
+          "batchSizeMax": 0
+        }
+      },
+      "on": {
+        "rate": 5000,
+        "mode": "on",
+        "modeKind": "full-sdk",
+        "duration": 15,
+        "rps": 997.7333333333333,
+        "completed": 14966,
+        "ok": 15222,
+        "failed": 0,
+        "missed": 59778,
+        "p50": 268.4349000000002,
+        "p95": 402.7855000000018,
+        "p99": 445.72370000000046,
+        "durationMs": 15280.5909,
+        "cpuPct": 150.81877494672017,
+        "cpuTotalUs": 23046000,
+        "cpuUserUs": 20093000,
+        "cpuSystemUs": 2953000,
+        "mainCpuPct": 97.95432714581739,
+        "mainCpuUs": 14968000,
+        "mainElu": {
+          "idle": 14.45859999999999,
+          "active": 15266.078599996414,
+          "utilization": 0.9990537898104784
+        },
+        "workerCpuUs": 2688000,
+        "workerCpuPct": 17.590942769104565,
+        "workerElu": {
+          "idle": 15670.8029,
+          "active": 3274.062799999034,
+          "utilization": 0.17282058642406742
+        },
+        "peakMiB": 442.40625,
+        "endMemMiB": {
+          "rss": 431.375,
+          "heapUsed": 203.17298889160156,
+          "heapTotal": 274.8125,
+          "external": 44.05811786651611,
+          "arrayBuffers": 39.442054748535156
+        },
+        "loopP50": 132.907007,
+        "loopP95": 223.477759,
+        "loopP99": 230.031359,
+        "loopMax": 231.866367,
+        "warns": {
+          "stderr": 75,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "workerCompleted": 74070,
+        "localFallback": 1612,
+        "workerPending": 280,
+        "pendingDrops": null,
+        "events": {
+          "request": 15222,
+          "span": 45666,
+          "trace": 15222,
+          "unpaired": 0,
+          "unique": 76110,
+          "embedded": 45666,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 790,
+          "totalEvents": 76110,
+          "totalWireBytes": 10097287,
+          "totalRawBytes": 126006282,
+          "postsByRoute": {
+            "requests": 78,
+            "spans": 464,
+            "traces": 248
+          },
+          "eventsByRoute": {
+            "requests": 15222,
+            "spans": 45666,
+            "traces": 15222
+          },
+          "avgEventsPerPost": 96.34177215189874,
+          "batchSizeMin": 1,
+          "batchSizeP50": 94,
+          "batchSizeMax": 362
+        }
+      }
+    },
+    {
+      "run": 5,
+      "sdkFirst": 0,
+      "valid": true,
+      "reasons": [],
+      "exitCode": 0,
+      "off": {
+        "rate": 5000,
+        "mode": "off",
+        "modeKind": "full-sdk",
+        "duration": 15,
+        "rps": 4971.333333333333,
+        "completed": 74570,
+        "ok": 74581,
+        "failed": 0,
+        "missed": 419,
+        "p50": 2.851599999999962,
+        "p95": 7.417600000000675,
+        "p99": 11.673400000003312,
+        "durationMs": 15069.488500000001,
+        "cpuPct": 43.96300511460624,
+        "cpuTotalUs": 6625000,
+        "cpuUserUs": 2578000,
+        "cpuSystemUs": 4047000,
+        "mainCpuPct": 40.43269285483711,
+        "mainCpuUs": 6093000,
+        "mainElu": {
+          "idle": 9464.0188,
+          "active": 5605.233199996603,
+          "utilization": 0.37196492566438377
+        },
+        "workerCpuUs": null,
+        "workerCpuPct": null,
+        "workerElu": null,
+        "peakMiB": 65.72265625,
+        "endMemMiB": {
+          "rss": 65.62890625,
+          "heapUsed": 11.275230407714844,
+          "heapTotal": 19.12890625,
+          "external": 2.8427305221557617,
+          "arrayBuffers": 0.13958740234375
+        },
+        "loopP50": 5.550079,
+        "loopP95": 15.966207,
+        "loopP99": 16.957439,
+        "loopMax": 21.463039,
+        "warns": {
+          "stderr": 0,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "events": {
+          "unpaired": 0,
+          "unique": 0,
+          "embedded": 0,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 0,
+          "totalEvents": 0,
+          "totalWireBytes": 0,
+          "totalRawBytes": 0,
+          "postsByRoute": {},
+          "eventsByRoute": {},
+          "avgEventsPerPost": 0,
+          "batchSizeMin": 0,
+          "batchSizeP50": 0,
+          "batchSizeMax": 0
+        }
+      },
+      "on": {
+        "rate": 5000,
+        "mode": "on",
+        "modeKind": "full-sdk",
+        "duration": 15,
+        "rps": 1006,
+        "completed": 15090,
+        "ok": 15346,
+        "failed": 0,
+        "missed": 59654,
+        "p50": 271.6370999999999,
+        "p95": 398.72209999999905,
+        "p99": 461.0511000000006,
+        "durationMs": 15250.0105,
+        "cpuPct": 154.19661514331415,
+        "cpuTotalUs": 23515000,
+        "cpuUserUs": 20703000,
+        "cpuSystemUs": 2812000,
+        "mainCpuPct": 97.84911295634845,
+        "mainCpuUs": 14922000,
+        "mainElu": {
+          "idle": 13.506899999999973,
+          "active": 15236.279899997091,
+          "utilization": 0.9991142892568174
+        },
+        "workerCpuUs": 2594000,
+        "workerCpuPct": 17.009824353891428,
+        "workerElu": {
+          "idle": 15741.6341,
+          "active": 3207.709000003899,
+          "utilization": 0.169278110754311
+        },
+        "peakMiB": 442.06640625,
+        "endMemMiB": {
+          "rss": 442.49609375,
+          "heapUsed": 226.59737396240234,
+          "heapTotal": 273.5859375,
+          "external": 53.62269878387451,
+          "arrayBuffers": 49.006635665893555
+        },
+        "loopP50": 140.509183,
+        "loopP95": 232.521727,
+        "loopP99": 256.245759,
+        "loopMax": 294.125567,
+        "warns": {
+          "stderr": 75,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "workerCompleted": 73013,
+        "localFallback": 3231,
+        "workerPending": 256,
+        "pendingDrops": null,
+        "events": {
+          "request": 15346,
+          "span": 46038,
+          "trace": 15346,
+          "unpaired": 0,
+          "unique": 76730,
+          "embedded": 46038,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 784,
+          "totalEvents": 76730,
+          "totalWireBytes": 10154541,
+          "totalRawBytes": 127026159,
+          "postsByRoute": {
+            "requests": 76,
+            "spans": 458,
+            "traces": 250
+          },
+          "eventsByRoute": {
+            "requests": 15346,
+            "spans": 46038,
+            "traces": 15346
+          },
+          "avgEventsPerPost": 97.86989795918367,
+          "batchSizeMin": 1,
+          "batchSizeP50": 91,
+          "batchSizeMax": 358
+        }
+      }
+    },
+    {
+      "run": 6,
+      "sdkFirst": 1,
+      "valid": true,
+      "reasons": [],
+      "exitCode": 0,
+      "off": {
+        "rate": 5000,
+        "mode": "off",
+        "modeKind": "full-sdk",
+        "duration": 15,
+        "rps": 4970.8,
+        "completed": 74562,
+        "ok": 74562,
+        "failed": 0,
+        "missed": 438,
+        "p50": 2.657200000001467,
+        "p95": 6.650099999998929,
+        "p99": 10.462999999999738,
+        "durationMs": 15049.1504,
+        "cpuPct": 44.22841039584534,
+        "cpuTotalUs": 6656000,
+        "cpuUserUs": 2640000,
+        "cpuSystemUs": 4016000,
+        "mainCpuPct": 41.42426538577221,
+        "mainCpuUs": 6234000,
+        "mainElu": {
+          "idle": 9744.6129,
+          "active": 5304.397599998927,
+          "utilization": 0.3524748421166498
+        },
+        "workerCpuUs": null,
+        "workerCpuPct": null,
+        "workerElu": null,
+        "peakMiB": 67.87109375,
+        "endMemMiB": {
+          "rss": 66.01171875,
+          "heapUsed": 11.031524658203125,
+          "heapTotal": 19.37890625,
+          "external": 2.8427305221557617,
+          "arrayBuffers": 0.13958740234375
+        },
+        "loopP50": 5.730303,
+        "loopP95": 15.982591,
+        "loopP99": 17.072127,
+        "loopMax": 21.479423,
+        "warns": {
+          "stderr": 0,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "events": {
+          "unpaired": 0,
+          "unique": 0,
+          "embedded": 0,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 0,
+          "totalEvents": 0,
+          "totalWireBytes": 0,
+          "totalRawBytes": 0,
+          "postsByRoute": {},
+          "eventsByRoute": {},
+          "avgEventsPerPost": 0,
+          "batchSizeMin": 0,
+          "batchSizeP50": 0,
+          "batchSizeMax": 0
+        }
+      },
+      "on": {
+        "rate": 5000,
+        "mode": "on",
+        "modeKind": "full-sdk",
+        "duration": 15,
+        "rps": 1001.5333333333333,
+        "completed": 15023,
+        "ok": 15278,
+        "failed": 0,
+        "missed": 59722,
+        "p50": 277.02990000000136,
+        "p95": 407.1280999999999,
+        "p99": 484.73359999999957,
+        "durationMs": 15330.016599999999,
+        "cpuPct": 152.37426422617182,
+        "cpuTotalUs": 23359000,
+        "cpuUserUs": 20453000,
+        "cpuSystemUs": 2906000,
+        "mainCpuPct": 96.7252703431515,
+        "mainCpuUs": 14828000,
+        "mainElu": {
+          "idle": 14.015199999999993,
+          "active": 15316.139099996793,
+          "utilization": 0.9990857756728513
+        },
+        "workerCpuUs": 2733000,
+        "workerCpuPct": 17.82776934501167,
+        "workerElu": {
+          "idle": 15758.083,
+          "active": 3310.0915999976987,
+          "utilization": 0.17359247381750417
+        },
+        "peakMiB": 443.26171875,
+        "endMemMiB": {
+          "rss": 438.8046875,
+          "heapUsed": 178.04534149169922,
+          "heapTotal": 274.9296875,
+          "external": 43.54707050323486,
+          "arrayBuffers": 38.931007385253906
+        },
+        "loopP50": 140.378111,
+        "loopP95": 222.035967,
+        "loopP99": 267.649023,
+        "loopMax": 301.203455,
+        "warns": {
+          "stderr": 73,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "workerCompleted": 73111,
+        "localFallback": 2869,
+        "workerPending": 235,
+        "pendingDrops": null,
+        "events": {
+          "span": 45834,
+          "request": 15278,
+          "trace": 15278,
+          "unpaired": 0,
+          "unique": 76390,
+          "embedded": 45834,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 766,
+          "totalEvents": 76390,
+          "totalWireBytes": 10098869,
+          "totalRawBytes": 126449441,
+          "postsByRoute": {
+            "spans": 434,
+            "requests": 79,
+            "traces": 253
+          },
+          "eventsByRoute": {
+            "spans": 45834,
+            "requests": 15278,
+            "traces": 15278
+          },
+          "avgEventsPerPost": 99.72584856396867,
+          "batchSizeMin": 1,
+          "batchSizeP50": 92,
+          "batchSizeMax": 359
+        }
+      }
+    }
+  ],
+  "summary": {
+    "rate": 5000,
+    "validCount": 5,
+    "discardedCount": 1,
+    "discardedReasons": [
+      {
+        "run": 1,
+        "reasons": [
+          "localFallback=5096 (6.8% > 5%)"
+        ]
+      }
+    ],
+    "off": {
+      "rps": {
+        "med": 4979.8,
+        "range": [
+          4970.8,
+          4986.2
+        ]
+      },
+      "p95": {
+        "med": 7.2062000000005355,
+        "range": [
+          6.426100000000588,
+          7.417600000000675
+        ]
+      },
+      "cpuPct": {
+        "med": 43.96300511460624,
+        "range": [
+          36.460643005940646,
+          46.822273663832945
+        ]
+      },
+      "peakMiB": {
+        "med": 65.9921875,
+        "range": [
+          65.4375,
+          67.87109375
+        ]
+      },
+      "mainUsPerReq": {
+        "med": 81.69641061396334,
+        "range": [
+          66.91564265253126,
+          86.80402158051862
+        ]
+      }
+    },
+    "on": {
+      "rps": {
+        "med": 1001.5333333333333,
+        "range": [
+          983.3333333333334,
+          1030.5333333333333
+        ]
+      },
+      "p95": {
+        "med": 398.72209999999905,
+        "range": [
+          366.85859999999957,
+          407.1280999999999
+        ]
+      },
+      "cpuPct": {
+        "med": 152.6716494578029,
+        "range": [
+          150.81877494672017,
+          156.65053090969167
+        ]
+      },
+      "peakMiB": {
+        "med": 442.40625,
+        "range": [
+          431.60546875,
+          454.66796875
+        ]
+      },
+      "mainCpuPct": {
+        "med": 97.2698986416531,
+        "range": [
+          96.7252703431515,
+          97.95432714581739
+        ]
+      },
+      "mainUsPerReq": {
+        "med": 972.3706503323342,
+        "range": [
+          947.6866289060014,
+          987.1384779421564
+        ]
+      },
+      "rawCpuUsPerReq": {
+        "med": 1528.9304882838069,
+        "range": [
+          1513.9929050059125,
+          1549.3802479008398
+        ]
+      },
+      "workerCpuUsPerReq": {
+        "med": 178.8846707684252,
+        "range": [
+          169.03427603284243,
+          184.3929095028655
+        ]
+      },
+      "mainElu": {
+        "med": 0.9990853099501464,
+        "range": [
+          0.999052379977235,
+          0.9991142892568174
+        ]
+      },
+      "workerElu": {
+        "med": 0.17282058642406742,
+        "range": [
+          0.169278110754311,
+          0.1753130716255718
+        ]
+      },
+      "loopP99": {
+        "med": 240.386047,
+        "range": [
+          215.744511,
+          267.649023
+        ]
+      },
+      "localFallback": {
+        "med": 2388,
+        "range": [
+          1498,
+          3231
+        ]
+      },
+      "workerCompleted": {
+        "med": 73111,
+        "range": [
+          72946,
+          75952
+        ]
+      },
+      "totalPosts": {
+        "med": 784,
+        "range": [
+          762,
+          812
+        ]
+      },
+      "postsPer1k": {
+        "med": 51.08823146096702,
+        "range": [
+          50.13745254614478,
+          51.89856786230456
+        ]
+      },
+      "avgEventsPerPost": {
+        "med": 97.86989795918367,
+        "range": [
+          96.34177215189874,
+          99.72584856396867
+        ]
+      },
+      "totalEvents": {
+        "med": 76390,
+        "range": [
+          75030,
+          78565
+        ]
+      },
+      "wireBytesPerReq": {
+        "med": 662.2829534852725,
+        "range": [
+          661.0072653488677,
+          663.3351070818552
+        ]
+      }
+    },
+    "overhead": {
+      "thrPct": 79.88808118130581,
+      "p95Ms": 391.5158999999985,
+      "cpuPp": 108.70864434319668,
+      "memMiB": 376.4140625,
+      "cpuUsPerReqDelta": {
+        "med": 1466.4692740627675,
+        "range": [
+          1459.2746631527436,
+          1493.7367246594952
+        ]
+      }
+    }
+  }
+}

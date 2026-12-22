@@ -1,0 +1,1611 @@
+{
+  "timestamp": "2026-12-19T00:21:07.218Z",
+  "node": "v26.5.0",
+  "platform": "win32",
+  "runs": 5,
+  "rates": [
+    1000,
+    5000,
+    10000
+  ],
+  "seconds": 15,
+  "runMeta": [
+    {
+      "runIndex": 1,
+      "rate": 1000,
+      "sdkFirst": 0,
+      "exitCode": 3221226505,
+      "uvAssert": true,
+      "warnCount": 78,
+      "dropWarns": 10,
+      "overloadWarns": 0,
+      "discardWarns": 0
+    },
+    {
+      "runIndex": 1,
+      "rate": 5000,
+      "sdkFirst": 0,
+      "exitCode": 0,
+      "uvAssert": false,
+      "warnCount": 85,
+      "dropWarns": 10,
+      "overloadWarns": 0,
+      "discardWarns": 0
+    },
+    {
+      "runIndex": 1,
+      "rate": 10000,
+      "sdkFirst": 0,
+      "exitCode": 0,
+      "uvAssert": false,
+      "warnCount": 95,
+      "dropWarns": 10,
+      "overloadWarns": 0,
+      "discardWarns": 0
+    },
+    {
+      "runIndex": 2,
+      "rate": 1000,
+      "sdkFirst": 1,
+      "exitCode": 0,
+      "uvAssert": false,
+      "warnCount": 93,
+      "dropWarns": 10,
+      "overloadWarns": 0,
+      "discardWarns": 0
+    },
+    {
+      "runIndex": 2,
+      "rate": 5000,
+      "sdkFirst": 1,
+      "exitCode": 0,
+      "uvAssert": false,
+      "warnCount": 91,
+      "dropWarns": 10,
+      "overloadWarns": 0,
+      "discardWarns": 0
+    },
+    {
+      "runIndex": 2,
+      "rate": 10000,
+      "sdkFirst": 1,
+      "exitCode": 0,
+      "uvAssert": false,
+      "warnCount": 95,
+      "dropWarns": 10,
+      "overloadWarns": 0,
+      "discardWarns": 0
+    },
+    {
+      "runIndex": 3,
+      "rate": 1000,
+      "sdkFirst": 0,
+      "exitCode": 0,
+      "uvAssert": false,
+      "warnCount": 101,
+      "dropWarns": 10,
+      "overloadWarns": 0,
+      "discardWarns": 0
+    },
+    {
+      "runIndex": 3,
+      "rate": 5000,
+      "sdkFirst": 0,
+      "exitCode": 0,
+      "uvAssert": false,
+      "warnCount": 92,
+      "dropWarns": 10,
+      "overloadWarns": 0,
+      "discardWarns": 0
+    },
+    {
+      "runIndex": 3,
+      "rate": 10000,
+      "sdkFirst": 0,
+      "exitCode": 0,
+      "uvAssert": false,
+      "warnCount": 91,
+      "dropWarns": 11,
+      "overloadWarns": 0,
+      "discardWarns": 0
+    },
+    {
+      "runIndex": 4,
+      "rate": 1000,
+      "sdkFirst": 1,
+      "exitCode": 0,
+      "uvAssert": false,
+      "warnCount": 94,
+      "dropWarns": 10,
+      "overloadWarns": 0,
+      "discardWarns": 0
+    },
+    {
+      "runIndex": 4,
+      "rate": 5000,
+      "sdkFirst": 1,
+      "exitCode": 0,
+      "uvAssert": false,
+      "warnCount": 89,
+      "dropWarns": 10,
+      "overloadWarns": 0,
+      "discardWarns": 0
+    },
+    {
+      "runIndex": 4,
+      "rate": 10000,
+      "sdkFirst": 1,
+      "exitCode": 0,
+      "uvAssert": false,
+      "warnCount": 88,
+      "dropWarns": 10,
+      "overloadWarns": 0,
+      "discardWarns": 0
+    },
+    {
+      "runIndex": 5,
+      "rate": 1000,
+      "sdkFirst": 0,
+      "exitCode": 0,
+      "uvAssert": false,
+      "warnCount": 93,
+      "dropWarns": 10,
+      "overloadWarns": 0,
+      "discardWarns": 0
+    },
+    {
+      "runIndex": 5,
+      "rate": 5000,
+      "sdkFirst": 0,
+      "exitCode": 0,
+      "uvAssert": false,
+      "warnCount": 98,
+      "dropWarns": 11,
+      "overloadWarns": 0,
+      "discardWarns": 0
+    },
+    {
+      "runIndex": 5,
+      "rate": 10000,
+      "sdkFirst": 0,
+      "exitCode": 0,
+      "uvAssert": false,
+      "warnCount": 94,
+      "dropWarns": 10,
+      "overloadWarns": 0,
+      "discardWarns": 0
+    }
+  ],
+  "summary": {
+    "1000": {
+      "rate": 1000,
+      "offCount": 5,
+      "onCount": 5,
+      "off": {
+        "rps": {
+          "median": 999.8,
+          "min": 999.6666666666666,
+          "max": 999.9333333333333,
+          "values": [
+            999.8,
+            999.9333333333333,
+            999.6666666666666,
+            999.9333333333333,
+            999.6666666666666
+          ]
+        },
+        "p95": {
+          "median": 2.141199999998207,
+          "min": 1.97269999999844,
+          "max": 2.3192999999992026,
+          "values": [
+            1.97269999999844,
+            2.141199999998207,
+            2.0758999999998196,
+            2.3192999999992026,
+            2.2653999999993175
+          ]
+        },
+        "p99": {
+          "median": 2.7387999999991735,
+          "min": 2.618399999999383,
+          "max": 3.377999999996973,
+          "values": [
+            2.6629999999986467,
+            2.7387999999991735,
+            2.618399999999383,
+            3.377999999996973,
+            3.058100000002014
+          ]
+        },
+        "cpuPct": {
+          "median": 11.023255674630237,
+          "min": 4.581615527180261,
+          "max": 18.82940868665607,
+          "values": [
+            10.192383603877982,
+            11.023255674630237,
+            4.581615527180261,
+            12.901098772203497,
+            18.82940868665607
+          ]
+        },
+        "peakMiB": {
+          "median": 63.77734375,
+          "min": 62.98828125,
+          "max": 64.65625,
+          "values": [
+            62.98828125,
+            63.828125,
+            63.61328125,
+            63.77734375,
+            64.65625
+          ]
+        },
+        "loopP99": {
+          "median": 16.277503,
+          "min": 16.244735,
+          "max": 16.392191,
+          "values": [
+            16.326655,
+            16.277503,
+            16.277503,
+            16.392191,
+            16.244735
+          ]
+        },
+        "failed": 0
+      },
+      "on": {
+        "rps": {
+          "median": 954.0666666666667,
+          "min": 801.9333333333333,
+          "max": 966.4,
+          "values": [
+            801.9333333333333,
+            926.8,
+            966.4,
+            961.3333333333334,
+            954.0666666666667
+          ]
+        },
+        "p95": {
+          "median": 389.6480999999985,
+          "min": 322.5593999999983,
+          "max": 509.40209999999934,
+          "values": [
+            509.40209999999934,
+            396.0115999999998,
+            322.5593999999983,
+            333.33309999999983,
+            389.6480999999985
+          ]
+        },
+        "p99": {
+          "median": 432.6795999999995,
+          "min": 363.5147999999972,
+          "max": 555.6130000000012,
+          "values": [
+            555.6130000000012,
+            432.6795999999995,
+            363.5147999999972,
+            420.71839999999975,
+            453.0455000000002
+          ]
+        },
+        "cpuPct": {
+          "median": 157.6921722028286,
+          "min": 148.34385194025106,
+          "max": 158.64067156929917,
+          "values": [
+            148.34385194025106,
+            154.989021218421,
+            158.2215927302799,
+            158.64067156929917,
+            157.6921722028286
+          ]
+        },
+        "peakMiB": {
+          "median": 468.98828125,
+          "min": 455.84375,
+          "max": 490.046875,
+          "values": [
+            490.046875,
+            470.48046875,
+            468.98828125,
+            455.84375,
+            463.62890625
+          ]
+        },
+        "loopP99": {
+          "median": 243.400703,
+          "min": 227.016703,
+          "max": 315.883519,
+          "values": [
+            314.310655,
+            243.400703,
+            227.016703,
+            235.012095,
+            315.883519
+          ]
+        },
+        "workerCompleted": {
+          "median": 70313,
+          "min": 57572,
+          "max": 72594,
+          "values": [
+            57572,
+            69341,
+            72594,
+            72161,
+            70313
+          ]
+        },
+        "localFallback": {
+          "median": 866,
+          "min": 26,
+          "max": 3344,
+          "values": [
+            3344,
+            866,
+            26,
+            371,
+            1201
+          ]
+        },
+        "workerPending": {
+          "median": 255,
+          "min": 125,
+          "max": 321,
+          "values": [
+            321,
+            261,
+            255,
+            181,
+            125
+          ]
+        },
+        "failed": 0
+      },
+      "integrityOk": true,
+      "integrityIssues": [],
+      "overhead": {
+        "thrLossPct": 4.574248182969918,
+        "extraP95Ms": 387.5069000000003,
+        "extraCpuPp": 146.66891652819837,
+        "extraMemMiB": 405.2109375,
+        "pass": {
+          "thr": true,
+          "p95": false,
+          "cpu": false,
+          "mem": false,
+          "all": false
+        }
+      }
+    },
+    "5000": {
+      "rate": 5000,
+      "offCount": 5,
+      "onCount": 5,
+      "off": {
+        "rps": {
+          "median": 4948.466666666666,
+          "min": 4941.133333333333,
+          "max": 4996.733333333334,
+          "values": [
+            4996.733333333334,
+            4941.133333333333,
+            4945.2,
+            4952.933333333333,
+            4948.466666666666
+          ]
+        },
+        "p95": {
+          "median": 8.978699999999662,
+          "min": 7.269800000000032,
+          "max": 9.146999999997206,
+          "values": [
+            7.269800000000032,
+            8.956599999997707,
+            9.145500000000538,
+            9.146999999997206,
+            8.978699999999662
+          ]
+        },
+        "p99": {
+          "median": 32.46109999999862,
+          "min": 11.279700000000958,
+          "max": 33.5538000000015,
+          "values": [
+            11.279700000000958,
+            32.56850000000122,
+            32.46109999999862,
+            26.329099999999016,
+            33.5538000000015
+          ]
+        },
+        "cpuPct": {
+          "median": 41.90941499057945,
+          "min": 35.88330743114229,
+          "max": 62.699248421577806,
+          "values": [
+            39.720968164082116,
+            62.699248421577806,
+            60.49172695620119,
+            41.90941499057945,
+            35.88330743114229
+          ]
+        },
+        "peakMiB": {
+          "median": 67.96484375,
+          "min": 67.1796875,
+          "max": 68.140625,
+          "values": [
+            67.1796875,
+            67.96484375,
+            68.140625,
+            67.87109375,
+            68.0703125
+          ]
+        },
+        "loopP99": {
+          "median": 17.039359,
+          "min": 16.924671,
+          "max": 17.825791,
+          "values": [
+            16.973823,
+            17.825791,
+            17.039359,
+            17.760255,
+            16.924671
+          ]
+        },
+        "failed": 131
+      },
+      "on": {
+        "rps": {
+          "median": 1033.2666666666667,
+          "min": 908.6,
+          "max": 1084.1333333333334,
+          "values": [
+            908.6,
+            1037.2,
+            1033.2666666666667,
+            969.4666666666667,
+            1084.1333333333334
+          ]
+        },
+        "p95": {
+          "median": 419.869200000001,
+          "min": 375.8993999999984,
+          "max": 523.723399999999,
+          "values": [
+            523.723399999999,
+            407.59120000000075,
+            419.869200000001,
+            438.3875000000007,
+            375.8993999999984
+          ]
+        },
+        "p99": {
+          "median": 518.6625999999997,
+          "min": 452.0089000000007,
+          "max": 597.6222999999991,
+          "values": [
+            597.6222999999991,
+            527.4299000000001,
+            518.6625999999997,
+            511.9894999999997,
+            452.0089000000007
+          ]
+        },
+        "cpuPct": {
+          "median": 158.6552789402766,
+          "min": 153.1687687855098,
+          "max": 165.2574127634392,
+          "values": [
+            153.1687687855098,
+            165.2574127634392,
+            154.94650500995343,
+            158.6552789402766,
+            161.3016832055862
+          ]
+        },
+        "peakMiB": {
+          "median": 486.296875,
+          "min": 472.3515625,
+          "max": 520.515625,
+          "values": [
+            520.515625,
+            486.296875,
+            472.3515625,
+            481.30078125,
+            494.15625
+          ]
+        },
+        "loopP99": {
+          "median": 295.436287,
+          "min": 239.337471,
+          "max": 363.855871,
+          "values": [
+            363.855871,
+            295.436287,
+            331.612159,
+            273.416191,
+            239.337471
+          ]
+        },
+        "workerCompleted": {
+          "median": 75447,
+          "min": 64354,
+          "max": 79830,
+          "values": [
+            64354,
+            76246,
+            75447,
+            70785,
+            79830
+          ]
+        },
+        "localFallback": {
+          "median": 2937,
+          "min": 2205,
+          "max": 4593,
+          "values": [
+            4593,
+            2205,
+            3079,
+            2937,
+            2279
+          ]
+        },
+        "workerPending": {
+          "median": 122,
+          "min": 10,
+          "max": 319,
+          "values": [
+            319,
+            269,
+            10,
+            20,
+            122
+          ]
+        },
+        "failed": 0
+      },
+      "integrityOk": true,
+      "integrityIssues": [],
+      "overhead": {
+        "thrLossPct": 79.11945787920838,
+        "extraP95Ms": 410.89050000000134,
+        "extraCpuPp": 116.74586394969714,
+        "extraMemMiB": 418.33203125,
+        "pass": {
+          "thr": false,
+          "p95": false,
+          "cpu": false,
+          "mem": false,
+          "all": false
+        }
+      }
+    },
+    "10000": {
+      "rate": 10000,
+      "offCount": 5,
+      "onCount": 5,
+      "off": {
+        "rps": {
+          "median": 9340.933333333332,
+          "min": 9208.466666666667,
+          "max": 9567.533333333333,
+          "values": [
+            9208.466666666667,
+            9567.533333333333,
+            9486.333333333334,
+            9310.8,
+            9340.933333333332
+          ]
+        },
+        "p95": {
+          "median": 30.66449999999986,
+          "min": 27.77679999999964,
+          "max": 32.25350000000071,
+          "values": [
+            32.25350000000071,
+            27.77679999999964,
+            29.315600000000813,
+            31.332899999997608,
+            30.66449999999986
+          ]
+        },
+        "p99": {
+          "median": 36.81710000000021,
+          "min": 32.74829999999929,
+          "max": 38.11510000000089,
+          "values": [
+            36.81710000000021,
+            32.74829999999929,
+            35.433899999999994,
+            37.25849999999991,
+            38.11510000000089
+          ]
+        },
+        "cpuPct": {
+          "median": 76.07429080600913,
+          "min": 74.9330146875873,
+          "max": 78.62586021646628,
+          "values": [
+            75.62570266075967,
+            76.94202975407273,
+            78.62586021646628,
+            76.07429080600913,
+            74.9330146875873
+          ]
+        },
+        "peakMiB": {
+          "median": 68.65625,
+          "min": 67.515625,
+          "max": 69.9609375,
+          "values": [
+            68.453125,
+            69.9609375,
+            67.515625,
+            69.07421875,
+            68.65625
+          ]
+        },
+        "loopP99": {
+          "median": 15.982591,
+          "min": 15.663103,
+          "max": 16.162815,
+          "values": [
+            15.982591,
+            16.162815,
+            15.990783,
+            15.663103,
+            15.892479
+          ]
+        },
+        "failed": 0
+      },
+      "on": {
+        "rps": {
+          "median": 1007.8666666666667,
+          "min": 963.7333333333333,
+          "max": 1089,
+          "values": [
+            1069.1333333333334,
+            1089,
+            1004.2,
+            963.7333333333333,
+            1007.8666666666667
+          ]
+        },
+        "p95": {
+          "median": 430.6683000000012,
+          "min": 372.23099999999977,
+          "max": 455.5764999999992,
+          "values": [
+            372.23099999999977,
+            375.7578999999987,
+            430.6683000000012,
+            436.27499999999964,
+            455.5764999999992
+          ]
+        },
+        "p99": {
+          "median": 462.46990000000005,
+          "min": 415.0761000000002,
+          "max": 551.2749999999996,
+          "values": [
+            428.130799999999,
+            415.0761000000002,
+            462.46990000000005,
+            551.2749999999996,
+            526.3433000000005
+          ]
+        },
+        "cpuPct": {
+          "median": 160.77136139189696,
+          "min": 149.28194161601468,
+          "max": 162.10401527957674,
+          "values": [
+            161.30952659914456,
+            162.10401527957674,
+            160.77136139189696,
+            149.28194161601468,
+            156.47256481485226
+          ]
+        },
+        "peakMiB": {
+          "median": 501.75390625,
+          "min": 488.75390625,
+          "max": 517.2421875,
+          "values": [
+            501.75390625,
+            506.0625,
+            492.47265625,
+            488.75390625,
+            517.2421875
+          ]
+        },
+        "loopP99": {
+          "median": 249.692159,
+          "min": 243.793919,
+          "max": 311.164927,
+          "values": [
+            249.692159,
+            243.793919,
+            249.561087,
+            305.922047,
+            311.164927
+          ]
+        },
+        "workerCompleted": {
+          "median": 72728,
+          "min": 69787,
+          "max": 81496,
+          "values": [
+            78546,
+            81496,
+            72728,
+            69787,
+            71573
+          ]
+        },
+        "localFallback": {
+          "median": 3275,
+          "min": 952,
+          "max": 4783,
+          "values": [
+            2655,
+            952,
+            3665,
+            3275,
+            4783
+          ]
+        },
+        "workerPending": {
+          "median": 215,
+          "min": 5,
+          "max": 320,
+          "values": [
+            5,
+            302,
+            46,
+            215,
+            320
+          ]
+        },
+        "failed": 0
+      },
+      "integrityOk": true,
+      "integrityIssues": [],
+      "overhead": {
+        "thrLossPct": 89.21021453958919,
+        "extraP95Ms": 400.0038000000013,
+        "extraCpuPp": 84.69707058588783,
+        "extraMemMiB": 433.09765625,
+        "pass": {
+          "thr": false,
+          "p95": false,
+          "cpu": false,
+          "mem": false,
+          "all": false
+        }
+      }
+    }
+  },
+  "raw": [
+    {
+      "runIndex": 1,
+      "sdkFirst": 0,
+      "rate": 1000,
+      "mode": "off",
+      "duration": 15,
+      "rps": 999.8,
+      "ok": 14997,
+      "failed": 0,
+      "missed": 3,
+      "p50": 0.9238000000004831,
+      "p95": 1.97269999999844,
+      "p99": 2.6629999999986467,
+      "cpuPct": 10.192383603877982,
+      "peakMiB": 62.98828125,
+      "loopP99": 16.326655,
+      "events": {
+        "unpaired": 0,
+        "unique": 0,
+        "embedded": 0,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 1,
+      "sdkFirst": 0,
+      "rate": 1000,
+      "mode": "on",
+      "duration": 15,
+      "rps": 801.9333333333333,
+      "ok": 12262,
+      "failed": 0,
+      "missed": 2738,
+      "p50": 323.3449000000037,
+      "p95": 509.40209999999934,
+      "p99": 555.6130000000012,
+      "cpuPct": 148.34385194025106,
+      "peakMiB": 490.046875,
+      "loopP99": 314.310655,
+      "workerCompleted": 57572,
+      "localFallback": 3344,
+      "workerPending": 321,
+      "events": {
+        "span": 36786,
+        "request": 12262,
+        "trace": 12262,
+        "unpaired": 0,
+        "unique": 61310,
+        "embedded": 36786,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 1,
+      "sdkFirst": 0,
+      "rate": 5000,
+      "mode": "off",
+      "duration": 15,
+      "rps": 4996.733333333334,
+      "ok": 74986,
+      "failed": 0,
+      "missed": 14,
+      "p50": 2.82129999999961,
+      "p95": 7.269800000000032,
+      "p99": 11.279700000000958,
+      "cpuPct": 39.720968164082116,
+      "peakMiB": 67.1796875,
+      "loopP99": 16.973823,
+      "events": {
+        "unpaired": 0,
+        "unique": 0,
+        "embedded": 0,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 1,
+      "sdkFirst": 0,
+      "rate": 5000,
+      "mode": "on",
+      "duration": 15,
+      "rps": 908.6,
+      "ok": 13884,
+      "failed": 0,
+      "missed": 61116,
+      "p50": 285.3021000000008,
+      "p95": 523.723399999999,
+      "p99": 597.6222999999991,
+      "cpuPct": 153.1687687855098,
+      "peakMiB": 520.515625,
+      "loopP99": 363.855871,
+      "workerCompleted": 64354,
+      "localFallback": 4593,
+      "workerPending": 319,
+      "events": {
+        "request": 13884,
+        "span": 41652,
+        "trace": 13884,
+        "unpaired": 0,
+        "unique": 69420,
+        "embedded": 41652,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 1,
+      "sdkFirst": 0,
+      "rate": 10000,
+      "mode": "off",
+      "duration": 15,
+      "rps": 9208.466666666667,
+      "ok": 138383,
+      "failed": 0,
+      "missed": 11617,
+      "p50": 12.470099999999547,
+      "p95": 32.25350000000071,
+      "p99": 36.81710000000021,
+      "cpuPct": 75.62570266075967,
+      "peakMiB": 68.453125,
+      "loopP99": 15.982591,
+      "events": {
+        "unpaired": 0,
+        "unique": 0,
+        "embedded": 0,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 1,
+      "sdkFirst": 0,
+      "rate": 10000,
+      "mode": "on",
+      "duration": 15,
+      "rps": 1069.1333333333334,
+      "ok": 16293,
+      "failed": 0,
+      "missed": 133707,
+      "p50": 251.58069999999861,
+      "p95": 372.23099999999977,
+      "p99": 428.130799999999,
+      "cpuPct": 161.30952659914456,
+      "peakMiB": 501.75390625,
+      "loopP99": 249.692159,
+      "workerCompleted": 78546,
+      "localFallback": 2655,
+      "workerPending": 5,
+      "events": {
+        "request": 16293,
+        "span": 48879,
+        "trace": 16293,
+        "unpaired": 0,
+        "unique": 81465,
+        "embedded": 48879,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 2,
+      "sdkFirst": 1,
+      "rate": 1000,
+      "mode": "on",
+      "duration": 15,
+      "rps": 926.8,
+      "ok": 14112,
+      "failed": 0,
+      "missed": 888,
+      "p50": 140.79399999999805,
+      "p95": 396.0115999999998,
+      "p99": 432.6795999999995,
+      "cpuPct": 154.989021218421,
+      "peakMiB": 470.48046875,
+      "loopP99": 243.400703,
+      "workerCompleted": 69341,
+      "localFallback": 866,
+      "workerPending": 261,
+      "events": {
+        "span": 42336,
+        "request": 14112,
+        "trace": 14112,
+        "unpaired": 0,
+        "unique": 70560,
+        "embedded": 42336,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 2,
+      "sdkFirst": 1,
+      "rate": 1000,
+      "mode": "off",
+      "duration": 15,
+      "rps": 999.9333333333333,
+      "ok": 14999,
+      "failed": 0,
+      "missed": 1,
+      "p50": 1.2285999999949127,
+      "p95": 2.141199999998207,
+      "p99": 2.7387999999991735,
+      "cpuPct": 11.023255674630237,
+      "peakMiB": 63.828125,
+      "loopP99": 16.277503,
+      "events": {
+        "unpaired": 0,
+        "unique": 0,
+        "embedded": 0,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 2,
+      "sdkFirst": 1,
+      "rate": 5000,
+      "mode": "on",
+      "duration": 15,
+      "rps": 1037.2,
+      "ok": 15814,
+      "failed": 0,
+      "missed": 59186,
+      "p50": 250.83950000000004,
+      "p95": 407.59120000000075,
+      "p99": 527.4299000000001,
+      "cpuPct": 165.2574127634392,
+      "peakMiB": 486.296875,
+      "loopP99": 295.436287,
+      "workerCompleted": 76246,
+      "localFallback": 2205,
+      "workerPending": 269,
+      "events": {
+        "request": 15814,
+        "span": 47442,
+        "trace": 15814,
+        "unpaired": 0,
+        "unique": 79070,
+        "embedded": 47442,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 2,
+      "sdkFirst": 1,
+      "rate": 5000,
+      "mode": "off",
+      "duration": 15,
+      "rps": 4941.133333333333,
+      "ok": 74137,
+      "failed": 89,
+      "missed": 774,
+      "p50": 3.0813000000016473,
+      "p95": 8.956599999997707,
+      "p99": 32.56850000000122,
+      "cpuPct": 62.699248421577806,
+      "peakMiB": 67.96484375,
+      "loopP99": 17.825791,
+      "events": {
+        "unpaired": 0,
+        "unique": 0,
+        "embedded": 0,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 2,
+      "sdkFirst": 1,
+      "rate": 10000,
+      "mode": "on",
+      "duration": 15,
+      "rps": 1089,
+      "ok": 16591,
+      "failed": 0,
+      "missed": 133409,
+      "p50": 239.65589999999975,
+      "p95": 375.7578999999987,
+      "p99": 415.0761000000002,
+      "cpuPct": 162.10401527957674,
+      "peakMiB": 506.0625,
+      "loopP99": 243.793919,
+      "workerCompleted": 81496,
+      "localFallback": 952,
+      "workerPending": 302,
+      "events": {
+        "request": 16591,
+        "span": 49773,
+        "trace": 16591,
+        "unpaired": 0,
+        "unique": 82955,
+        "embedded": 49773,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 2,
+      "sdkFirst": 1,
+      "rate": 10000,
+      "mode": "off",
+      "duration": 15,
+      "rps": 9567.533333333333,
+      "ok": 143769,
+      "failed": 0,
+      "missed": 6231,
+      "p50": 10.117099999999482,
+      "p95": 27.77679999999964,
+      "p99": 32.74829999999929,
+      "cpuPct": 76.94202975407273,
+      "peakMiB": 69.9609375,
+      "loopP99": 16.162815,
+      "events": {
+        "unpaired": 0,
+        "unique": 0,
+        "embedded": 0,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 3,
+      "sdkFirst": 0,
+      "rate": 1000,
+      "mode": "off",
+      "duration": 15,
+      "rps": 999.6666666666666,
+      "ok": 14995,
+      "failed": 0,
+      "missed": 5,
+      "p50": 0.9944000000004962,
+      "p95": 2.0758999999998196,
+      "p99": 2.618399999999383,
+      "cpuPct": 4.581615527180261,
+      "peakMiB": 63.61328125,
+      "loopP99": 16.277503,
+      "events": {
+        "unpaired": 0,
+        "unique": 0,
+        "embedded": 0,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 3,
+      "sdkFirst": 0,
+      "rate": 1000,
+      "mode": "on",
+      "duration": 15,
+      "rps": 966.4,
+      "ok": 14593,
+      "failed": 0,
+      "missed": 407,
+      "p50": 101.72750000000087,
+      "p95": 322.5593999999983,
+      "p99": 363.5147999999972,
+      "cpuPct": 158.2215927302799,
+      "peakMiB": 468.98828125,
+      "loopP99": 227.016703,
+      "workerCompleted": 72594,
+      "localFallback": 26,
+      "workerPending": 255,
+      "events": {
+        "span": 43779,
+        "request": 14593,
+        "trace": 14593,
+        "unpaired": 0,
+        "unique": 72965,
+        "embedded": 43779,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 3,
+      "sdkFirst": 0,
+      "rate": 5000,
+      "mode": "off",
+      "duration": 15,
+      "rps": 4945.2,
+      "ok": 74239,
+      "failed": 34,
+      "missed": 727,
+      "p50": 3.034299999999348,
+      "p95": 9.145500000000538,
+      "p99": 32.46109999999862,
+      "cpuPct": 60.49172695620119,
+      "peakMiB": 68.140625,
+      "loopP99": 17.039359,
+      "events": {
+        "unpaired": 0,
+        "unique": 0,
+        "embedded": 0,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 3,
+      "sdkFirst": 0,
+      "rate": 5000,
+      "mode": "on",
+      "duration": 15,
+      "rps": 1033.2666666666667,
+      "ok": 15755,
+      "failed": 0,
+      "missed": 59245,
+      "p50": 250.0639999999985,
+      "p95": 419.869200000001,
+      "p99": 518.6625999999997,
+      "cpuPct": 154.94650500995343,
+      "peakMiB": 472.3515625,
+      "loopP99": 331.612159,
+      "workerCompleted": 75447,
+      "localFallback": 3079,
+      "workerPending": 10,
+      "events": {
+        "request": 15755,
+        "span": 47265,
+        "trace": 15755,
+        "unpaired": 0,
+        "unique": 78775,
+        "embedded": 47265,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 3,
+      "sdkFirst": 0,
+      "rate": 10000,
+      "mode": "off",
+      "duration": 15,
+      "rps": 9486.333333333334,
+      "ok": 142334,
+      "failed": 0,
+      "missed": 7666,
+      "p50": 10.652900000000955,
+      "p95": 29.315600000000813,
+      "p99": 35.433899999999994,
+      "cpuPct": 78.62586021646628,
+      "peakMiB": 67.515625,
+      "loopP99": 15.990783,
+      "events": {
+        "unpaired": 0,
+        "unique": 0,
+        "embedded": 0,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 3,
+      "sdkFirst": 0,
+      "rate": 10000,
+      "mode": "on",
+      "duration": 15,
+      "rps": 1004.2,
+      "ok": 15319,
+      "failed": 0,
+      "missed": 134681,
+      "p50": 269.9210000000021,
+      "p95": 430.6683000000012,
+      "p99": 462.46990000000005,
+      "cpuPct": 160.77136139189696,
+      "peakMiB": 492.47265625,
+      "loopP99": 249.561087,
+      "workerCompleted": 72728,
+      "localFallback": 3665,
+      "workerPending": 46,
+      "events": {
+        "span": 45957,
+        "request": 15319,
+        "trace": 15319,
+        "unpaired": 0,
+        "unique": 76595,
+        "embedded": 45957,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 4,
+      "sdkFirst": 1,
+      "rate": 1000,
+      "mode": "on",
+      "duration": 15,
+      "rps": 961.3333333333334,
+      "ok": 14561,
+      "failed": 0,
+      "missed": 439,
+      "p50": 161.3744999999999,
+      "p95": 333.33309999999983,
+      "p99": 420.71839999999975,
+      "cpuPct": 158.64067156929917,
+      "peakMiB": 455.84375,
+      "loopP99": 235.012095,
+      "workerCompleted": 72161,
+      "localFallback": 371,
+      "workerPending": 181,
+      "events": {
+        "span": 43683,
+        "request": 14561,
+        "trace": 14561,
+        "unpaired": 0,
+        "unique": 72805,
+        "embedded": 43683,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 4,
+      "sdkFirst": 1,
+      "rate": 1000,
+      "mode": "off",
+      "duration": 15,
+      "rps": 999.9333333333333,
+      "ok": 14999,
+      "failed": 0,
+      "missed": 1,
+      "p50": 1.2298999999984517,
+      "p95": 2.3192999999992026,
+      "p99": 3.377999999996973,
+      "cpuPct": 12.901098772203497,
+      "peakMiB": 63.77734375,
+      "loopP99": 16.392191,
+      "events": {
+        "unpaired": 0,
+        "unique": 0,
+        "embedded": 0,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 4,
+      "sdkFirst": 1,
+      "rate": 5000,
+      "mode": "on",
+      "duration": 15,
+      "rps": 969.4666666666667,
+      "ok": 14798,
+      "failed": 0,
+      "missed": 60202,
+      "p50": 279.7306000000008,
+      "p95": 438.3875000000007,
+      "p99": 511.9894999999997,
+      "cpuPct": 158.6552789402766,
+      "peakMiB": 481.30078125,
+      "loopP99": 273.416191,
+      "workerCompleted": 70785,
+      "localFallback": 2937,
+      "workerPending": 20,
+      "events": {
+        "request": 14798,
+        "span": 44394,
+        "trace": 14798,
+        "unpaired": 0,
+        "unique": 73990,
+        "embedded": 44394,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 4,
+      "sdkFirst": 1,
+      "rate": 5000,
+      "mode": "off",
+      "duration": 15,
+      "rps": 4952.933333333333,
+      "ok": 74294,
+      "failed": 0,
+      "missed": 706,
+      "p50": 3.14259999999922,
+      "p95": 9.146999999997206,
+      "p99": 26.329099999999016,
+      "cpuPct": 41.90941499057945,
+      "peakMiB": 67.87109375,
+      "loopP99": 17.760255,
+      "events": {
+        "unpaired": 0,
+        "unique": 0,
+        "embedded": 0,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 4,
+      "sdkFirst": 1,
+      "rate": 10000,
+      "mode": "on",
+      "duration": 15,
+      "rps": 963.7333333333333,
+      "ok": 14712,
+      "failed": 0,
+      "missed": 135288,
+      "p50": 273.16749999999956,
+      "p95": 436.27499999999964,
+      "p99": 551.2749999999996,
+      "cpuPct": 149.28194161601468,
+      "peakMiB": 488.75390625,
+      "loopP99": 305.922047,
+      "workerCompleted": 69787,
+      "localFallback": 3275,
+      "workerPending": 215,
+      "events": {
+        "request": 14712,
+        "span": 44136,
+        "trace": 14712,
+        "unpaired": 0,
+        "unique": 73560,
+        "embedded": 44136,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 4,
+      "sdkFirst": 1,
+      "rate": 10000,
+      "mode": "off",
+      "duration": 15,
+      "rps": 9310.8,
+      "ok": 139662,
+      "failed": 0,
+      "missed": 10338,
+      "p50": 12.799999999995634,
+      "p95": 31.332899999997608,
+      "p99": 37.25849999999991,
+      "cpuPct": 76.07429080600913,
+      "peakMiB": 69.07421875,
+      "loopP99": 15.663103,
+      "events": {
+        "unpaired": 0,
+        "unique": 0,
+        "embedded": 0,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 5,
+      "sdkFirst": 0,
+      "rate": 1000,
+      "mode": "off",
+      "duration": 15,
+      "rps": 999.6666666666666,
+      "ok": 14995,
+      "failed": 0,
+      "missed": 5,
+      "p50": 1.2739999999994325,
+      "p95": 2.2653999999993175,
+      "p99": 3.058100000002014,
+      "cpuPct": 18.82940868665607,
+      "peakMiB": 64.65625,
+      "loopP99": 16.244735,
+      "events": {
+        "unpaired": 0,
+        "unique": 0,
+        "embedded": 0,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 5,
+      "sdkFirst": 0,
+      "rate": 1000,
+      "mode": "on",
+      "duration": 15,
+      "rps": 954.0666666666667,
+      "ok": 14350,
+      "failed": 0,
+      "missed": 650,
+      "p50": 152.61479999999938,
+      "p95": 389.6480999999985,
+      "p99": 453.0455000000002,
+      "cpuPct": 157.6921722028286,
+      "peakMiB": 463.62890625,
+      "loopP99": 315.883519,
+      "workerCompleted": 70313,
+      "localFallback": 1201,
+      "workerPending": 125,
+      "events": {
+        "span": 43050,
+        "request": 14350,
+        "trace": 14350,
+        "unpaired": 0,
+        "unique": 71750,
+        "embedded": 43050,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 5,
+      "sdkFirst": 0,
+      "rate": 5000,
+      "mode": "off",
+      "duration": 15,
+      "rps": 4948.466666666666,
+      "ok": 74278,
+      "failed": 8,
+      "missed": 714,
+      "p50": 2.990099999999984,
+      "p95": 8.978699999999662,
+      "p99": 33.5538000000015,
+      "cpuPct": 35.88330743114229,
+      "peakMiB": 68.0703125,
+      "loopP99": 16.924671,
+      "events": {
+        "unpaired": 0,
+        "unique": 0,
+        "embedded": 0,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 5,
+      "sdkFirst": 0,
+      "rate": 5000,
+      "mode": "on",
+      "duration": 15,
+      "rps": 1084.1333333333334,
+      "ok": 16513,
+      "failed": 0,
+      "missed": 58487,
+      "p50": 243.03710000000137,
+      "p95": 375.8993999999984,
+      "p99": 452.0089000000007,
+      "cpuPct": 161.3016832055862,
+      "peakMiB": 494.15625,
+      "loopP99": 239.337471,
+      "workerCompleted": 79830,
+      "localFallback": 2279,
+      "workerPending": 122,
+      "events": {
+        "request": 16513,
+        "span": 49539,
+        "trace": 16513,
+        "unpaired": 0,
+        "unique": 82565,
+        "embedded": 49539,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 5,
+      "sdkFirst": 0,
+      "rate": 10000,
+      "mode": "off",
+      "duration": 15,
+      "rps": 9340.933333333332,
+      "ok": 140251,
+      "failed": 0,
+      "missed": 9749,
+      "p50": 11.682300000000396,
+      "p95": 30.66449999999986,
+      "p99": 38.11510000000089,
+      "cpuPct": 74.9330146875873,
+      "peakMiB": 68.65625,
+      "loopP99": 15.892479,
+      "events": {
+        "unpaired": 0,
+        "unique": 0,
+        "embedded": 0,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    },
+    {
+      "runIndex": 5,
+      "sdkFirst": 0,
+      "rate": 10000,
+      "mode": "on",
+      "duration": 15,
+      "rps": 1007.8666666666667,
+      "ok": 15374,
+      "failed": 0,
+      "missed": 134626,
+      "p50": 266.08580000000075,
+      "p95": 455.5764999999992,
+      "p99": 526.3433000000005,
+      "cpuPct": 156.47256481485226,
+      "peakMiB": 517.2421875,
+      "loopP99": 311.164927,
+      "workerCompleted": 71573,
+      "localFallback": 4783,
+      "workerPending": 320,
+      "events": {
+        "request": 15374,
+        "span": 46122,
+        "trace": 15374,
+        "unpaired": 0,
+        "unique": 76870,
+        "embedded": 46122,
+        "missingSpans": 0,
+        "extraSpans": 0
+      }
+    }
+  ]
+}

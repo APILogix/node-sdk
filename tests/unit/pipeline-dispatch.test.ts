@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { it, afterEach } from 'node:test'
 import { SecurityScrubber } from '../../src/processors/security-scrubber.js'
-import { closePipelineWorker, dispatchPipeline, pipelineStats } from '../../src/processors/pipeline-dispatch.js'
+import { closePipelineWorker, dispatchPipeline, dispatchWire, pipelineStats, warmPipelineWorker } from '../../src/processors/pipeline-dispatch.js'
+import { encodeWire, snapshotBytes } from '../../src/transport/wire-snapshot.js'
 import { normalizeEvent } from '../../src/processors/normalizer.js'
 import { packForQueue, prepareScrubbedBatch, receiveWorkerEvent, restoreEvent, snapshotEventForExit } from '../../src/transport/wire-snapshot.js'
 import type { SDKEvent, EventMetadata } from '../../src/types/event.js'
@@ -15,6 +16,48 @@ const request = {
 } as unknown as SDKEvent
 
 afterEach(() => closePipelineWorker())
+
+it('primes the worker without sending data or fixing the first batch to a stale privacy policy', async () => {
+  const policy = SecurityScrubber.createIsolated(config.privacy)
+  const fixed = Object.freeze({ ...metadata })
+  const initial = pipelineStats()
+  warmPipelineWorker(policy, fixed)
+  warmPipelineWorker(policy, fixed)
+  assert.deepEqual(pipelineStats(), initial)
+  policy.handleConfigChange({} as ConfigDiff, { ...config, privacy: { ...config.privacy,
+    scrubbing: { ...config.privacy.scrubbing, enabled: true, fields: ['city'] } } })
+  const event = { ...request, body: { city: 'Jaipur' } } as SDKEvent
+  const result = await dispatchPipeline({ event }, fixed, policy)
+  assert.ok(result && !result.includes('Jaipur'))
+  assert.equal(pipelineStats().completed, initial.completed + 1)
+  assert.equal(pipelineStats().pending, 0)
+})
+
+it('retains independent UTF-8 records for batching, policy rotation and retry', async () => {
+  const policy = SecurityScrubber.createIsolated(config.privacy)
+  const events = Array.from({ length: 64 }, (_, i) => ({
+    ...request, eventId: String(i), body: { city: 'जयपुर\n🚀'.repeat(180), password: 'private' },
+  } as SDKEvent))
+  const replies = await Promise.all(events.map(event => dispatchWire({ event }, metadata, policy)))
+  const records = replies.map((reply, index) => {
+    assert.ok(reply instanceof Uint8Array)
+    assert.equal(reply.byteLength, reply.buffer.byteLength)
+    const record = receiveWorkerEvent(events[index]!, policy, reply)
+    assert.equal(snapshotBytes(record), reply.byteLength)
+    return record
+  })
+  const prepared = prepareScrubbedBatch(records, policy, 'requests', {})
+  assert.ok(prepared)
+  const wire = encodeWire(prepared).toString('utf8')
+  assert.equal(wire.includes('private'), false)
+  const expected = events.map(event => JSON.parse(JSON.stringify(policy.scrub(normalizeEvent(event, metadata)))))
+  assert.deepEqual(JSON.parse(wire).events, expected)
+  assert.deepEqual(records.map(snapshotEventForExit), expected)
+  policy.handleConfigChange({} as ConfigDiff, { ...config, privacy: { ...config.privacy,
+    scrubbing: { ...config.privacy.scrubbing, enabled: true, fields: ['city'] } } })
+  assert.equal(prepareScrubbedBatch(records, policy, 'requests', {}), undefined)
+  assert.deepEqual(records.map(restoreEvent), expected)
+})
 
 it('settles every admitted worker result once across sustained bursts', async () => {
   const policy = SecurityScrubber.createIsolated(config.privacy)

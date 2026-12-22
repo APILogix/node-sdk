@@ -1,0 +1,894 @@
+{
+  "name": "abl-row02-otel-only-1k",
+  "cfg": {
+    "wtRoot": "C:/Users/vikas/AppData/Local/Temp/sdk-wt/be13483",
+    "modeKind": "otel-only",
+    "expectIntegrity": false,
+    "allowHighLocalFallback": true,
+    "rate": 1000,
+    "runs": 5,
+    "seconds": 15,
+    "spanRate": 1
+  },
+  "pairs": [
+    {
+      "run": 1,
+      "sdkFirst": 0,
+      "valid": true,
+      "reasons": [],
+      "exitCode": 0,
+      "off": {
+        "rate": 1000,
+        "mode": "off",
+        "modeKind": "otel-only",
+        "duration": 15,
+        "rps": 999.8,
+        "completed": 14997,
+        "ok": 14997,
+        "failed": 0,
+        "missed": 3,
+        "p50": 0.904499999996915,
+        "p95": 1.8572999999996682,
+        "p99": 2.3862000000008265,
+        "durationMs": 15022.3911,
+        "cpuPct": 15.490210476546572,
+        "cpuTotalUs": 2327000,
+        "cpuUserUs": 1406000,
+        "cpuSystemUs": 921000,
+        "mainCpuPct": 11.855635951323354,
+        "mainCpuUs": 1781000,
+        "mainElu": {
+          "idle": 13954.530600000002,
+          "active": 1067.7324000039926,
+          "utilization": 0.07107666800958742
+        },
+        "workerCpuUs": null,
+        "workerCpuPct": null,
+        "workerElu": null,
+        "peakMiB": 63.7578125,
+        "endMemMiB": {
+          "rss": 60.84375,
+          "heapUsed": 11.109077453613281,
+          "heapTotal": 18.32421875,
+          "external": 2.8427648544311523,
+          "arrayBuffers": 0.13962173461914062
+        },
+        "loopP50": 15.712255,
+        "loopP95": 16.146431,
+        "loopP99": 16.261119,
+        "loopMax": 16.596991,
+        "warns": {
+          "stderr": 0,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "events": {
+          "unpaired": 0,
+          "unique": 0,
+          "embedded": 0,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 0,
+          "totalEvents": 0,
+          "totalWireBytes": 0,
+          "totalRawBytes": 0,
+          "postsByRoute": {},
+          "eventsByRoute": {},
+          "avgEventsPerPost": 0,
+          "batchSizeMin": 0,
+          "batchSizeP50": 0,
+          "batchSizeMax": 0
+        }
+      },
+      "on": {
+        "rate": 1000,
+        "mode": "on",
+        "modeKind": "otel-only",
+        "duration": 15,
+        "rps": 999.8,
+        "completed": 14997,
+        "ok": 14997,
+        "failed": 0,
+        "missed": 3,
+        "p50": 1.481999999999971,
+        "p95": 3.199000000000524,
+        "p99": 4.129099999998289,
+        "durationMs": 15021.126400000001,
+        "cpuPct": 8.940740955352057,
+        "cpuTotalUs": 1343000,
+        "cpuUserUs": 1031000,
+        "cpuSystemUs": 312000,
+        "mainCpuPct": 5.924988421640603,
+        "mainCpuUs": 890000,
+        "mainElu": {
+          "idle": 12217.5827,
+          "active": 2803.469400002765,
+          "utilization": 0.1866360213211862
+        },
+        "workerCpuUs": null,
+        "workerCpuPct": null,
+        "workerElu": null,
+        "peakMiB": 130.5390625,
+        "endMemMiB": {
+          "rss": 130.5390625,
+          "heapUsed": 55.801734924316406,
+          "heapTotal": 83.52734375,
+          "external": 2.9393062591552734,
+          "arrayBuffers": 0.13981151580810547
+        },
+        "loopP50": 15.351807,
+        "loopP95": 16.121855,
+        "loopP99": 16.228351,
+        "loopMax": 20.037631,
+        "warns": {
+          "stderr": 0,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "events": {
+          "unpaired": 0,
+          "unique": 0,
+          "embedded": 0,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 0,
+          "totalEvents": 0,
+          "totalWireBytes": 0,
+          "totalRawBytes": 0,
+          "postsByRoute": {},
+          "eventsByRoute": {},
+          "avgEventsPerPost": 0,
+          "batchSizeMin": 0,
+          "batchSizeP50": 0,
+          "batchSizeMax": 0
+        }
+      }
+    },
+    {
+      "run": 2,
+      "sdkFirst": 1,
+      "valid": true,
+      "reasons": [],
+      "exitCode": 0,
+      "off": {
+        "rate": 1000,
+        "mode": "off",
+        "modeKind": "otel-only",
+        "duration": 15,
+        "rps": 999.8666666666667,
+        "completed": 14998,
+        "ok": 14998,
+        "failed": 0,
+        "missed": 2,
+        "p50": 0.938399999999092,
+        "p95": 1.8068999999995867,
+        "p99": 2.365399999998772,
+        "durationMs": 15019.016000000001,
+        "cpuPct": 7.803440651504732,
+        "cpuTotalUs": 1172000,
+        "cpuUserUs": 703000,
+        "cpuSystemUs": 469000,
+        "mainCpuPct": 5.619542585213305,
+        "mainCpuUs": 844000,
+        "mainElu": {
+          "idle": 13934.706299999998,
+          "active": 1084.269499992682,
+          "utilization": 0.07219330495180706
+        },
+        "workerCpuUs": null,
+        "workerCpuPct": null,
+        "workerElu": null,
+        "peakMiB": 63.07421875,
+        "endMemMiB": {
+          "rss": 62.0390625,
+          "heapUsed": 10.995758056640625,
+          "heapTotal": 18.57421875,
+          "external": 2.8427648544311523,
+          "arrayBuffers": 0.13962173461914062
+        },
+        "loopP50": 15.769599,
+        "loopP95": 16.154623,
+        "loopP99": 16.293887,
+        "loopMax": 16.875519,
+        "warns": {
+          "stderr": 0,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "events": {
+          "unpaired": 0,
+          "unique": 0,
+          "embedded": 0,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 0,
+          "totalEvents": 0,
+          "totalWireBytes": 0,
+          "totalRawBytes": 0,
+          "postsByRoute": {},
+          "eventsByRoute": {},
+          "avgEventsPerPost": 0,
+          "batchSizeMin": 0,
+          "batchSizeP50": 0,
+          "batchSizeMax": 0
+        }
+      },
+      "on": {
+        "rate": 1000,
+        "mode": "on",
+        "modeKind": "otel-only",
+        "duration": 15,
+        "rps": 999.8666666666667,
+        "completed": 14998,
+        "ok": 14999,
+        "failed": 0,
+        "missed": 1,
+        "p50": 1.4707999999991443,
+        "p95": 3.135599999999613,
+        "p99": 4.1273999999993976,
+        "durationMs": 15013.765500000001,
+        "cpuPct": 19.875093959606602,
+        "cpuTotalUs": 2984000,
+        "cpuUserUs": 2250000,
+        "cpuSystemUs": 734000,
+        "mainCpuPct": 15.192724303573277,
+        "mainCpuUs": 2281000,
+        "mainElu": {
+          "idle": 12217.1249,
+          "active": 2796.521800002253,
+          "utilization": 0.18626532619832017
+        },
+        "workerCpuUs": null,
+        "workerCpuPct": null,
+        "workerElu": null,
+        "peakMiB": 125.953125,
+        "endMemMiB": {
+          "rss": 124.95703125,
+          "heapUsed": 30.616180419921875,
+          "heapTotal": 75.27734375,
+          "external": 2.9393062591552734,
+          "arrayBuffers": 0.13981151580810547
+        },
+        "loopP50": 15.302655,
+        "loopP95": 16.113663,
+        "loopP99": 16.269311,
+        "loopMax": 19.922943,
+        "warns": {
+          "stderr": 0,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "events": {
+          "unpaired": 0,
+          "unique": 0,
+          "embedded": 0,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 0,
+          "totalEvents": 0,
+          "totalWireBytes": 0,
+          "totalRawBytes": 0,
+          "postsByRoute": {},
+          "eventsByRoute": {},
+          "avgEventsPerPost": 0,
+          "batchSizeMin": 0,
+          "batchSizeP50": 0,
+          "batchSizeMax": 0
+        }
+      }
+    },
+    {
+      "run": 3,
+      "sdkFirst": 0,
+      "valid": true,
+      "reasons": [],
+      "exitCode": 0,
+      "off": {
+        "rate": 1000,
+        "mode": "off",
+        "modeKind": "otel-only",
+        "duration": 15,
+        "rps": 999.2666666666667,
+        "completed": 14989,
+        "ok": 14989,
+        "failed": 0,
+        "missed": 11,
+        "p50": 1.0002000000004045,
+        "p95": 2.0305000000007567,
+        "p99": 2.6247000000003027,
+        "durationMs": 15011.6295,
+        "cpuPct": 10.518511664573124,
+        "cpuTotalUs": 1579000,
+        "cpuUserUs": 985000,
+        "cpuSystemUs": 594000,
+        "mainCpuPct": 8.639968099399203,
+        "mainCpuUs": 1297000,
+        "mainElu": {
+          "idle": 13895.744600000002,
+          "active": 1115.704299999259,
+          "utilization": 0.07432355846738511
+        },
+        "workerCpuUs": null,
+        "workerCpuPct": null,
+        "workerElu": null,
+        "peakMiB": 63.3671875,
+        "endMemMiB": {
+          "rss": 61.640625,
+          "heapUsed": 11.344100952148438,
+          "heapTotal": 18.32421875,
+          "external": 2.8427648544311523,
+          "arrayBuffers": 0.13962173461914062
+        },
+        "loopP50": 15.753215,
+        "loopP95": 16.138239,
+        "loopP99": 16.220159,
+        "loopMax": 19.169279,
+        "warns": {
+          "stderr": 0,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "events": {
+          "unpaired": 0,
+          "unique": 0,
+          "embedded": 0,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 0,
+          "totalEvents": 0,
+          "totalWireBytes": 0,
+          "totalRawBytes": 0,
+          "postsByRoute": {},
+          "eventsByRoute": {},
+          "avgEventsPerPost": 0,
+          "batchSizeMin": 0,
+          "batchSizeP50": 0,
+          "batchSizeMax": 0
+        }
+      },
+      "on": {
+        "rate": 1000,
+        "mode": "on",
+        "modeKind": "otel-only",
+        "duration": 15,
+        "rps": 999.4,
+        "completed": 14991,
+        "ok": 14991,
+        "failed": 0,
+        "missed": 9,
+        "p50": 1.6234000000004016,
+        "p95": 3.4186999999983527,
+        "p99": 4.493200000004435,
+        "durationMs": 15014.378200000001,
+        "cpuPct": 25.595465551813525,
+        "cpuTotalUs": 3843000,
+        "cpuUserUs": 2922000,
+        "cpuSystemUs": 921000,
+        "mainCpuPct": 18.622149800382676,
+        "mainCpuUs": 2796000,
+        "mainElu": {
+          "idle": 11853.3302,
+          "active": 3161.0233000011326,
+          "utilization": 0.21053342723020968
+        },
+        "workerCpuUs": null,
+        "workerCpuPct": null,
+        "workerElu": null,
+        "peakMiB": 131.484375,
+        "endMemMiB": {
+          "rss": 131.5234375,
+          "heapUsed": 21.93073272705078,
+          "heapTotal": 75.27734375,
+          "external": 2.9393062591552734,
+          "arrayBuffers": 0.13981151580810547
+        },
+        "loopP50": 15.114239,
+        "loopP95": 16.105471,
+        "loopP99": 16.261119,
+        "loopMax": 16.809983,
+        "warns": {
+          "stderr": 0,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "events": {
+          "unpaired": 0,
+          "unique": 0,
+          "embedded": 0,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 0,
+          "totalEvents": 0,
+          "totalWireBytes": 0,
+          "totalRawBytes": 0,
+          "postsByRoute": {},
+          "eventsByRoute": {},
+          "avgEventsPerPost": 0,
+          "batchSizeMin": 0,
+          "batchSizeP50": 0,
+          "batchSizeMax": 0
+        }
+      }
+    },
+    {
+      "run": 4,
+      "sdkFirst": 1,
+      "valid": true,
+      "reasons": [],
+      "exitCode": 0,
+      "off": {
+        "rate": 1000,
+        "mode": "off",
+        "modeKind": "otel-only",
+        "duration": 15,
+        "rps": 999.2666666666667,
+        "completed": 14989,
+        "ok": 14989,
+        "failed": 0,
+        "missed": 11,
+        "p50": 0.9493000000002212,
+        "p95": 1.9658999999992375,
+        "p99": 2.562100000002829,
+        "durationMs": 15013.7898,
+        "cpuPct": 3.1171343560438016,
+        "cpuTotalUs": 468000,
+        "cpuUserUs": 281000,
+        "cpuSystemUs": 187000,
+        "mainCpuPct": 2.0847501141916878,
+        "mainCpuUs": 313000,
+        "mainElu": {
+          "idle": 13911.980599999999,
+          "active": 1101.793800003255,
+          "utilization": 0.07338553055672771
+        },
+        "workerCpuUs": null,
+        "workerCpuPct": null,
+        "workerElu": null,
+        "peakMiB": 62.0859375,
+        "endMemMiB": {
+          "rss": 62.12109375,
+          "heapUsed": 11.256309509277344,
+          "heapTotal": 18.57421875,
+          "external": 2.8427648544311523,
+          "arrayBuffers": 0.13962173461914062
+        },
+        "loopP50": 15.704063,
+        "loopP95": 16.154623,
+        "loopP99": 16.326655,
+        "loopMax": 16.990207,
+        "warns": {
+          "stderr": 0,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "events": {
+          "unpaired": 0,
+          "unique": 0,
+          "embedded": 0,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 0,
+          "totalEvents": 0,
+          "totalWireBytes": 0,
+          "totalRawBytes": 0,
+          "postsByRoute": {},
+          "eventsByRoute": {},
+          "avgEventsPerPost": 0,
+          "batchSizeMin": 0,
+          "batchSizeP50": 0,
+          "batchSizeMax": 0
+        }
+      },
+      "on": {
+        "rate": 1000,
+        "mode": "on",
+        "modeKind": "otel-only",
+        "duration": 15,
+        "rps": 999.6,
+        "completed": 14994,
+        "ok": 14994,
+        "failed": 0,
+        "missed": 6,
+        "p50": 1.5394999999998618,
+        "p95": 3.2369999999991705,
+        "p99": 4.271600000000035,
+        "durationMs": 15014.221299999997,
+        "cpuPct": 18.7289100367796,
+        "cpuTotalUs": 2812000,
+        "cpuUserUs": 1906000,
+        "cpuSystemUs": 906000,
+        "mainCpuPct": 13.740306332103952,
+        "mainCpuUs": 2063000,
+        "mainElu": {
+          "idle": 12245.136,
+          "active": 2768.9089000000945,
+          "utilization": 0.18442124813414384
+        },
+        "workerCpuUs": null,
+        "workerCpuPct": null,
+        "workerElu": null,
+        "peakMiB": 134.44140625,
+        "endMemMiB": {
+          "rss": 134.54296875,
+          "heapUsed": 37.141807556152344,
+          "heapTotal": 88.02734375,
+          "external": 2.9393062591552734,
+          "arrayBuffers": 0.13981151580810547
+        },
+        "loopP50": 15.359999,
+        "loopP95": 16.097279,
+        "loopP99": 16.211967,
+        "loopMax": 19.202047,
+        "warns": {
+          "stderr": 0,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "events": {
+          "unpaired": 0,
+          "unique": 0,
+          "embedded": 0,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 0,
+          "totalEvents": 0,
+          "totalWireBytes": 0,
+          "totalRawBytes": 0,
+          "postsByRoute": {},
+          "eventsByRoute": {},
+          "avgEventsPerPost": 0,
+          "batchSizeMin": 0,
+          "batchSizeP50": 0,
+          "batchSizeMax": 0
+        }
+      }
+    },
+    {
+      "run": 5,
+      "sdkFirst": 0,
+      "valid": true,
+      "reasons": [],
+      "exitCode": 0,
+      "off": {
+        "rate": 1000,
+        "mode": "off",
+        "modeKind": "otel-only",
+        "duration": 15,
+        "rps": 999.8,
+        "completed": 14997,
+        "ok": 14997,
+        "failed": 0,
+        "missed": 3,
+        "p50": 1.0023000000001048,
+        "p95": 2.018500000000131,
+        "p99": 2.569100000000617,
+        "durationMs": 15019.8661,
+        "cpuPct": 7.2770289210501025,
+        "cpuTotalUs": 1093000,
+        "cpuUserUs": 593000,
+        "cpuSystemUs": 500000,
+        "mainCpuPct": 5.512698944766226,
+        "mainCpuUs": 828000,
+        "mainElu": {
+          "idle": 13828.937899999999,
+          "active": 1190.7938999973908,
+          "utilization": 0.07928196827040532
+        },
+        "workerCpuUs": null,
+        "workerCpuPct": null,
+        "workerElu": null,
+        "peakMiB": 61.44921875,
+        "endMemMiB": {
+          "rss": 61.22265625,
+          "heapUsed": 11.382888793945312,
+          "heapTotal": 18.32421875,
+          "external": 2.8427648544311523,
+          "arrayBuffers": 0.13962173461914062
+        },
+        "loopP50": 15.728639,
+        "loopP95": 16.154623,
+        "loopP99": 16.277503,
+        "loopMax": 16.703487,
+        "warns": {
+          "stderr": 0,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "events": {
+          "unpaired": 0,
+          "unique": 0,
+          "embedded": 0,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 0,
+          "totalEvents": 0,
+          "totalWireBytes": 0,
+          "totalRawBytes": 0,
+          "postsByRoute": {},
+          "eventsByRoute": {},
+          "avgEventsPerPost": 0,
+          "batchSizeMin": 0,
+          "batchSizeP50": 0,
+          "batchSizeMax": 0
+        }
+      },
+      "on": {
+        "rate": 1000,
+        "mode": "on",
+        "modeKind": "otel-only",
+        "duration": 15,
+        "rps": 999.5333333333333,
+        "completed": 14993,
+        "ok": 14993,
+        "failed": 0,
+        "missed": 7,
+        "p50": 1.5169999999998254,
+        "p95": 3.3152999999947497,
+        "p99": 4.321900000002643,
+        "durationMs": 15016.362599999999,
+        "cpuPct": 20.291198881944954,
+        "cpuTotalUs": 3047000,
+        "cpuUserUs": 2235000,
+        "cpuSystemUs": 812000,
+        "mainCpuPct": 14.25112097386354,
+        "mainCpuUs": 2140000,
+        "mainElu": {
+          "idle": 12045.8755,
+          "active": 2970.4585000063184,
+          "utilization": 0.19781515914637146
+        },
+        "workerCpuUs": null,
+        "workerCpuPct": null,
+        "workerElu": null,
+        "peakMiB": 131.91015625,
+        "endMemMiB": {
+          "rss": 129.98828125,
+          "heapUsed": 35.22553253173828,
+          "heapTotal": 80.77734375,
+          "external": 2.9393062591552734,
+          "arrayBuffers": 0.13981151580810547
+        },
+        "loopP50": 15.212543,
+        "loopP95": 16.130047,
+        "loopP99": 16.408575,
+        "loopMax": 19.693567,
+        "warns": {
+          "stderr": 0,
+          "drop": 0,
+          "overload": 0,
+          "discard": 0
+        },
+        "events": {
+          "unpaired": 0,
+          "unique": 0,
+          "embedded": 0,
+          "missingSpans": 0,
+          "extraSpans": 0
+        },
+        "collector": {
+          "totalPosts": 0,
+          "totalEvents": 0,
+          "totalWireBytes": 0,
+          "totalRawBytes": 0,
+          "postsByRoute": {},
+          "eventsByRoute": {},
+          "avgEventsPerPost": 0,
+          "batchSizeMin": 0,
+          "batchSizeP50": 0,
+          "batchSizeMax": 0
+        }
+      }
+    }
+  ],
+  "summary": {
+    "rate": 1000,
+    "validCount": 5,
+    "discardedCount": 0,
+    "discardedReasons": [],
+    "off": {
+      "rps": {
+        "med": 999.8,
+        "range": [
+          999.2666666666667,
+          999.8666666666667
+        ]
+      },
+      "p95": {
+        "med": 1.9658999999992375,
+        "range": [
+          1.8068999999995867,
+          2.0305000000007567
+        ]
+      },
+      "cpuPct": {
+        "med": 7.803440651504732,
+        "range": [
+          3.1171343560438016,
+          15.490210476546572
+        ]
+      },
+      "peakMiB": {
+        "med": 63.07421875,
+        "range": [
+          61.44921875,
+          63.7578125
+        ]
+      },
+      "mainUsPerReq": {
+        "med": 56.27416988931858,
+        "range": [
+          20.881980118753752,
+          118.7570847502834
+        ]
+      }
+    },
+    "on": {
+      "rps": {
+        "med": 999.6,
+        "range": [
+          999.4,
+          999.8666666666667
+        ]
+      },
+      "p95": {
+        "med": 3.2369999999991705,
+        "range": [
+          3.135599999999613,
+          3.4186999999983527
+        ]
+      },
+      "cpuPct": {
+        "med": 19.875093959606602,
+        "range": [
+          8.940740955352057,
+          25.595465551813525
+        ]
+      },
+      "peakMiB": {
+        "med": 131.484375,
+        "range": [
+          125.953125,
+          134.44140625
+        ]
+      },
+      "mainCpuPct": {
+        "med": 14.25112097386354,
+        "range": [
+          5.924988421640603,
+          18.622149800382676
+        ]
+      },
+      "mainUsPerReq": {
+        "med": 142.73327552858,
+        "range": [
+          59.34520237380809,
+          186.51190714428657
+        ]
+      },
+      "rawCpuUsPerReq": {
+        "med": 198.94659643976266,
+        "range": [
+          89.55124358204975,
+          256.3538122873724
+        ]
+      },
+      "workerCpuUsPerReq": {
+        "med": null,
+        "range": [
+          null,
+          null
+        ]
+      },
+      "mainElu": {
+        "med": 0.1866360213211862,
+        "range": [
+          0.18442124813414384,
+          0.21053342723020968
+        ]
+      },
+      "workerElu": {
+        "med": null,
+        "range": [
+          null,
+          null
+        ]
+      },
+      "loopP99": {
+        "med": 16.261119,
+        "range": [
+          16.211967,
+          16.408575
+        ]
+      },
+      "localFallback": {
+        "med": null,
+        "range": [
+          null,
+          null
+        ]
+      },
+      "workerCompleted": {
+        "med": null,
+        "range": [
+          null,
+          null
+        ]
+      },
+      "totalPosts": {
+        "med": 0,
+        "range": [
+          0,
+          0
+        ]
+      },
+      "postsPer1k": {
+        "med": 0,
+        "range": [
+          0,
+          0
+        ]
+      },
+      "avgEventsPerPost": {
+        "med": 0,
+        "range": [
+          0,
+          0
+        ]
+      },
+      "totalEvents": {
+        "med": 0,
+        "range": [
+          0,
+          0
+        ]
+      },
+      "wireBytesPerReq": {
+        "med": 0,
+        "range": [
+          0,
+          0
+        ]
+      }
+    },
+    "overhead": {
+      "thrPct": 0.02000400080015321,
+      "p95Ms": 1.271099999999933,
+      "cpuPp": 12.071653308101869,
+      "memMiB": 68.41015625,
+      "cpuUsPerReqDelta": {
+        "med": 130.3469302322191,
+        "range": [
+          -65.61312262452489,
+          156.3187865490226
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,15 @@
+diff --git "a/C:\\Users\\vikas\\AppData\\Local\\Temp\\sdk-wt\\be13483\\dist\\processors\\security-scrubber.js" "b/C:\\Users\\vikas\\OneDrive\\Desktop\\APITOOLSDK\\sdk-node\\scratch\\diag\\variants\\no-scrubber\\dist\\processors\\security-scrubber.js"
+index fe7a601..c78a403 100644
+--- "a/C:\\Users\\vikas\\AppData\\Local\\Temp\\sdk-wt\\be13483\\dist\\processors\\security-scrubber.js"
++++ "b/C:\\Users\\vikas\\OneDrive\\Desktop\\APITOOLSDK\\sdk-node\\scratch\\diag\\variants\\no-scrubber\\dist\\processors\\security-scrubber.js"
+@@ -167,9 +167,7 @@ export class SecurityScrubber {
+      * Scrub an event. Returns a new event with sensitive data redacted.
+      * Never mutates the original event. Never throws.
+      */
+-    scrub(event) {
+-        if (this.destroyed)
+-            return event;
++    scrub(event) { return event;
+         try {
+             const clone = { ...event };
+             const budget = {

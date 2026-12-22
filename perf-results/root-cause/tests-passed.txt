@@ -1,0 +1,981 @@
+unit::stops registering features when activation is cancelled during transport setup
+unit:: > initializes in HEALTHY state with zero score
+unit:: > transitions from HEALTHY to ELEVATED, PRESSURED, and CRITICAL as queue utilization rises
+unit:: > enforces hysteresis: does not exit CRITICAL until score drops below exit threshold (60)
+unit:: > MemoryPressureMonitor computes utilization against effective limit with hysteresis
+unit:: > resetWarmup clears startup histogram and restores HEALTHY state
+unit::Adaptive Pressure State Machine & Hysteresis > 1. Baseline sampling preserves full rates when adaptive is false or state is HEALTHY
+unit::Adaptive Pressure State Machine & Hysteresis > 2. Adaptive sampling dynamically throttles non-error telemetry when state is CRITICAL
+unit::Adaptive Pressure State Machine & Hysteresis > 3. Adaptive sampling scales down by 50% in PRESSURED state
+unit::Adaptive Pressure State Machine & Hysteresis > 4. Toggling setAdaptive dynamically switches adaptive mode
+unit::Dynamic Adaptive Sampling Under System Pressure >  > redacts sensitive values and string literals without event loop lag
+unit::Dynamic Adaptive Sampling Under System Pressure >  > bounds excessively large queries to maximum length
+unit::Dynamic Adaptive Sampling Under System Pressure > Query Sanitizer > safely handles disabled state returning null
+unit::Dynamic Adaptive Sampling Under System Pressure > Query Sanitizer > returns null gracefully if @aws-sdk/client-dynamodb is not installed
+unit::Dynamic Adaptive Sampling Under System Pressure > DynamoDB Instrumentation > safely handles disabled state returning null
+unit::Dynamic Adaptive Sampling Under System Pressure > DynamoDB Instrumentation > returns null gracefully if cassandra-driver is not installed
+unit::Dynamic Adaptive Sampling Under System Pressure > Cassandra Instrumentation > safely handles disabled state returning null
+unit::Dynamic Adaptive Sampling Under System Pressure > Cassandra Instrumentation > returns null gracefully if elasticsearch client is not installed
+unit::Dynamic Adaptive Sampling Under System Pressure > Elasticsearch & OpenSearch Instrumentation > safely handles disabled state returning null
+unit::Dynamic Adaptive Sampling Under System Pressure > MSSQL Instrumentation > safely handles disabled state returning null
+unit::Dynamic Adaptive Sampling Under System Pressure > SQLite Instrumentation > safely handles disabled state returning null
+unit::Dynamic Adaptive Sampling Under System Pressure > TypeORM Instrumentation > creates logger and logs queries cleanly without errors
+unit::Dynamic Adaptive Sampling Under System Pressure > Drizzle ORM Instrumentation > safely handle disabled state without throwing
+unit::Advanced Instrumentation: Databases & ORMs > applies idempotent patches at most once per process symbol
+unit::Advanced Instrumentation: Databases & ORMs > validates DEFAULT_REMOTE_CONFIG containing all new instrumentation defaults with 0 errors
+unit::Advanced Instrumentation: Databases & ORMs > validates custom remote configs enabling new instrumentations
+unit::Advanced Instrumentation: Databases & ORMs > rejects invalid non-boolean values in sub-config options
+unit::Advanced Instrumentation: Databases & ORMs > survives multiple registerAutoInstrumentations and resetAutoInstrumentations cycles without leaks
+unit::Advanced Instrumentation: Databases & ORMs > survives registerBootstrapAutoInstrumentations cleanly before remote config arrives
+unit::Advanced Instrumentation: Fail-Open & Reliability Invariants >  > safely handles disabled state returning null
+unit::Advanced Instrumentation: Fail-Open & Reliability Invariants >  > returns null gracefully if kafkajs is not installed
+unit::Advanced Instrumentation: Fail-Open & Reliability Invariants > KafkaJS Instrumentation > safely handles disabled state returning null
+unit::Advanced Instrumentation: Fail-Open & Reliability Invariants > KafkaJS Instrumentation > returns null gracefully if amqplib is not installed
+unit::Advanced Instrumentation: Fail-Open & Reliability Invariants > RabbitMQ AMQP Instrumentation > safely handles disabled state returning null
+unit::Advanced Instrumentation: Fail-Open & Reliability Invariants > RabbitMQ AMQP Instrumentation > returns null gracefully if AWS SQS/SNS SDK is not installed
+unit::Advanced Instrumentation: Fail-Open & Reliability Invariants > AWS SQS & SNS Instrumentation > safely handles disabled state returning null
+unit::Advanced Instrumentation: Fail-Open & Reliability Invariants > Google Cloud Pub/Sub Instrumentation > safely handles disabled state returning null
+unit::Advanced Instrumentation: Fail-Open & Reliability Invariants > Google Cloud Pub/Sub Instrumentation > returns null gracefully if @grpc/grpc-js is not installed
+unit::Advanced Instrumentation: Fail-Open & Reliability Invariants > gRPC Instrumentation > safely handles disabled state returning null
+unit::Advanced Instrumentation: Fail-Open & Reliability Invariants > NestJS Instrumentation > safely handles disabled state returning null
+unit::Advanced Instrumentation: Fail-Open & Reliability Invariants > NestJS Instrumentation > measures DNS lookup and restores original dns.lookup cleanly on teardown
+unit::Advanced Instrumentation: Messaging, RPC & Infrastructure > scrubs 16-digit hyphenated Visa PAN in free-form error message
+unit::Advanced Instrumentation: Messaging, RPC & Infrastructure > scrubs 16-digit space-separated Mastercard PAN in free-form error message
+unit::Advanced Instrumentation: Messaging, RPC & Infrastructure > scrubs 16-digit contiguous PAN in error message
+unit::Advanced Instrumentation: Messaging, RPC & Infrastructure > scrubs 15-digit Amex card number with 4-6-5 formatting
+unit::Advanced Instrumentation: Messaging, RPC & Infrastructure > does NOT scrub 16-digit numbers that fail the Luhn checksum (prevents false positives)
+unit::Advanced Instrumentation: Messaging, RPC & Infrastructure > scrubs US Social Security Numbers formatted with hyphens in error message
+unit::Advanced Instrumentation: Messaging, RPC & Infrastructure > scrubs US Social Security Numbers formatted with spaces in error message
+unit::Advanced Instrumentation: Messaging, RPC & Infrastructure > scrubs Stripe live secret keys in free-form strings
+unit::Advanced Instrumentation: Messaging, RPC & Infrastructure > scrubs AWS Access Key IDs in free-form strings
+unit::Advanced Instrumentation: Messaging, RPC & Infrastructure > scrubs Basic Auth credentials in free-form strings
+unit::Advanced Instrumentation: Messaging, RPC & Infrastructure > scrubs sensitive query parameters with underscores (api_key) in URLs
+unit::Advanced Instrumentation: Messaging, RPC & Infrastructure > scrubs sensitive card numbers and SSNs inside an entire ErrorEvent object
+unit::Adversarial PII & Payment Card Scrubbing (SEC-01 & SEC-02) > reads only name/version and honors explicit overrides
+unit::Adversarial PII & Payment Card Scrubbing (SEC-01 & SEC-02) > never throws for missing or malformed package.json
+unit::Adversarial PII & Payment Card Scrubbing (SEC-01 & SEC-02) > attaches authoritative application and SDK versions to every event type
+unit::application package metadata > registers module-load hooks on normal SDK import and rebuilds them from remote config during init
+unit::invalidates pending Axios setup and never double-wraps a prototype on repeated setup
+unit:: > shares tracked retry work across concurrent flushes
+unit:: > aborts an active fetch and retains the event during shutdown
+unit:: > hands a non-cooperative active fetch back as bounded residual
+unit:: > honors route compression none and keep-alive false on the wire
+unit:: > triggers one config refresh from a successful 202/change telemetry ACK
+unit::BatchManager concurrency and shutdown > 1. Instrumentation registration is idempotent and safe for modules loaded before or after init
+unit::BatchManager concurrency and shutdown > 2. Re-registering auto-instrumentation unregisters old hooks to prevent duplicate wrappers
+unit::BatchManager concurrency and shutdown > 3. Dynamic import resolves ESM-wrapped instrumentations cleanly
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) >  > extracts W3C traceparent regardless of header casing or arrays
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) >  > extractTraceContext falls back to x-pulse-trace-id headers when traceparent is absent
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) >  > headerGetter safely handles null, undefined, and non-object carriers
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) >  > propagates ContextStore across nested async boundaries and microtasks
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 1. Context Propagation Across Boundaries & Casing > injectTraceContext injects traceparent and custom pulse headers
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 1. Context Propagation Across Boundaries & Casing > injectTraceContext handles undefined/null headers without throwing
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 2. Tracing Lifecycle & Span Enrichment > Redis serializer safely handles null, undefined, objects, Buffers, and sensitive commands
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 2. Tracing Lifecycle & Span Enrichment > MongoDB instrumentation handles circular objects and redaction
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 2. Tracing Lifecycle & Span Enrichment > MySQL and Postgres instrumentation configure statement masking cleanly
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 2. Tracing Lifecycle & Span Enrichment > GraphQL instrumentation respects captureResolvers toggle
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 2. Tracing Lifecycle & Span Enrichment > Express lynktraceMiddleware handles requests with undefined headers and non-Error next(err)
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 2. Tracing Lifecycle & Span Enrichment > Express lynktraceMiddleware captures errors passed to next(err) even as non-Error primitives
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 2. Tracing Lifecycle & Span Enrichment > Fastify lynktrace plugin handles requests with undefined headers safely
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 3. Auto-Instrumentation Gaps & Resilience > toError converts objects and preserves message, status, and code
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 3. Auto-Instrumentation Gaps & Resilience > classifyError returns deterministic booleans for handled, fatal, and crash
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 3. Auto-Instrumentation Gaps & Resilience > generateFingerprint handles stack frames with undefined or empty filenames
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 3. Auto-Instrumentation Gaps & Resilience > generateFingerprint normalizes dynamic messages with UUIDs, hex, and numbers
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 3. Auto-Instrumentation Gaps & Resilience > captureException executes fail-safe with non-Error inputs and sets status code
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 3. Auto-Instrumentation Gaps & Resilience > toError preserves stack property from plain error object
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 3. Auto-Instrumentation Gaps & Resilience > generateFingerprint handles errors with undefined, null, or non-string message without throwing
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 4. Error Capture, Classification, & Fingerprinting > computeBodySize calculates correct byte lengths for all primitives and objects
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 4. Error Capture, Classification, & Fingerprinting > captureBodySnapshot truncates bodies exceeding 64KB
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 4. Error Capture, Classification, & Fingerprinting > resolveClientIp respects trusted proxies vs socket address
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 4. Error Capture, Classification, & Fingerprinting > resolveClientIp safely handles null or undefined headers with trusted proxy
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 4. Error Capture, Classification, & Fingerprinting > resolveClientIp handles uppercase X-Forwarded-For and X-Real-IP
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 4. Error Capture, Classification, & Fingerprinting > matchesIgnoredPath matches string prefixes and regexes
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 5. Request Enrichment & Security Scrubber > production route circuits start closed and isolate route failures
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 5. Request Enrichment & Security Scrubber > production route circuit transitions OPEN -> HALF_OPEN -> CLOSED with a single probe
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 6. Circuit Breaker Resilience > compress handles Buffer, string, and Uint8Array, bypassing small payloads
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 7. Batching & Compression Edge Cases > CardinalityGovernor sanitizes attributes and normalizes dynamic routes safely
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 7. Batching & Compression Edge Cases > LoadShedder enforces 5-tier pressure and correlation group promotion
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 8. Memory, Load Shedder & Cardinality Governors > emergencyFlush completes without throwing even with short timeout
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 8. Memory, Load Shedder & Cardinality Governors > signal handlers register and deregister cleanly without stacking
+unit::Bootstrap Instrumentation Ordering (CJS & ESM) > 8. Memory, Load Shedder & Cardinality Governors > shutdown returns a complete ShutdownResult and is idempotent
+unit::a non-transport limit change does not rebuild transport
+unit::payload and transport changes rebuild transport exactly once
+unit::handler failure does not block an independent changed section
+unit:: >  > returns hasChanges === false for identical reference
+unit:: >  > returns hasChanges === false for separate deep-cloned identical objects
+unit:: > 1. Identical Configs & Zero-Diff Guarantees > detects profiling toggle and activates profilingChanged flag
+unit:: > 1. Identical Configs & Zero-Diff Guarantees > detects tracing toggle and activates tracingChanged flag
+unit:: > 1. Identical Configs & Zero-Diff Guarantees > detects requestCapture toggle independently of tracing
+unit:: > 1. Identical Configs & Zero-Diff Guarantees > detects metrics & runtimeMetrics toggles and activates metricsChanged flag
+unit:: > 1. Identical Configs & Zero-Diff Guarantees > detects logging toggle and activates loggingChanged flag
+unit:: > 1. Identical Configs & Zero-Diff Guarantees > detects errors toggle and activates errorsChanged flag
+unit:: > 2. Feature Toggles & Subsystem Fast Flags > killswitches.disableProfiling activates profilingChanged
+unit:: > 2. Feature Toggles & Subsystem Fast Flags > killswitches.disableTracing activates tracingChanged
+unit:: > 2. Feature Toggles & Subsystem Fast Flags > entitlements.customSpans toggle activates tracingChanged
+unit:: > 3. Killswitches & Entitlements Fast-Flag Interactions > detects route batchSize modification with precise field change
+unit:: > 3. Killswitches & Entitlements Fast-Flag Interactions > detects compression algorithm switch from gzip to none
+unit:: > 3. Killswitches & Entitlements Fast-Flag Interactions > detects transport connection pool total cap changes
+unit:: > 3. Killswitches & Entitlements Fast-Flag Interactions > detects transport retry parameter mutations
+unit:: > 4. Transport Route & Connection Changes > detects global traces sampling rate update and triggers tracingChanged
+unit:: > 4. Transport Route & Connection Changes > detects added route-specific sampling override
+unit:: > 4. Transport Route & Connection Changes > detects removed route-specific sampling override
+unit:: > 4. Transport Route & Connection Changes > detects route-specific profile sampling override and triggers profilingChanged
+unit:: > 5. Sampling Configuration Mutations > detects maxQueueSize limit mutation
+unit:: > 5. Sampling Configuration Mutations > detects scrubbing field additions in privacy configuration
+unit:: > 5. Sampling Configuration Mutations > detects piiDetection boolean flips
+unit:: > 6. Limits, Privacy & Array Mutations > safely handles null oldConfig without throwing
+unit:: > 6. Limits, Privacy & Array Mutations > safely handles null newConfig without throwing
+unit:: > 6. Limits, Privacy & Array Mutations > safely handles both arguments being null or undefined
+unit:: > 7. Crash-Proof Null & Undefined Safety > detects mutations across 4 distinct sections simultaneously while keeping unaffected false
+unit:: > 8. Simultaneous Multi-Section Mutations > compares NaN equality correctly
+unit:: > 8. Simultaneous Multi-Section Mutations > compares null vs undefined vs objects
+unit:: > 8. Simultaneous Multi-Section Mutations > compares nested arrays with different orders as unequal
+unit::ConfigDiffer Unit Test Suite >  > validates complete default remote config with zero errors
+unit::ConfigDiffer Unit Test Suite >  > validates complete test remote config fixture with zero errors
+unit::ConfigDiffer Unit Test Suite >  > assertRemoteConfig passes without throwing on valid configuration
+unit::ConfigDiffer Unit Test Suite >  > isRemoteConfigResponse and isNormalizedRemoteConfig return true for valid configuration
+unit::ConfigDiffer Unit Test Suite >  > validates all 9 required transport routes
+unit::ConfigDiffer Unit Test Suite >  > validates complex route-specific sampling overrides
+unit::ConfigDiffer Unit Test Suite > 1. Safe Defaults & Full Valid Configuration > rejects null payload
+unit::ConfigDiffer Unit Test Suite > 1. Safe Defaults & Full Valid Configuration > rejects undefined payload
+unit::ConfigDiffer Unit Test Suite > 1. Safe Defaults & Full Valid Configuration > rejects array payload
+unit::ConfigDiffer Unit Test Suite > 1. Safe Defaults & Full Valid Configuration > rejects primitive strings and numbers
+unit::ConfigDiffer Unit Test Suite > 1. Safe Defaults & Full Valid Configuration > assertRemoteConfig throws formatted error message on invalid payload
+unit::ConfigDiffer Unit Test Suite > 2. Corrupted Payloads, Primitives & Null Checks > rejects payload when section "sdk" is missing
+unit::ConfigDiffer Unit Test Suite > 2. Corrupted Payloads, Primitives & Null Checks > rejects payload when section "features" is missing
+unit::ConfigDiffer Unit Test Suite > 2. Corrupted Payloads, Primitives & Null Checks > rejects payload when section "sampling" is missing
+unit::ConfigDiffer Unit Test Suite > 2. Corrupted Payloads, Primitives & Null Checks > rejects payload when section "instrumentation" is missing
+unit::ConfigDiffer Unit Test Suite > 2. Corrupted Payloads, Primitives & Null Checks > rejects payload when section "privacy" is missing
+unit::ConfigDiffer Unit Test Suite > 2. Corrupted Payloads, Primitives & Null Checks > rejects payload when section "limits" is missing
+unit::ConfigDiffer Unit Test Suite > 2. Corrupted Payloads, Primitives & Null Checks > rejects payload when section "killswitches" is missing
+unit::ConfigDiffer Unit Test Suite > 2. Corrupted Payloads, Primitives & Null Checks > rejects payload when section "transport" is missing
+unit::ConfigDiffer Unit Test Suite > 2. Corrupted Payloads, Primitives & Null Checks > rejects payload when section "meta" is missing
+unit::ConfigDiffer Unit Test Suite > 2. Corrupted Payloads, Primitives & Null Checks > rejects payload when section "entitlements" is missing
+unit::ConfigDiffer Unit Test Suite > 2. Corrupted Payloads, Primitives & Null Checks > accepts missing schemaVersion and defaults to version 1 during normalization
+unit::ConfigDiffer Unit Test Suite > 2. Corrupted Payloads, Primitives & Null Checks > rejects invalid schemaVersion (negative or non-integer)
+unit::ConfigDiffer Unit Test Suite > 2. Corrupted Payloads, Primitives & Null Checks > rejects future schemaVersion greater than client supported version
+unit::ConfigDiffer Unit Test Suite > 3. Partial Remote Config & Missing Mandatory Sections > rejects non-string sdk.projectId
+unit::ConfigDiffer Unit Test Suite > 3. Partial Remote Config & Missing Mandatory Sections > rejects empty string sdk.projectId
+unit::ConfigDiffer Unit Test Suite > 3. Partial Remote Config & Missing Mandatory Sections > rejects non-boolean feature toggles
+unit::ConfigDiffer Unit Test Suite > 3. Partial Remote Config & Missing Mandatory Sections > rejects non-boolean killswitch toggles
+unit::ConfigDiffer Unit Test Suite > 3. Partial Remote Config & Missing Mandatory Sections > rejects non-object sampling.routes
+unit::ConfigDiffer Unit Test Suite > 3. Partial Remote Config & Missing Mandatory Sections > rejects empty prefix in sampling.routes
+unit::ConfigDiffer Unit Test Suite > 3. Partial Remote Config & Missing Mandatory Sections > rejects invalid sampling families in sampling.routes
+unit::ConfigDiffer Unit Test Suite > 3. Partial Remote Config & Missing Mandatory Sections > rejects invalid transport retry backoff strategies
+unit::ConfigDiffer Unit Test Suite > 3. Partial Remote Config & Missing Mandatory Sections > rejects invalid transport queue overflow strategies
+unit::ConfigDiffer Unit Test Suite > 4. Type Validation & Malformed Sub-Fields > rejects negative sampling rates (< 0.0)
+unit::ConfigDiffer Unit Test Suite > 4. Type Validation & Malformed Sub-Fields > rejects sampling rates exceeding 1.0
+unit::ConfigDiffer Unit Test Suite > 4. Type Validation & Malformed Sub-Fields > accepts exact boundary sampling rates (0.0 and 1.0)
+unit::ConfigDiffer Unit Test Suite > 4. Type Validation & Malformed Sub-Fields > rejects limits.maxSpansPerTrace exceeding SAFETY_CEILINGS
+unit::ConfigDiffer Unit Test Suite > 4. Type Validation & Malformed Sub-Fields > rejects limits.maxSpanAttributes exceeding SAFETY_CEILINGS
+unit::ConfigDiffer Unit Test Suite > 4. Type Validation & Malformed Sub-Fields > rejects limits.maxPayloadSize exceeding SAFETY_CEILINGS (4MB)
+unit::ConfigDiffer Unit Test Suite > 4. Type Validation & Malformed Sub-Fields > rejects limits.maxQueueSize exceeding SAFETY_CEILINGS (100,000)
+unit::ConfigDiffer Unit Test Suite > 4. Type Validation & Malformed Sub-Fields > rejects invalid limits.persistenceGovernance values
+unit::ConfigDiffer Unit Test Suite > 4. Type Validation & Malformed Sub-Fields > rejects transport.routes.*.batchSize exceeding SAFETY_CEILINGS (5,000)
+unit::ConfigDiffer Unit Test Suite > 4. Type Validation & Malformed Sub-Fields > rejects transport.routes.*.timeoutMs under 250ms or exceeding 60,000ms
+unit::ConfigDiffer Unit Test Suite > 4. Type Validation & Malformed Sub-Fields > rejects transport.retry.maxRetries exceeding SAFETY_CEILINGS (10)
+unit::ConfigDiffer Unit Test Suite > 5. Safety Ceilings & Boundary Numbers > tolerates unknown top-level keys for forward compatibility
+unit::ConfigDiffer Unit Test Suite > 5. Safety Ceilings & Boundary Numbers > rejects deprecated limits.maxCpuOverheadPercent policy
+unit::ConfigDiffer Unit Test Suite > 6. Unknown Keys, Deprecated Fields & Forward Compatibility > rejects transport.queue.maxSize exceeding limits.maxQueueSize
+unit::ConfigDiffer Unit Test Suite > 6. Unknown Keys, Deprecated Fields & Forward Compatibility > rejects transport.queue.criticalReserve exceeding transport.queue.maxSize
+unit::ConfigDiffer Unit Test Suite > 7. Cross-Section Invariants > rejects transport URLs containing user credentials
+unit::ConfigDiffer Unit Test Suite > 7. Cross-Section Invariants > rejects non-HTTP/HTTPS URLs (e.g. ftp, file, ws)
+unit::ConfigDiffer Unit Test Suite > 7. Cross-Section Invariants > accepts localhost plain HTTP transport URLs
+unit::ConfigDiffer Unit Test Suite > 8. Transport URL Sanitization & Security > validates optional subsystem sections when present
+unit::ConfigDiffer Unit Test Suite > 9. Optional Subsystem Sections > deepFreeze recursively freezes objects and arrays
+unit::ConfigDiffer Unit Test Suite > 9. Optional Subsystem Sections > deepFreeze handles circular references safely
+unit::ConfigDiffer Unit Test Suite > 9. Optional Subsystem Sections > normalizeRemoteConfig sets service identity and canonical hash if omitted
+unit::ConfigDiffer Unit Test Suite > 9. Optional Subsystem Sections > normalization rejects malformed payloads instead of installing fallback defaults
+unit::ConfigDiffer Unit Test Suite > 9. Optional Subsystem Sections > normalization returns an immutable complete config for a valid payload
+unit::ConfigValidator Unit Test Suite > automatically activates continuous profiling derived purely from remote config
+unit::ConfigValidator Unit Test Suite > flushes chunked continuous profile events and correlates active trace IDs
+unit::ConfigValidator Unit Test Suite > dynamically adapts to remote config transitions at runtime
+unit::ConfigValidator Unit Test Suite > fails open without throwing if profiler methods encounter an error
+unit::ConfigValidator Unit Test Suite > F-04: enforces cooling duty cycle between continuous chunks
+unit::Continuous Wall-Clock CPU Profiler (Continuous Profiling) > admits all events in HEALTHY state
+unit::Continuous Wall-Clock CPU Profiler (Continuous Profiling) > sheds P3 low-value telemetry in PRESSURED state but admits P0, P1, and P2 correlation groups
+unit::Continuous Wall-Clock CPU Profiler (Continuous Profiling) > preserves error correlation group: request + spans are promoted to P1 when an error occurs in the trace
+unit::Continuous Wall-Clock CPU Profiler (Continuous Profiling) > determines non-error P2 groups deterministically: request and all spans make the same admission decision
+unit::Continuous Wall-Clock CPU Profiler (Continuous Profiling) > attaches degradation metadata to admitted events under pressure
+unit::Telemetry Correlation Group Admission > resolves canonical event types to their dedicated routes
+unit::Telemetry Correlation Group Admission > safely routes unrecognized custom event types to the events route
+unit::Telemetry Correlation Group Admission > allows TransportRouter to accept and enqueue custom events without dropping
+unit::F-02: Custom Event Routing and Fallback Policy > captures every Mongoose and Prisma operation under the request handler with correct traceId and parentSpanId
+unit::F-02: Custom Event Routing and Fallback Policy > captures database error status and exceptions without breaking execution
+unit::End-to-End Sign-In Autoinstrumentation & Span Hierarchy Test > creates every supported auto-instrumentation wrapper and validates privacy serializers
+unit::End-to-End Sign-In Autoinstrumentation & Span Hierarchy Test > exports every supported DB & downstream client span as a child of an active request span and reconstructs full trace tree
+unit::End-to-End Sign-In Autoinstrumentation & Span Hierarchy Test > captures database queries initiated within Express lynktraceMiddleware request lifecycle
+unit::End-to-End Sign-In Autoinstrumentation & Span Hierarchy Test > captures manual DB spans inside a request even when DB auto-instrumentation is disabled
+unit::End-to-End Sign-In Autoinstrumentation & Span Hierarchy Test > keeps manual DB spans attached when async context is lost but an explicit parent is supplied
+unit::End-to-End Sign-In Autoinstrumentation & Span Hierarchy Test > captures database queries initiated within Fastify plugin lifecycle
+unit::End-to-End Sign-In Autoinstrumentation & Span Hierarchy Test > maintains strict isolation between concurrent requests with interleaved DB queries (zero context bleeding)
+unit::End-to-End Sign-In Autoinstrumentation & Span Hierarchy Test > correctly handles and attributes database query errors with status ERROR and exception events
+unit::accepts bounded local context without accepting local authentication or transport policy
+unit::explicit context wins and cannot forge SDK/project identity
+unit::context removes secrets/command lines/getters and applies privacy to scalar values
+unit::OTel/service/env labels are captured once and SDK-prefixed labels take precedence
+unit::Cloud Run resolves its actual region endpoint, without requesting credentials or inventing a zone
+unit::the optional OTel helper cannot reintroduce raw detector secrets or override explicit identity
+unit::resource detection never logs raw credentials or command arguments, including malformed OTel input
+unit::metadata cannot restore an authentication value that resource filtering excluded
+unit:: > initializes and samples CPU usage without crashing
+unit:: > provides a shared instance via cpuMonitor export
+unit::Enterprise CPU Monitor >  > strips top-level __proto__, constructor, and prototype from cloned events
+unit::Enterprise CPU Monitor >  > scrubs deep nested objects and removes dangerous keys without prototype mutation
+unit::Enterprise CPU Monitor > SecurityScrubber Top-Level Prototype Pollution Defense > creates directory and persistent data files with restricted permissions
+unit::Enterprise CPU Monitor > PersistentStorage POSIX Mode Enforcement > initializes worker threads and serializes payloads to gzip format
+unit::Enterprise CPU Monitor > PersistentStorage POSIX Mode Enforcement > BatchManager successfully offloads batches exceeding 50KB to SerializationPool
+unit::Enterprise Hardening & Gap Verification > 2. resolveApiBaseUrl inspects PULSE_ENDPOINT and normalizes localhost to 127.0.0.1
+unit::Enterprise Hardening & Gap Verification > 3. resolveApiBaseUrl respects PULSE_API_URL and PULSE_BASE_URL precedence and ignores generic BACKEND_URL
+unit::Enterprise Hardening & Gap Verification > uses the scoped SDK_BASE_URL compatibility alias when no Pulse endpoint is configured
+unit::Enterprise Hardening & Gap Verification > accepts API_BASE_URL and SDK_ENDPOINT as scoped dynamic origin overrides
+unit::Enterprise Hardening & Gap Verification > 4. init() automatically falls back to process.env.PULSE_API_KEY when apiKey is omitted
+unit::Enterprise Hardening & Gap Verification > 5. init() resolves endpoint from PULSE_ENDPOINT environment variable without code overrides
+unit::Environment Variables & Base URL Configuration > classifies manual error (handled: true, mechanism: manual, severity: error)
+unit::Environment Variables & Base URL Configuration > classifies express.next error (handled: true, mechanism: express.next, severity: error)
+unit::Environment Variables & Base URL Configuration > classifies express.res.error (handled: true, mechanism: express.res.error, severity: error)
+unit::Environment Variables & Base URL Configuration > classifies fastify.onError (handled: true, mechanism: fastify.onError, severity: error)
+unit::Environment Variables & Base URL Configuration > classifies manual fatal error (handled: true, mechanism: manual, severity: fatal)
+unit::Environment Variables & Base URL Configuration > classifies manual fatal error using Severity.Fatal enum
+unit::Environment Variables & Base URL Configuration > classifies uncaughtException (handled: false, mechanism: uncaughtException, severity: fatal)
+unit::Environment Variables & Base URL Configuration > classifies unhandledRejection (handled: false, mechanism: unhandledRejection, severity: error)
+unit::Environment Variables & Base URL Configuration > classifies console.error (handled: true, mechanism: console.error, severity: error)
+unit::Environment Variables & Base URL Configuration > classifies unknown mechanism safely without throwing
+unit::Environment Variables & Base URL Configuration > classifies undefined/null values safely
+unit::Environment Variables & Base URL Configuration > classification remains deterministic across repeated invocations
+unit::Environment Variables & Base URL Configuration > does NOT infer fatal or crash from arbitrary heuristics
+unit::Error Classifier Unit Tests > removes wrapped listeners through their original callback
+unit::Error Classifier Unit Tests > keeps once semantics during recursive emission
+unit::Error Classifier Unit Tests > does not leak process listeners registered while patched
+unit::Error Classifier Unit Tests > BUG-06: binds reusable listener independently across emitters without cross-emitter bleed
+unit::EventEmitter context patch >  > returns 1000ms by default when env var is not set
+unit::EventEmitter context patch >  > ignores PULSE_TEST_RECOVERY_DELAY_MS when NODE_ENV=production
+unit::EventEmitter context patch >  > ignores PULSE_TEST_RECOVERY_DELAY_MS when PULSE_ENV=production
+unit::EventEmitter context patch >  > falls back to 1000ms if PULSE_TEST_RECOVERY_DELAY_MS is non-numeric or NaN
+unit::EventEmitter context patch >  > falls back to 1000ms if PULSE_TEST_RECOVERY_DELAY_MS is zero or negative
+unit::EventEmitter context patch >  > accepts safe test delay values in non-production environments
+unit::EventEmitter context patch >  > clamps test delay to safe minimum (10ms) and maximum (60,000ms)
+unit::EventEmitter context patch > Risk \#2 — Test Recovery Delay Hardening > maintains low event-loop lag across SDK initialization, recovery, and high telemetry volume
+unit::EventEmitter context patch > Event-Loop Delay Monitoring (perf_hooks) > customer HTTP server serves GET /health with low latency during SDK init failure & recovery
+unit::EventEmitter context patch > Customer Request Path Unblocked (HTTP Server) > strictly bounds event queue memory and drops lower priority events when backend is unreachable
+unit::EventEmitter context patch > Bounded Memory & Queue Safety During Extended Outage > graceful shutdown cancels recovery worker, aborts operations, and sets terminal stopped state
+unit::EventEmitter context patch > Bounded Memory & Queue Safety During Extended Outage > does not allow recovery worker to reactivate SDK after shutdown has completed
+unit::Pulse SDK — Event-Loop Safety, Recovery Delay & Operational Risks > instruments Express middleware execution and emits spans for slow layers
+unit::Pulse SDK — Event-Loop Safety, Recovery Delay & Operational Risks > captures middleware errors and records exception details
+unit::Pulse SDK — Event-Loop Safety, Recovery Delay & Operational Risks > respects ignoreMiddlewares list and programmatic instrumentExpress
+unit::Pulse SDK — Event-Loop Safety, Recovery Delay & Operational Risks > instruments middlewares by default when lynktraceMiddleware is called without arguments
+unit::Pulse SDK — Event-Loop Safety, Recovery Delay & Operational Risks > allows opting out of middleware profiling with instrumentMiddleware: false
+unit::Express Middleware Layer Timing & Threshold Instrumentation >  > should start with features off
+unit::Express Middleware Layer Timing & Threshold Instrumentation >  > should start with features on when configured
+unit::Express Middleware Layer Timing & Threshold Instrumentation >  > should be singleton
+unit::Express Middleware Layer Timing & Threshold Instrumentation > Initialization > should call start callback when feature is enabled
+unit::Express Middleware Layer Timing & Threshold Instrumentation > Initialization > should not call start callback when feature is disabled
+unit::Express Middleware Layer Timing & Threshold Instrumentation > Feature Registration > should independently control tracing
+unit::Express Middleware Layer Timing & Threshold Instrumentation > Feature Registration > should independently control requestCapture
+unit::Express Middleware Layer Timing & Threshold Instrumentation > Feature Registration > should independently control errors
+unit::Express Middleware Layer Timing & Threshold Instrumentation > Feature Registration > should independently control metrics
+unit::Express Middleware Layer Timing & Threshold Instrumentation > Feature Registration > should independently control logging
+unit::Express Middleware Layer Timing & Threshold Instrumentation > Feature Registration > should independently control profiling
+unit::Express Middleware Layer Timing & Threshold Instrumentation > Feature Registration > should independently control crons
+unit::Express Middleware Layer Timing & Threshold Instrumentation > Feature Registration > should independently control runtimeMetrics
+unit::Express Middleware Layer Timing & Threshold Instrumentation > Feature Registration > should independently control eventLoopMonitoring
+unit::Express Middleware Layer Timing & Threshold Instrumentation > Feature Registration > should independently control gcMonitoring
+unit::Express Middleware Layer Timing & Threshold Instrumentation > All Feature Flags > should enable feature that was off → on
+unit::Express Middleware Layer Timing & Threshold Instrumentation > All Feature Flags > should disable feature that was on → off
+unit::runtime contract matches declared supported and explicitly unsupported Node versions
+unit::health reports the worst circuit state while keeping each route independently visible
+unit::exit drain writes queued diagnostics synchronously and removes its backpressure callback
+unit::public flush enforces its caller deadline even when a metrics export never settles
+unit::health storage statistics use cached byte counts through asynchronous and crash writes
+unit:: >  > customer application starts when /v1/init returns 503
+unit:: >  > customer application starts when /v1/init returns 429
+unit:: >  > customer application starts when /v1/init times out
+unit:: >  > customer application starts when DNS fails (getaddrinfo ENOTFOUND)
+unit:: >  > customer application starts when backend is unreachable (ECONNREFUSED)
+unit:: >  > customer application starts when /v1/init returns invalid JSON
+unit:: >  > customer application starts when /v1/init returns schema-invalid config
+unit:: >  > permanent failure (401 / 403) does not enter infinite retry loop
+unit:: > Customer Application Safety & Fail-Open Invariants > recovers after 503: initial failure -> recovering -> background retry -> late activation -> initialized
+unit:: > Customer Application Safety & Fail-Open Invariants > recovers after timeout: initial timeout -> recovering -> background retry -> initialized
+unit:: > Customer Application Safety & Fail-Open Invariants > recovers after several transient failures with exponential backoff and jitter
+unit:: > Background Recovery & Late Activation Flow > Case A & B: manual init() while recovery attempt is in flight shares single-flight without false SDK_INIT_IN_PROGRESS
+unit:: > Background Recovery & Late Activation Flow > Case C: manual init() with different identity while recovering rejects conflict safely
+unit:: > Background Recovery & Late Activation Flow > Case D: shutdown() cancels active recovery worker and transitions to stopped
+unit:: > Background Recovery & Late Activation Flow > Case E: recovery success racing with immediate shutdown results in shutdown winning (no zombie initialized state)
+unit:: > Concurrency & Single-Flight Coordination > buffers events while recovering and replays them upon late activation
+unit:: > Event Buffering, Drainage & Replay > initialization and recovery do NOT write .pulse configuration cache files to disk
+unit:: > Zero Disk Cache Dependency > bootstrap instrumentation survives recovery cycle without duplicate hooks
+unit:: > Zero Disk Cache Dependency > AsyncLocalStorage and request context are preserved across recovery and late activation
+unit::Final Initialization & Background Recovery Architecture > 1. Intercepts standard error strings and errors into captureException
+unit::Final Initialization & Background Recovery Architecture > 2. Routes Node.js process warnings and deprecation notices to message rather than error
+unit::Final Initialization & Background Recovery Architecture > 3. Resets cleanly and restores original console.error
+unit::Final Initialization & Background Recovery Architecture > preserves every console.error call across shutdown and reinitialization
+unit::Global Errors Instrumentation & Process Warning Classification > samples GPU metrics without throwing even if nvidia-smi is unavailable
+unit::Global Errors Instrumentation & Process Warning Classification > provides a singleton instance via getInstance()
+unit::GPU Monitor > never throws from scope, breadcrumb, or capture APIs on throwing getters, null, circular, BigInt, or frozen objects
+unit::GPU Monitor > normalizer isolates throwing getters and converts BigInt safely without dropping sibling keys
+unit::Hostile input & fail-silent guarantees > correctly configures auto-instrumentation, error handlers, and features on init()
+unit::Hostile input & fail-silent guarantees > ignores an invalid init call while the first valid initialization is in flight
+unit::Hostile input & fail-silent guarantees > correctly wires Express lynktraceMiddleware and expressErrorHandler with active spans
+unit::Hostile input & fail-silent guarantees > correctly executes withDbSpan and withBackgroundSpan when initialized via init()
+unit::Hostile input & fail-silent guarantees > returns active config on idempotent second init() with same apiKey
+unit::Hostile input & fail-silent guarantees > cleanly shuts down and restores process listeners
+unit::Hostile input & fail-silent guarantees > exports canonical LynkTrace facade object and supports string apiKey or object init
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > accepts local integration concerns
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > rejects invalid startup deadlines
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > bounds startup retry count
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > accepts configurable beforeSend deadlines and rejects invalid values
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > rejects removed local policy field endpoint
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > rejects removed local policy field baseUrl
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > rejects removed local policy field timeoutMs
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > rejects removed local policy field service
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > rejects removed local policy field release
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > rejects removed local policy field configUrl
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > rejects removed local policy field enableErrors
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > rejects removed local policy field enableTracing
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > rejects removed local policy field enableMetrics
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > rejects removed local policy field sampleRate
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > rejects removed local policy field transport
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > rejects removed local policy field dataScrubbing
+unit::init() end-to-end wiring: Auto-instrumentation & Error Handlers > rejects removed local policy field otelMetrics
+unit::SDK initialization option boundary >  > should start with all killswitches off
+unit::SDK initialization option boundary >  > should start with disableSDK on when configured
+unit::SDK initialization option boundary >  > should be singleton
+unit::SDK initialization option boundary > Initial State > should report disableTracing as killed when set to true
+unit::SDK initialization option boundary > Initial State > should report disableMetrics as killed when set to true
+unit::SDK initialization option boundary > Initial State > should report disableTransport as killed when set to true
+unit::SDK initialization option boundary > Initial State > should report disableProfiling as killed when set to true
+unit::SDK initialization option boundary > Initial State > should report disableErrors as killed when set to true
+unit::SDK initialization option boundary > Initial State > should report disableLogs as killed when set to true
+unit::SDK initialization option boundary > Individual Killswitches > should call shutdown handler when killswitch flips on
+unit::SDK initialization option boundary > Individual Killswitches > should call startup handler when killswitch flips off
+unit::SDK initialization option boundary > Individual Killswitches > should not call handlers when killswitch state unchanged
+unit::SDK initialization option boundary > Reactive Handlers > should disable SDK when disableSDK flips to true
+unit::SDK initialization option boundary > SDK Disable > should handle multiple killswitches active simultaneously
+unit::KillswitchEngine > starts in created state
+unit::KillswitchEngine > allows valid state transitions
+unit::KillswitchEngine > allows recovering -> stopping and recovering -> stopped
+unit::KillswitchEngine > rejects invalid state transitions
+unit::KillswitchEngine > transitions SDKClient to recovering when init fails
+unit::KillswitchEngine > transitions SDKClient to initialized when init succeeds
+unit::LifecycleStateMachine > destroys the ConfigManager singleton
+unit::LifecycleStateMachine > removes SIGTERM and SIGINT process listeners
+unit::LifecycleStateMachine > does not stack signal handlers across reinit cycles
+unit::LifecycleStateMachine > clears the auto-instrumentation guard so the next init can re-register
+unit::LifecycleStateMachine > isSDKShuttingDown reports the correct state across the lifecycle
+unit::LifecycleStateMachine > concurrent shutdown calls share a single in-flight shutdown
+unit::LifecycleStateMachine > sequential shutdown calls are independent and idempotent
+unit::LifecycleStateMachine > returns at the caller deadline while cleanup retains ownership
+unit::LifecycleStateMachine > shutdown returns a structured result with completed/timedOut/stepErrors
+unit::SDK Lifecycle — shutdown and reinit >  > should truncate excess attributes
+unit::SDK Lifecycle — shutdown and reinit >  > should truncate long attribute values with ellipsis
+unit::SDK Lifecycle — shutdown and reinit >  > should pass through events within limits
+unit::SDK Lifecycle — shutdown and reinit >  > should also enforce on context and tags fields
+unit::SDK Lifecycle — shutdown and reinit > Attribute Limits > accepts payloads within limit
+unit::SDK Lifecycle — shutdown and reinit > Attribute Limits > rejects payloads above limit
+unit::SDK Lifecycle — shutdown and reinit > Payload Size > should update limits on config change
+unit::SDK Lifecycle — shutdown and reinit > Payload Size > exposes maxSpansPerTrace via getter
+unit::LimitsEngine > keeps a deterministic request sample during critical pressure
+unit::LimitsEngine > continues to drop low-priority telemetry during critical pressure
+unit::LimitsEngine > never drops crash telemetry during critical pressure
+unit::LoadShedder brownout behavior >  > refills tokens over time
+unit::LoadShedder brownout behavior > LogRateLimiter & Flood Protection > captures console.log and forwards as LogEvent with trace correlation and breadcrumb
+unit::LoadShedder brownout behavior > LogRateLimiter & Flood Protection > rate-limits runaway console logging without throwing or blocking event loop
+unit::LoadShedder brownout behavior > LoggingSubsystem Application Telemetry Capture > correlates active trace context and captures log events via transport
+unit::LoadShedder brownout behavior > Winston Transport Integration > parses NDJSON buffer chunks, maps numeric levels, and captures log events
+unit::LoadShedder brownout behavior > Winston Transport Integration > pinoTraceMixin provides trace_id and span_id during active context
+unit::LoadShedder brownout behavior > Pino Stream & Mixin Integration > truncates oversized log messages and limits nested argument depth
+unit::LoadShedder brownout behavior > Event Normalizer: LogEvent Truncation & Memory Bounds > survives 10,000 rapid log operations with minimal heap growth (< 3 MB)
+unit::Enterprise Logging Architecture Suite >  > returns 256 for input 256
+unit::Enterprise Logging Architecture Suite >  > returns 64 for input 64 (min boundary)
+unit::Enterprise Logging Architecture Suite >  > returns 1024 for input 1024 (max boundary)
+unit::Enterprise Logging Architecture Suite >  > clamps values below 64 to 64
+unit::Enterprise Logging Architecture Suite >  > clamps values above 1024 to 1024
+unit::Enterprise Logging Architecture Suite > resolveMaxMemoryMb with explicit numbers > returns a number between 64 and 1024
+unit::Enterprise Logging Architecture Suite > resolveMaxMemoryMb with auto > returns a valid MemoryDetectionResult
+unit::Enterprise Logging Architecture Suite > resolveMaxMemoryMb with auto > has detectedLimitMb > 0
+unit::Enterprise Logging Architecture Suite > resolveMaxMemoryMb with auto > has effectiveLimitMb between 64 and 1024
+unit::Enterprise Logging Architecture Suite > resolveMaxMemoryMb with auto > has a valid source
+unit::Enterprise Logging Architecture Suite > resolveMaxMemoryMb with auto > has a valid confidence
+unit::Enterprise Logging Architecture Suite > detectMemoryLimit > two consecutive calls return the same object reference
+unit::Enterprise Logging Architecture Suite > detectMemoryLimit > after clearMemoryDetectionCache(), next call returns a fresh result
+unit::Enterprise Logging Architecture Suite > cache behavior > returns expected source for current platform
+unit::releases borrowed instruments without unregistering the owner and coalesces teardown
+unit:: > 1. Filters out standalone createIndexes command when no parent span is active
+unit:: > 2. Preserves find query instrumentation even without parent span
+unit::MongoDB Startup Index Command Filtering > 1. Emits MongoDB ODM child span with correct parentSpanId, traceId, and db attributes
+unit::MongoDB Startup Index Command Filtering > 2. Records exception and error status on query failure
+unit::MongoDB Startup Index Command Filtering > 3. Patches native ESM default-wrapped mongoose exports
+unit::MongoDB Startup Index Command Filtering > 4. Captures Model.create as one canonical span and suppresses nested save duplicates
+unit::MongoDB Startup Index Command Filtering > 5. Marks MongoDB driver spans suppressible while Mongoose owns the canonical span
+unit::MongoDB Startup Index Command Filtering > 6. In-place upgrade preserves bootstrap monkey patches without unwrapping
+unit::MongoDB Startup Index Command Filtering > 8. Detects connection buffering state and tags db.mongodb.buffering
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades >  > exports lynktraceMiddleware as canonical Express request middleware
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades >  > exports lynktraceFastifyPlugin as canonical Fastify plugin
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades >  > exports lynktraceExpressErrorHandler and expressErrorHandler as canonical Express error handlers
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades >  > exports captureException as standard APM exception capture
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades >  > exports emergencyFlush as canonical crash flush function
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades >  > exports getHealth as canonical diagnostic health snapshot function
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 1. Canonical Public Named Exports > verifies pulseMiddleware is NOT exported
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 1. Canonical Public Named Exports > verifies pulseFastifyPlugin is NOT exported
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 1. Canonical Public Named Exports > verifies pulseExpressErrorHandler is NOT exported
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 1. Canonical Public Named Exports > verifies Pulse is NOT exported
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 1. Canonical Public Named Exports > verifies monitorMiddleware is NOT exported
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 1. Canonical Public Named Exports > verifies pulseExpressMiddleware is NOT exported
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 1. Canonical Public Named Exports > verifies fastifyPulsePlugin is NOT exported
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 1. Canonical Public Named Exports > verifies pulsePlugin is NOT exported
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 1. Canonical Public Named Exports > verifies captureError is NOT exported
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 1. Canonical Public Named Exports > verifies crashFlush is NOT exported
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 1. Canonical Public Named Exports > verifies flushSync is NOT exported
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 1. Canonical Public Named Exports > verifies getSDKHealth is NOT exported
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 1. Canonical Public Named Exports > verifies getDiagnostics is NOT exported
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 2. Legacy Exports Completely Removed (Clean Break) > exposes canonical methods on LynkTrace facade
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 2. Legacy Exports Completely Removed (Clean Break) > verifies LynkTrace facade does NOT have legacy aliases
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 3. LynkTrace Facade Namespace Canonical Parity > Severity predicates follow standard is/does boolean naming
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 3. LynkTrace Facade Namespace Canonical Parity > Time utilities follow standard get*/compute* naming
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 4. Standard Utilities & Predicates > HealthMonitor exposes canonical getSnapshot, getConcurrencyScale, getBatchScale
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 4. Standard Utilities & Predicates > ConnectionManager exposes getStats, getMaxForRoute, getInUseCount
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 4. Standard Utilities & Predicates > RouteRegistry exposes getRoutes
+unit::Mongoose ODM Trace Instrumentation & In-Place Upgrades > 4. Standard Utilities & Predicates > EventQueue and TransportEventQueue expose getSize
+unit::Pure Canonical Standards Suite (Zero Legacy Baggage) > instruments transporter.sendMail and generates email.send span with sanitized recipient domain
+unit::Pure Canonical Standards Suite (Zero Legacy Baggage) > captures errors on email dispatch failure and sets ERROR status
+unit::Pure Canonical Standards Suite (Zero Legacy Baggage) > supports callback-style transporter.sendMail
+unit::Nodemailer Auto-Instrumentation > does NOT suppress genuine application TypeError inside HTTP callback accessing headers
+unit::Nodemailer Auto-Instrumentation > does NOT suppress application TypeError accessing res property
+unit::Nodemailer Auto-Instrumentation > does NOT suppress application TypeError when OTel is in outer stack but throw site is app code
+unit::Nodemailer Auto-Instrumentation > does NOT suppress non-TypeError exceptions
+unit::Nodemailer Auto-Instrumentation > does NOT suppress Node.js internal HTTP error without OTel instrumentation
+unit::Nodemailer Auto-Instrumentation > CORRECTLY classifies genuine OTel HTTP instrumentation race condition accessing res
+unit::Nodemailer Auto-Instrumentation > CORRECTLY classifies genuine OTel HttpInstrumentation._closeHttpSpan accessing socket
+unit::Nodemailer Auto-Instrumentation > CORRECTLY classifies genuine OTel getOutgoingRequestAttributes accessing headers
+unit::isolates concurrent owned snapshots and preserves the copy boundary for external callers
+unit::tracks a remote root ending before a local child on the immediate end path
+unit::computes the same clamped coverage for one child as two overlapping children
+unit:: > bare require of SDK CJS takes under 2000ms on this machine (Windows/Node26)
+unit:: > bare require of SDK CJS loads zero OTel instrumentation packages
+unit:: > bare require does NOT patch http module (no auto-instrumentation at import)
+unit:: > register entrypoint (preload) can still patch http without calling init()
+unit::P0-1: Import-time side effects > default initTimeoutMs is 3000ms (not 10000ms)
+unit::P0-1: Import-time side effects > hanging server with initTimeoutMs=1000 settles within 1100ms
+unit::P0-1: Import-time side effects > 5xx server with initTimeoutMs=800 settles within 900ms
+unit::P0-1: Import-time side effects > unreachable port (refused) with initTimeoutMs=1000 settles quickly
+unit::P0-1: Import-time side effects > nonBlocking: true returns immediately with defaults without blocking startup
+unit::P0-2: init() deadline and non-blocking startup > SDK reuses host TracerProvider, attaches exporter, and prevents double-patching
+unit::P0-3: External OpenTelemetry provider collision > does NOT leak x-lynktrace-* or x-pulse-* to third-party endpoints (Stripe, AWS, GitHub)
+unit::P0-3: External OpenTelemetry provider collision > injects proprietary headers for internal/local endpoints by default
+unit::P0-3: External OpenTelemetry provider collision > respects propagationTargets allowlist when configured
+unit::P0-5: Outbound trace headers leak prevention > returns null when nestjs instrumentation is explicitly disabled
+unit::P0-5: Outbound trace headers leak prevention > instantiates real @opentelemetry/instrumentation-nestjs-core when enabled
+unit::P0-5: Outbound trace headers leak prevention > fail-open: does not throw into host app if instantiation or config is handled
+unit::P0-6: NestJS Instrumentation > enforces immutable floor headers and fields even if initialized with empty arrays
+unit::P0-6: NestJS Instrumentation > preserves immutable floor headers and fields during remote config hot-swap update
+unit::P0-6: NestJS Instrumentation > allows remote config to extend sensitive headers and fields beyond the floor
+unit::P0-6: NestJS Instrumentation > fail-open: handles malformed privacy config without crashing the host app
+unit::P0-7: Remote config must not weaken privacy floor > package.json uses canonical @lynktrace/node name
+unit::P0-7: Remote config must not weaken privacy floor > does not export legacy pulse or vevontix brand names in public API
+unit::P0-7: Remote config must not weaken privacy floor > exports canonical LynkTrace and lynktrace middleware and utilities
+unit::P0-7: Remote config must not weaken privacy floor > retains backward-compatible environment variable aliases (PULSE_API_KEY)
+unit::P0-8: Brand naming consistency > synchronously writes crash payload to disk file before async network operations
+unit::P0-8: Brand naming consistency > fail-open: survives invalid or unwriteable error objects without throwing
+unit::P1-1: Crash durability: synchronous write before network > runs SDK shutdown without calling process.exit when host listener is attached
+unit::P1-1: Crash durability: synchronous write before network > calls process.exit with 143 when SDK is the sole listener for SIGTERM
+unit::P1-2: Signal handling evaluated at signal time > allows a Node process to exit cleanly on its own when only the SDK is initialized
+unit::P1-3: Un-unref timer handles prevention > prevents infinite recursion when console.error is reentrantly invoked
+unit::P1-4: Console patch reentrancy guard > does NOT redact error.code or standard error code fields (ENOENT, ECONNRESET)
+unit::P1-4: Console patch reentrancy guard > preserves infrastructure and loopback IPs when maskIPs is false
+unit::P1-4: Console patch reentrancy guard > masks IP addresses when maskIPs is explicitly enabled in config
+unit::P1-5: Scrubber false positives prevention > includes both UTC ISO 8601 timestamp and epoch millis in check-in event
+unit::P1-5: Scrubber false positives prevention > includes UTC ISO 8601 timestamp in timeout check-in event
+unit::P1-7: Cron check-in client timestamp > falls back to /tmp with a warning when default directory is unwritable
+unit::P1-7: Cron check-in client timestamp > gracefully degrades to memory-only spool when custom directory is unwritable
+unit::P1-8: Read-only filesystem spool fallback > BUG-P4-04: HealthMonitor HALF_OPEN enforces single probe in flight & concurrency scale is idempotent
+unit::P1-8: Read-only filesystem spool fallback > BUG-P4-05: Semaphore uses Set for O(1) removal and correctly acquires and releases leases
+unit::P1-8: Read-only filesystem spool fallback > BUG-P4-07: CorrelationGroupTracker preserves fatal status on error and LoadShedder uses extensible guard
+unit::P1-8: Read-only filesystem spool fallback > BUG-P4-08: sanitizeEvent handles deeply nested BigInt and cyclic structures safely
+unit::P1-8: Read-only filesystem spool fallback > BUG-P4-09: TransportEventQueue removeAt correctly shifts shorter side near head
+unit::P1-8: Read-only filesystem spool fallback > BUG-P4-12: EventLoopLagMonitor avoids min > max on empty histograms and caches stats
+unit::P1-8: Read-only filesystem spool fallback > BUG-P4-13: MemoryPressureMonitor emits event on pressure transition
+unit::P1-8: Read-only filesystem spool fallback > BUG-P4-14: CardinalityGovernor normalizes ULIDs, tokens, and prefixed IDs
+unit::P1-8: Read-only filesystem spool fallback > BUG-P4-15: CostGovernor computes byte rate in O(1) with 60-slot circular bucket ring
+unit::P1-8: Read-only filesystem spool fallback > BUG-P4-16: Logger redaction handles circular refs, Buffers, Dates, RegExps, and caps keys
+unit::P1-8: Read-only filesystem spool fallback > BUG-P4-18: safeJsonStringify preserves shared DAG references without false [Circular]
+unit::P1-8: Read-only filesystem spool fallback > BUG-P5-03: captureBodySnapshot uses bounded inspection and does not spike on large bodies
+unit::P1-8: Read-only filesystem spool fallback > BUG-P5-06: MongoDB dbStatementSerializer truncates at 2048 and omits document arrays
+unit::P1-8: Read-only filesystem spool fallback > BUG-P5-09: resolvePrismaDbSystem dynamically resolves provider and defaults to postgresql
+unit::P1-8: Read-only filesystem spool fallback > BUG-P5-10: Redis sensitive key regex avoids false positives on words like "hotkey" or "monkey"
+unit::P1-8: Read-only filesystem spool fallback > BUG-P5-11: Nodemailer extracts recipient domain from structured Address objects and arrays
+unit::P1-8: Read-only filesystem spool fallback > BUG-P5-12: Serverless wrapHandler isolates ContextStore and supports callback-style handlers
+unit::P1-8: Read-only filesystem spool fallback > Nuance 1 (BUG-P4-09 Upgrade): TransportEventQueue Dual-Ring provides strict O(1) eviction under heavy critical event front backlog
+unit::P1-8: Read-only filesystem spool fallback > Nuance 2 (BUG-P4-14 Upgrade): CardinalityGovernor admits already-tracked series when totalSeries >= maxTotalSeries
+unit::F-02: parsing a lazy Error twice preserves a nonempty stack and restores the host formatter
+unit::F-03: empty and throwing HALF_OPEN pumps release the probe; the next batch heals the route
+unit::F-04: GCE obtains region from authenticated metadata and ignores unavailable or oversized metadata
+unit::F-13/F-37: crash snapshots preserve queued events and flush respects a short caller budget
+unit::F-08: synchronous ESM loading failures produce actionable diagnostics for public factories
+unit::F-10: a 20-level, 200-span tree survives snapshot, normalize, scrub, and queue admission with PII removed
+unit::F-19: metric event conversion preserves sum monotonicity, temporality, explicit and exponential buckets
+unit::F-20: every supported GC kind matches the running Node perf_hooks constants
+unit::F-22: successful ACKs clear only their own quota bucket, including untagged and errors ACKs
+unit::F-23: all built CommonJS modules retain use strict as their first directive
+unit::F-24: the router can drain 100,000 queued events without spreading arguments
+unit::F-25: clearing an EventQueue retains its configured capacity
+unit::F-27: normalizer and scrubber truncation never leave lone UTF-16 surrogates
+unit::F-15: sessions count errors once per session and compute crash-free rate without timers
+unit::F-43: cardinality dimension retention is independent of insertion order
+unit::F-45: stream close and error release backpressure for every writer and replacement streams
+unit::F-47: flushSync skips throwing rows, persists later rows, and counts only durable rows
+unit:: > honors remote-config budget updates at runtime
+unit:: > bounds sliding window tracking under extreme critical error bursts
+unit::PersistenceGovernor > instruments pool.connect() Promise form when acquisition has wait delay
+unit::PersistenceGovernor > instruments pool.connect() callback form
+unit::PersistenceGovernor > records pool acquisition errors and re-throws safely
+unit::reuses stable settings and rotates privacy and metadata without leaking old labels
+unit::keeps oversized worker output available to the bounded transport serializer
+unit::matches local normalization, redaction and JSON across worker batches
+unit::returns stale and cancelled work for local reprocessing
+unit::releases uncloneable inputs and continues using the worker
+unit::reserves bounded slots for owned spans and releases them on reset and completion
+unit:: > installs $use middleware spans on an existing Prisma client instance
+unit:: > uses $extends when Prisma client versions do not expose $use
+unit:: > patches PrismaClient construction so app code does not need manual instrumentation
+unit::Prisma auto-instrumentation fallback > refuses synchronous main-thread fallback for heavy profiles when worker is destroyed/unavailable
+unit::Prisma auto-instrumentation fallback > allows ordinary telemetry to safely use main-thread fallback when worker is unavailable
+unit::Prisma auto-instrumentation fallback > ensures BatchManager drops failed profile batches cleanly without looping or stalling
+unit::F-01: Profile Serialization Main-Thread Fallback Protection > reserves CPU and heap slots before the first inspector await
+unit::F-01: Profile Serialization Main-Thread Fallback Protection > releases failed reservations and limits continuous IDs to the serialized range
+unit::F-01: Profile Serialization Main-Thread Fallback Protection > does not resume a pending continuous start after stop
+unit::F-01: Profile Serialization Main-Thread Fallback Protection > allows only one active CPU profile per inspector session
+unit::F-01: Profile Serialization Main-Thread Fallback Protection > does not warn when V8 reports that a CPU profile was already stopped
+unit::ProfilingSubsystem > starts in QUOTA_OK state and admits all telemetry
+unit::ProfilingSubsystem > transitions to rate-limit backoff on HTTP 429 and preserves P0 while dropping P2/P3
+unit::ProfilingSubsystem > recovers automatically when a successful 200 OK response arrives
+unit::ProfilingSubsystem > recovers automatically when backoff window elapses without restart
+unit::ProfilingSubsystem > ignores backend billing headers and does not own customer quota accounting
+unit::ProfilingSubsystem > does not treat HTTP 402 as a client-side quota exhaustion state
+unit::ProfilingSubsystem > test_quota_error_admission_hierarchy: verifies P0 fatal crash admission vs P1 handled error shedding under QUOTA_EXHAUSTED
+unit::QuotaController — Transport Rate-Limit & Backpressure Protection > detects sensitive Redis keys
+unit::QuotaController — Transport Rate-Limit & Backpressure Protection > policy: command-only strips all keys and arguments
+unit::QuotaController — Transport Rate-Limit & Backpressure Protection > policy: sanitized-key displays safe keys and redacts sensitive keys/values
+unit::QuotaController — Transport Rate-Limit & Backpressure Protection > policy: hash truncates key with sha256 prefix
+unit::QuotaController — Transport Rate-Limit & Backpressure Protection > policy: full displays full key except sensitive credentials/tokens
+unit::QuotaController — Transport Rate-Limit & Backpressure Protection > captureBody: false forces command-only regardless of keyPolicy
+unit::Redis Key Visibility & Security Policy > shares bootstrap state with the normal SDK import without double registration
+unit::Kafka mixed-parent batches link every source trace and teardown restores creation hooks
+unit::SQS/SNS single and batch propagation retain app attributes and never exceed ten
+unit::SQLite teardown restores existing statement methods and permits a fresh instrumentation cycle
+unit::gRPC instruments all client modes, optional argument overloads, and host-visible stream errors
+unit::gRPC server handlers extract incoming context for unary and streaming RPCs
+unit::DNS formats all:true results, supports promises/resolve, and excludes internal or suppressed queries
+unit::Mongoose discovery never invokes arbitrary matching global accessors
+unit::Pino uses canonical correlation fields and structured hooks capture without JSON.parse
+unit::database instrumentation omits absent initial and completion attributes without OTel warnings
+unit::bootstrap upgrade enforces independent remote SQS/SNS enable flags on existing clients
+unit:: > retains provider/region types across AWS, GCP, Azure, Lambda, ECS and bare metal
+unit:: > uses AWS IMDSv2 token authentication against an injectable real metadata endpoint
+unit:: > requires the GCP metadata flavor and converts the VM zone into a region
+unit:: > requests Azure compute metadata with the required header and API version
+unit:: > uses ECS task metadata without an EC2 token exchange
+unit:: > makes zero metadata calls for Lambda, Functions and unhinted bare metal
+unit:: > keeps explicit resource attributes and region authoritative without metadata I/O
+unit:: > caps the entire metadata exchange and ignores late results after timeout or reset
+unit:: > rejects oversized metadata before parsing or cache mutation
+unit:: > finds container IDs in cgroup-v1, systemd cgroup-v2 and mountinfo fallbacks
+unit:: > detects cloud VMs from local firmware without guessing that arbitrary Hyper-V is Azure
+unit:: > uses DMI for the default VM metadata path and includes local reads in the same deadline
+unit::remaining resource detection findings > classifies public addresses and rejects private, reserved and mapped IPv6 destinations
+unit::remaining resource detection findings > rejects public hostnames resolving to any private address before HTTP egress
+unit::remaining resource detection findings > normalizes literal-host bypasses and never resolves or fetches local metadata URLs
+unit::remaining resource detection findings > pins validated socket addresses instead of performing a rebinding lookup
+unit::remaining resource detection findings > uses a pinned dispatcher, rejects redirects and revalidates DNS on a fresh map load
+unit::remaining resource detection findings > discovers only the bounded bundle tail and caches positive and negative directives per filename
+unit::remaining resource detection findings > preserves valid inline source maps whose encoded directive exceeds the initial 64KB tail
+unit::remaining resource detection findings > stops streaming oversized remote bodies before attempting JSON parse
+unit::remaining resource detection findings > bounds DNS and body reads with one deadline even if injected I/O ignores abort
+unit::remaining source-map security and I/O findings > bounds startup even when fetch ignores cancellation, without retrying
+unit::remaining source-map security and I/O findings > includes a stalled response body in the startup deadline
+unit::remaining source-map security and I/O findings > retries one transient init response and returns the validated snapshot
+unit::remaining source-map security and I/O findings > does not retry permanent init failures
+unit::remaining source-map security and I/O findings > does not wait past the startup deadline for a Retry-After response
+unit::remaining source-map security and I/O findings > keeps retries within the configured total startup deadline
+unit::remaining source-map security and I/O findings > performs one header-auth /v1/init request and no startup config request
+unit::remaining source-map security and I/O findings > rejects missing or inconsistent /v1/init identity metadata
+unit::remaining source-map security and I/O findings > does nothing for change:false and refreshes once for concurrent change:true signals
+unit::remaining source-map security and I/O findings > atomically freezes a replacement and applies only changed sections
+unit::remaining source-map security and I/O findings > retains the last valid config after failure and waits for another signal before retrying
+unit::remaining source-map security and I/O findings > defaults to a 10-second startup deadline when initTimeoutMs is not provided
+unit::remaining source-map security and I/O findings > stops immediately on 401, 403, 404 and invalid JSON without wasting retries
+unit::remaining source-map security and I/O findings > retries with randomized jitter on transient 500 errors
+unit::remaining source-map security and I/O findings > triggers a background refresh when telemetry ACK returns config_u: true
+unit::remaining source-map security and I/O findings > handles server returning same: true or HTTP 304 without errors or mutation
+unit::remaining source-map security and I/O findings > triggers refresh automatically via unref TTL timer when configured
+unit::single-source remote configuration runtime >  > should initialize all engines from a single config snapshot
+unit::single-source remote configuration runtime > Full Control Plane Initialization > should prevent feature from running when killswitch is active
+unit::single-source remote configuration runtime > Full Control Plane Initialization > should allow feature when neither killswitch nor feature flag blocks
+unit::single-source remote configuration runtime > Full Control Plane Initialization > should treat requestCapture as independent of tracing
+unit::single-source remote configuration runtime > Killswitch ↔ FeatureController Interaction > should sample then scrub an event in correct order
+unit::single-source remote configuration runtime > SamplingEngine ↔ SecurityScrubber Pipeline > should enforce attribute count and length on events
+unit::single-source remote configuration runtime > LimitsEngine Attribute Pipeline > should propagate config changes to all engines via diff
+unit::Remote Config Integration > AWS_REGION → cloud.provider=aws + cloud.region
+unit::Remote Config Integration > AWS_DEFAULT_REGION fallback when AWS_REGION absent
+unit::Remote Config Integration > AWS_REGION wins over AWS_DEFAULT_REGION
+unit::Remote Config Integration > Lambda: region from AWS_REGION, zero metadata network calls
+unit::Remote Config Integration > GAP R-2: GCP project env sets provider but region is undefined (GOOGLE_CLOUD_REGION is not a real GCP runtime env var)
+unit::Remote Config Integration > GAP R-2: Azure App Service (WEBSITE_SITE_NAME) sets provider but region undefined without AZURE_REGION
+unit::Remote Config Integration > Azure with explicit AZURE_REGION
+unit::Remote Config Integration > GAP R-3: bare metal / local dev → no cloud fields, graceful host info
+unit::Remote Config Integration > platform region hints are captured without guessing an underlying cloud provider
+unit::resource-capture audit: env-var matrix > Downward-API-style env populates pod/namespace/node/deployment
+unit::resource-capture audit: env-var matrix > POD_NAMESPACE fallback works; absent env → graceful degradation
+unit::resource-capture audit: env-var matrix > GAP R-5: k8s.pod.uid and k8s.container.name are never captured (no interface fields)
+unit::resource-capture audit: Kubernetes > GAP R-6 RESOLVED: OTEL_RESOURCE_ATTRIBUTES cloud.region/cloud.provider are surfaced by detectResources
+unit::resource-capture audit: Kubernetes > OTEL_RESOURCE_ATTRIBUTES host.name IS honored (override path exists for host/os/process only)
+unit::resource-capture audit: Kubernetes > detection is synchronous, cached, and sub-50ms (no startup stall)
+unit::resource-capture audit: Kubernetes > GAP R-7: host.id, cloud.account.id, cloud.availability_zone, service.namespace have no capture path
+unit::resource-capture audit: precedence & OTel env > classifies network errors as retryable
+unit::resource-capture audit: precedence & OTel env > classifies transient HTTP status codes as retryable
+unit::resource-capture audit: precedence & OTel env > classifies authentication and forbidden errors as permanent non-retryable failures
+unit::resource-capture audit: precedence & OTel env > classifies 404 not found and 400 bad request as permanent failures
+unit::resource-capture audit: precedence & OTel env > classifies invalid JSON as permanent failure
+unit::resource-capture audit: precedence & OTel env > classifies schema and config validation errors as permanent failures
+unit::Central Retry Classifier > strictly updates LRU order when retried events are processed
+unit::bounds delayed retries across batches and releases them during shutdown
+unit::limits delayed retry bytes independently of event count
+unit::P3 connection options: real HTTP pools reuse connections, expire idle sockets and rotate on TTL
+unit::P3 connection socket timeout aborts a real request waiting for response headers
+unit::P3 connection shutdown deadline aborts current and TTL-retired stalled requests after graceful close
+unit::P3 connection socket timeout aborts a response body that stops producing bytes
+unit::oversized batches stay split on the next dequeue and deliver every fitting event within flush budget
+unit::P3 async hooks: finite bursts above four execute completely with bounded concurrency
+unit::P3 async hooks: rejected jobs release slots and stuck hooks have explicit bounded overflow
+unit::P3 async hooks: shutdown drops deferred closures and stale completions cannot run them
+unit::P3 async hooks: deferred callbacks retain their originating async context
+unit::P3 metrics stats distinguish accepted records from completed flushes
+unit::P3 runtime metrics use public resource enumeration and preserve the GC high-water baseline
+unit::P3 config normalization is live, strict, canonical and jittered before TTL expiry
+unit::P3 context correlation fields are explicitly mutable caches without unsafe readonly casts
+unit:: > collects all standard runtime metrics on collect()
+unit:: > verifies exact metric names contract with backend runtime.worker.ts
+unit:: > stops and starts gracefully without throwing
+unit:: > handles remote config disabling runtime metrics dynamically
+unit::RuntimeMetricsSubsystem — Enterprise Node.js Vitals > evaluates root span local sampling (sampled vs unsampled candidate)
+unit::RuntimeMetricsSubsystem — Enterprise Node.js Vitals > evaluates LocalRecordSampler for local child of unsampled parent
+unit::RuntimeMetricsSubsystem — Enterprise Node.js Vitals > promotes unsampled error trace at tail finalization
+unit::RuntimeMetricsSubsystem — Enterprise Node.js Vitals > promotes unsampled slow trace at tail finalization
+unit::RuntimeMetricsSubsystem — Enterprise Node.js Vitals > drops normal unsampled trace without errors or slow duration
+unit::RuntimeMetricsSubsystem — Enterprise Node.js Vitals > benchmarks span creation and aggregation overhead
+unit::P1: Sampling Decision Tree & Hybrid Sampling Contract >  > produces deterministic hash for same input
+unit::P1: Sampling Decision Tree & Hybrid Sampling Contract >  > produces different hashes for different inputs
+unit::P1: Sampling Decision Tree & Hybrid Sampling Contract >  > produces unsigned 32-bit integer
+unit::P1: Sampling Decision Tree & Hybrid Sampling Contract >  > has reasonable distribution
+unit::P1: Sampling Decision Tree & Hybrid Sampling Contract > FNV-1a Hash > always samples errors (rate 1.0)
+unit::P1: Sampling Decision Tree & Hybrid Sampling Contract > FNV-1a Hash > samples traces at the configured rate
+unit::P1: Sampling Decision Tree & Hybrid Sampling Contract > FNV-1a Hash > produces deterministic decisions per id
+unit::P1: Sampling Decision Tree & Hybrid Sampling Contract > FNV-1a Hash > has shouldSampleRequest as separate API
+unit::P1: Sampling Decision Tree & Hybrid Sampling Contract > Global Rates > drops /health for both traces and requests
+unit::P1: Sampling Decision Tree & Hybrid Sampling Contract > Global Rates > always samples /payments for both traces and requests
+unit::P1: Sampling Decision Tree & Hybrid Sampling Contract > Global Rates > uses longest prefix match
+unit::P1: Sampling Decision Tree & Hybrid Sampling Contract > Global Rates > falls back to global rate when route entry has no event-type key
+unit::P1: Sampling Decision Tree & Hybrid Sampling Contract > Global Rates > falls back to global rate for unknown routes
+unit::P1: Sampling Decision Tree & Hybrid Sampling Contract > Per-Route Overrides > hot-swaps sampling config
+unit::scrubs long non-email messages without quadratic scanning and still redacts email
+unit::bounds attacker-shaped phone and JWT text in both scrubbers
+unit::shares the string budget across BigInt and text, including short remainders
+unit::bounds retained keys without collisions and reads only the prefix of large binary views
+unit::isolates synchronous shutdown errors when registering an active kill switch
+unit::accounts for backing storage and isolates drop observers
+unit::caps bulk tags consistently with single tags
+unit::limits bootstrap retries across resize, overflow and throwing observers
+unit::limits interval retention and restores capacity after cleanup
+unit::continues forwarding cron starts when watchdog slots fill
+unit:: > registers and unregisters signal listeners cleanly without leaks
+unit:: > exits with code 143 on SIGTERM when Pulse is the only handler in a process
+unit:: > allows application custom SIGTERM handler to dictate exit code when present
+unit::SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety >  > init({}) does not throw and safely resolves to undefined
+unit::SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety >  > init() without arguments does not throw and safely resolves to undefined
+unit::SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety > Test 1 — Missing API key > does not crash or throw for empty string
+unit::SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety > Test 1 — Missing API key > does not crash or throw for whitespace only
+unit::SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety > Test 1 — Missing API key > does not crash or throw for null apiKey
+unit::SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety > Test 1 — Missing API key > does not crash or throw for number apiKey
+unit::SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety > Test 1 — Missing API key > does not crash or throw for boolean apiKey
+unit::SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety > Test 1 — Missing API key > does not crash or throw for control character null byte
+unit::SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety > Test 1 — Missing API key > does not crash or throw for control characters CRLF
+unit::SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety > Test 1 — Missing API key > does not crash or throw for control character BEL
+unit::SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety > Test 2 — Invalid API key > init({ apiKey: VALID_TEST_KEY }) initializes successfully as before
+unit::SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety > Test 3 — Valid API key regression > leaves behind zero workers, timers, or registered auto-instrumentations
+unit::SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety > Test 4 — No partial initialization > host application continues working normally after unconfigured init()
+unit::SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety > Test 5 — Host application survival > does not trigger process uncaughtException or unhandledRejection
+unit::SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety > Test 6 — No uncaught exception or unhandled rejection > handles multiple consecutive invalid init() calls and recovers on subsequent valid init()
+unit::SEC-01: SIGTERM/SIGINT Graceful Shutdown & Deployment Safety > Test 7 — Repeated initialization > does not leak candidate API key in stderr or log messages
+unit::SEC-02: Missing or Invalid API Key Never Crashes Host Application > calls next() without throwing when ConfigManager is uninitialized
+unit::SEC-02: Missing or Invalid API Key Never Crashes Host Application > calls next() safely when req has throwing getters
+unit::SEC-02: Missing or Invalid API Key Never Crashes Host Application > calls next() safely when req is null or undefined or empty
+unit::SEC-02: Missing or Invalid API Key Never Crashes Host Application > ensureExpressLayersInstrumented never throws on malformed or throwing router stacks
+unit::SEC-02: Missing or Invalid API Key Never Crashes Host Application > expressErrorHandler calls next(err) safely even when context or error getters throw
+unit::SEC-03: Express Instrumentation Failsafe and Never Throws > safeJsonStringify handles BigInt primitives in shallow and deep structures
+unit::SEC-03: Express Instrumentation Failsafe and Never Throws > safeJsonStringify handles circular references without throwing
+unit::SEC-03: Express Instrumentation Failsafe and Never Throws > sanitizeEvent converts BigInt to string in event attributes and extra
+unit::SEC-03: Express Instrumentation Failsafe and Never Throws > SecurityScrubber.scrubValue handles BigInt without throwing
+unit::SEC-04: BigInt & Serialization Safety > does not block the event loop during request finish callback with a large body
+unit::SEC-05: Synchronous PII / Body Processing Event-Loop Safety > correctly handles empty, single, double, and multi-key label records
+unit::SEC-05: Synchronous PII / Body Processing Event-Loop Safety > serializes 100,000 metric label sets with sub-millisecond per-batch latency
+unit::SEC-06: Metric Label Serialization CPU & Allocation Safety > correctly maintains order of prepended events
+unit::SEC-06: Metric Label Serialization CPU & Allocation Safety > evicts non-critical events in linear time when critical events are requeued into a full queue
+unit::SEC-06: Metric Label Serialization CPU & Allocation Safety > completes large batch requeue under high queue pressure without quadratic stall
+unit::SEC-07: requeueFront O(n+k) Performance & Correctness > runs bootstrap auto-instrumentation cleanly without throwing
+unit::SEC-07: requeueFront O(n+k) Performance & Correctness > is idempotent when called multiple times across multiple SDK imports
+unit::SEC-07: requeueFront O(n+k) Performance & Correctness > survives individual instrumentation constructor failure without crashing
+unit::SEC-07: requeueFront O(n+k) Performance & Correctness > cleans up and resets auto-instrumentations cleanly on resetAutoInstrumentations
+unit::SEC-08: Import-Time Bootstrap & Auto-Instrumentation Safety > suppresses routine debug logs under production default log level (Severity.Info)
+unit::SEC-08: Import-Time Bootstrap & Auto-Instrumentation Safety > outputs diagnostic logs when debugMode is explicitly enabled
+unit::SEC-09: Noisy INFO Logging Overhead Verification > never mutates global Error.stackTraceLimit when error handlers are setup
+unit::SEC-09: Noisy INFO Logging Overhead Verification > preserves host application stackTraceLimit through setup and reset cycles
+unit::SEC-09: Noisy INFO Logging Overhead Verification > still parses structured stack frames accurately when host has a custom limit
+unit::SEC-11: Global Error.stackTraceLimit Immutability > allows CommonJS consumer to require the package root
+unit::SEC-11: Global Error.stackTraceLimit Immutability > allows CommonJS consumer to call facade methods fail-open
+unit::SEC-11: Global Error.stackTraceLimit Immutability > allows ESM consumer to import the package root concurrently
+unit::SEC-12: CommonJS & ESM Interoperability > confirms QuotaController manages transport rate-limiting and Retry-After backoff
+unit::SEC-12: CommonJS & ESM Interoperability > confirms TenantGovernor enforces tenant-level throughput governance
+unit::SEC-13: Rate Limiter Architecture Audit >  > should scrub authorization header (case-insensitive)
+unit::SEC-13: Rate Limiter Architecture Audit >  > should scrub cookie header
+unit::SEC-13: Rate Limiter Architecture Audit >  > should scrub x-api-key header
+unit::SEC-13: Rate Limiter Architecture Audit >  > should preserve non-sensitive headers
+unit::SEC-13: Rate Limiter Architecture Audit > Header Scrubbing > should scrub password field in context
+unit::SEC-13: Rate Limiter Architecture Audit > Header Scrubbing > should scrub nested fields recursively in context
+unit::SEC-13: Rate Limiter Architecture Audit > Header Scrubbing > should scrub creditCard and ssn in attributes
+unit::SEC-13: Rate Limiter Architecture Audit > Header Scrubbing > should scrub apiKey in context
+unit::SEC-13: Rate Limiter Architecture Audit > Header Scrubbing > should scrub fields in request body objects
+unit::SEC-13: Rate Limiter Architecture Audit > Body Field Scrubbing > should strip token from URL query params
+unit::SEC-13: Rate Limiter Architecture Audit > Body Field Scrubbing > should strip password from URL query params
+unit::SEC-13: Rate Limiter Architecture Audit > Query Parameter Scrubbing > should mask email addresses in nested context strings
+unit::SEC-13: Rate Limiter Architecture Audit > Query Parameter Scrubbing > should mask phone numbers in nested context
+unit::SEC-13: Rate Limiter Architecture Audit > PII Detection > masks full, compressed, bracketed, link-local, loopback, and IPv4-mapped IPv6
+unit::SEC-13: Rate Limiter Architecture Audit > PII Detection > does not corrupt timestamps, MAC addresses, or ordinary colon text
+unit::SEC-13: Rate Limiter Architecture Audit > PII Detection > masks arbitrary valid IPv6 strings
+unit::SEC-13: Rate Limiter Architecture Audit > IPv6 PII Detection > should pass events through unchanged when scrubbing.enabled is false
+unit::SEC-13: Rate Limiter Architecture Audit > Scrubbing Disabled > fails closed when event payload traversal throws
+unit::SEC-13: Rate Limiter Architecture Audit > Scrubbing Disabled > redacts an arbitrary value when traversal throws
+unit::SEC-13: Rate Limiter Architecture Audit > Failure handling > should never mutate the original event
+unit::SEC-13: Rate Limiter Architecture Audit > Failure handling > BUG-08: safely handles circular and shared object graphs without exponential expansion
+unit::SecurityScrubber > redacts credentials embedded in URLs
+unit::SecurityScrubber > redacts sensitive fields inside JSON string attributes (db.statement)
+unit::SecurityScrubber > masks generic key=value credentials in free-form strings and error messages
+unit::SecurityScrubber > preserves DEFAULT_PRIVACY safety and includes set-cookie in default headers
+unit::Sensitive-Data Protection & Redaction Hardening >  > resolves default directory to /tmp when running in AWS Lambda
+unit::Sensitive-Data Protection & Redaction Hardening >  > resolves default directory to /tmp when running in Google Cloud Functions
+unit::Sensitive-Data Protection & Redaction Hardening >  > resolves default directory to /tmp when running in Azure Functions
+unit::Sensitive-Data Protection & Redaction Hardening >  > resolves default directory to /tmp when running in Vercel Serverless
+unit::Sensitive-Data Protection & Redaction Hardening > Directory Resolution & Environment Detection > gracefully degrades to in-memory mode when directory is unwritable
+unit::Sensitive-Data Protection & Redaction Hardening > Directory Resolution & Environment Detection > honors enabled: false and completely bypasses disk initialization
+unit::Sensitive-Data Protection & Redaction Hardening > Graceful Degradation on Inaccessible / Read-Only Filesystems > allows offlineQueue: false in pulse.init() and skips disk storage
+unit::Sensitive-Data Protection & Redaction Hardening > Graceful Degradation on Inaccessible / Read-Only Filesystems > allows custom offlineQueue directory and limits in pulse.init()
+unit::Sensitive-Data Protection & Redaction Hardening > SDK Initialization with offlineQueue Options > sets callbackWaitsForEmptyEventLoop to false on AWS Lambda context
+unit::Sensitive-Data Protection & Redaction Hardening > SDK Initialization with offlineQueue Options > captures unhandled handler error, flushes, and transparently rethrows
+unit::Sensitive-Data Protection & Redaction Hardening > SDK Initialization with offlineQueue Options > completes normally when handler returns a synchronous value
+unit::Sensitive-Data Protection & Redaction Hardening > SDK Initialization with offlineQueue Options > does not stall when flush times out
+unit::Sensitive-Data Protection & Redaction Hardening > SDK Initialization with offlineQueue Options > BUG-04: flushes active traces and metrics when wrapHandler completes
+unit::reserves Lambda response time, reads the deadline after business logic and preserves results
+unit::isolates simultaneous container writers, recovers stopped and expired slots and removes ACKed events
+unit:: > validates proposed configuration without schemaVersion and with instrumentation: true
+unit:: > normalizes proposed config by defaulting schemaVersion to 1 and copying configRevision to meta
+unit:: > supports config.sdk.configversion (lowercase) gracefully
+unit:: > allows RemoteConfigClient to initialize when root envelope identity is omitted
+unit:: > accepts polymorphic instrumentation: { enabled: true, disabled: ["redis", "bullmq"] }
+unit:: > diffs transitions between boolean instrumentation and object instrumentation safely
+unit:: > activates all instrumentations when instrumentation: true
+unit:: > deactivates all instrumentations when instrumentation: false
+unit:: > validates remote config without sessionReplay in features or entitlements
+unit:: > accepts local deployment context while keeping projectId and release remote-controlled
+unit::Simplified Remote Configuration (v3.2.0) > deduplicates concurrent operations into a single execution
+unit::Simplified Remote Configuration (v3.2.0) > propagates errors to all concurrent callers and resets in-flight status
+unit::Simplified Remote Configuration (v3.2.0) > shares single-flight promise across concurrent init() calls
+unit::SingleFlight Coordinator > tags async database span with db.slow_query when threshold exceeded
+unit::SingleFlight Coordinator > does NOT tag fast async query with db.slow_query
+unit::SingleFlight Coordinator > tags sync database span when threshold exceeded
+unit::SingleFlight Coordinator > preserves slow query tagging even if query throws an error
+unit::SingleFlight Coordinator > exposes withDbSpanSync on LynkTrace facade object
+unit::Slow Database Query Detection & Tagging > enriches stack frame with source context when file exists
+unit::Slow Database Query Detection & Tagging > does not read a neutral-name file from a fabricated or stale stack frame
+unit::Slow Database Query Detection & Tagging > bounds negative cache under high volume of missing file paths
+unit::Source Context Processor > continues after a stalled init and shares the one request across callers
+unit::Source Context Processor > continues immediately after backend pressure rejection without retries
+unit::Source Context Processor > shares one successful retry sequence across concurrent callers
+unit::Source Context Processor > preserves API key, SDK options, event queue, and bootstrap hooks in dormant state when init fails
+unit::application startup with unavailable telemetry > samples storage volume safely using statfs
+unit::application startup with unavailable telemetry > safely handles non-existent or inaccessible paths by returning null
+unit::Storage Detector >  > prunes backup files to MAX_BACKUP_FILES (3) upon repeated rotations
+unit::Storage Detector > BUG-01: Bounded .bak Rotation > clears buffer and persistedIds when fatal write error occurs or writeErrors >= 10
+unit::Storage Detector > BUG-01: Bounded .bak Rotation > caps restored events to maxEvents on transient write error
+unit::Storage Detector > BUG-02: Unbounded In-Memory Buffer Leak & Fatal Error Cleanup > falls back to tmpdir when primary default directory fails ensureDirectory
+unit::Storage Remediation: BUG-01, BUG-02, BUG-03 > retains a 20,000 event queue until backend acknowledgements remove its IDs
+unit::Storage Remediation: BUG-01, BUG-02, BUG-03 > restores a queue file when replay is aborted during its read
+unit::Storage Remediation: BUG-01, BUG-02, BUG-03 > removes a synchronously persisted retry after its successful acknowledgement
+unit::Persistent replay durability > atomically admits up to quota and rejects the next event
+unit::Persistent replay durability > reserves capacity for one critical event after normal quota
+unit::Persistent replay durability > uses bounded LRU eviction without sorting all tenants
+unit::TenantGovernor > 1. State machine transitions through OPEN -> ROOT_ENDED -> QUIESCING -> FINALIZED
+unit::TenantGovernor > 2. New span arriving during QUIESCING aborts quiet period and returns to active state
+unit::TenantGovernor > 3. Explicit late-span policy & No trace resurrection once FINALIZED
+unit::TenantGovernor > 4. Sampling contract: Unsampled trace promotes the ENTIRE retained trace tree on error
+unit::TenantGovernor > 5. Hard finalization deadline: Hanging async child span does not leak trace indefinitely
+unit::TenantGovernor > 6. Orphan span recovery: Intermediate missing parent attaches orphan subtrees to root so no spans are dropped
+unit::TraceAggregator State Machine & Reliability Contract > 1. Directly suppresses duplicate traceIds within suppression window
+unit::TraceAggregator State Machine & Reliability Contract > 2. Pipeline drops duplicate trace document on re-export
+unit::Trace Deduplication & Pipeline Idempotency > 1. captureException() inside withSpan() -> traceId and spanId present
+unit::Trace Deduplication & Pipeline Idempotency > 2. captureException() inside an instrumented BullMQ worker (OTel CONSUMER span) -> traceId present
+unit::Trace Deduplication & Pipeline Idempotency > 3. captureException() during startup / outside span -> traceId absent (undefined)
+unit::Trace Deduplication & Pipeline Idempotency > 4. captureException() inside a cron job without a span -> traceId absent
+unit::Trace Deduplication & Pipeline Idempotency > 5. captureException() after await within an active span -> traceId still present
+unit::Trace Deduplication & Pipeline Idempotency > 6. captureException() inside a setTimeout callback within a span -> test runtime preservation
+unit::Trace Deduplication & Pipeline Idempotency > 7. captureException() inside Express route context -> traceId present
+unit::Trace/Span Error Correlation - Automated Scenarios > 1. Strict trace timing invariants: child start >= parent start, child end <= parent end, positive duration
+unit::Trace/Span Error Correlation - Automated Scenarios > 2. Proving zero timestamp clamping: raw timestamps are never silently rewritten with Math.min
+unit::root and child spans share the same traceId and profiling occurs only on root span
+unit:: > Cleanly completes 10 consecutive init -> shutdown cycles without leaks or duplicate listeners
+unit::Tracer Multi-Cycle Shutdown & Reinitialization > withSpan installs an active parent so child spans share traceId
+unit::Tracer Multi-Cycle Shutdown & Reinitialization > plain startSpan does not activate context for following spans
+unit::Tracer Multi-Cycle Shutdown & Reinitialization > lynktraceMiddleware extracts incoming W3C traceparent into server span and child spans
+unit::Tracer Multi-Cycle Shutdown & Reinitialization > SpanDurationTracker deduplicates identical child interval recordings
+unit::Tracer Multi-Cycle Shutdown & Reinitialization > computeExclusiveDuration correctly computes exclusive duration and respects 20ms jitter tolerance
+unit::Pulse SDK Trace/Span Consistency > LynkTrace.wrap wraps an async function, preserving arguments, return value, and trace context
+unit::Pulse SDK Trace/Span Consistency > LynkTrace.wrap wraps a synchronous function and preserves this context
+unit::Pulse SDK Trace/Span Consistency > LynkTrace.wrap re-throws errors, preserves original error, and marks span as error
+unit::Pulse SDK Trace/Span Consistency > LynkTrace.trace handles synchronous callbacks seamlessly
+unit::Pulse SDK Trace/Span Consistency > LynkTrace.trace handles asynchronous callbacks seamlessly
+unit::Pulse SDK Trace/Span Consistency > LynkTrace facade namespace exposes all required APM methods
+unit::Pulse SDK Trace/Span Consistency > LynkTrace.wrap and trace fail-open when uninitialized
+unit::LynkTrace SDK Developer Function Decorators & Facade Parity > never lets ordinary traffic evict a fatal event with drop_oldest
+unit::LynkTrace SDK Developer Function Decorators & Facade Parity > admits an incoming fatal by evicting ordinary traffic under drop_newest
+unit::LynkTrace SDK Developer Function Decorators & Facade Parity > rejects a fatal only when every slot already contains critical telemetry
+unit::LynkTrace SDK Developer Function Decorators & Facade Parity > preserves fatal events when a failed ordinary batch is requeued
+unit::LynkTrace SDK Developer Function Decorators & Facade Parity > reserves configured slots from ordinary telemetry for critical events
+unit::TransportEventQueue critical retention > routes event types to deterministic endpoints
+unit::TransportEventQueue critical retention > hard-enforces per-route and global in-flight connection limits
+unit::TransportEventQueue critical retention > keeps error delivery isolated while spans are backlogged
+unit::TransportEventQueue critical retention > warms up route concurrency before sending a full transport burst
+unit::TransportEventQueue critical retention > batches steady-state metrics efficiently
+unit::TransportEventQueue critical retention > preserves queued and in-flight events during an atomic transport update
+unit::Unified TransportRouter > generates 500,000 sequential UUIDs with 0 duplicates and strict monotonicity
+unit::Unified TransportRouter > guarantees zero collisions and monotonicity during clock freeze (same millisecond)
+unit::Unified TransportRouter > guarantees zero collisions when system clock rewinds (NTP backwards drift)
+unit::Unified TransportRouter > guarantees zero cross-thread collisions across concurrent workers
+unit::Unified TransportRouter > strictly validates RFC 9562 format and bit constraints
+unit::Unified TransportRouter > generates unique 16-hex short IDs from entropy pool without collisions
+unit::RFC 9562 UUIDv7 Invariant & Edge Case Collision Resistance > generates valid UUIDv7 strings conforming to RFC 9562
+unit::RFC 9562 UUIDv7 Invariant & Edge Case Collision Resistance > generates valid short IDs
+unit::RFC 9562 UUIDv7 Invariant & Edge Case Collision Resistance > accurately encodes current timestamp into UUIDv7
+unit::RFC 9562 UUIDv7 Invariant & Edge Case Collision Resistance > guarantees monotonic ordering in high-frequency generation
+unit::RFC 9562 UUIDv7 Invariant & Edge Case Collision Resistance > maintains backward compatibility with UUIDv4
+unit::remote config schema version is explicit
+unit::restores complete scrubbed records on exit, policy rotation, requeue and drain
+unit::worker assembly preserves UTF-8, size limits and local fallback after shutdown
+unit::uses only immutable scrubbed bytes from the same policy and invalidates on refresh
+unit::keeps standalone spans when a route overrides a zero global rate
+unit:: > omits function and symbol properties when merging extra into telemetry events
+unit:: > verifies non-enumerable getters on extra are hidden from enumeration but callable
+integration:: > injects valid W3C traceparent into outbound Axios request and preserves trace context
+integration:: > preserves an explicitly supplied valid traceparent without overwriting it
+integration:: > emits exactly ONE authoritative client span per Axios request (no duplicate HTTP/undici spans)
+integration:: > propagates distinct trace context across 5 concurrent Axios requests without cross-contamination
+integration::P0.1: Axios W3C Trace Context Propagation & Single Client Span > coordinates detached background work outliving HTTP response without dropping spans
+integration::P0.1: Axios W3C Trace Context Propagation & Single Client Span > forks context store to provide isolated breadcrumbs without cross-contamination
+integration::P0.1: Axios W3C Trace Context Propagation & Single Client Span > records errors and marks background trace with hasError
+integration::P0.1: Axios W3C Trace Context Propagation & Single Client Span > enforces concurrency bounds and accurately tracks active background span count
+integration::P0.1: Axios W3C Trace Context Propagation & Single Client Span > enforces timeoutMs safety deadline fail-open without cancelling user work
+integration::P0.1: Axios W3C Trace Context Propagation & Single Client Span > supports startBackgroundSpan for manual lifecycle management
+integration::P0.1: Axios W3C Trace Context Propagation & Single Client Span > handles background span timeout: ends span after deadline without aborting app work, no duplicate export
+integration::P0.1: Axios W3C Trace Context Propagation & Single Client Span > handles timeout race: database child started after timeout does not resurrect trace or create duplicate export
+integration::P0.1: Axios W3C Trace Context Propagation & Single Client Span > enforces 1000 background span limit: degrades \#1001 to untraced and correctly recycles counter when 999 finish
+integration::preserves full scrubbed request payloads and IDs across a packed batch retry
+integration::flush waits for a 54-event retry after the receiver resets the first connection
+integration:: > terminates process with exitCode 1 on uncaughtException even with active HTTP server sockets
+integration:: > respects exitOnUncaughtException: false opt-out allowing host to handle termination
+integration:: > leaves a host-owned uncaughtException recovery path with exit code 0
+integration:: > F-13: continues exporting telemetry after an uncaught exception with exit disabled
+integration:: > honors --unhandled-rejections=warn without crashing or setting an exit code
+integration:: > persists queued telemetry when a host-owned SIGTERM handler calls process.exit
+integration:: > invokes onFatalError callback prior to terminating process
+integration:: > handles crash storm / multiple re-entrant uncaught exceptions without deadlock
+integration:: > preserves clean listener registration and leaves no leaks across repeated init/shutdown cycles
+integration:: > successfully delivers fatal crash error telemetry before process terminates
+integration::Crash Semantics & Process Termination Lifecycle > instruments real PostgreSQL client queries under parent trace span
+integration::Crash Semantics & Process Termination Lifecycle > instruments real ioredis client commands under parent trace span
+integration::Crash Semantics & Process Termination Lifecycle > instruments real node-redis client commands under parent trace span
+integration::all signals carry one safe deployment snapshot, including environment, region, host and OTel service name
+integration::explicit context wins, is immutable until shutdown, and cannot change project/routing identity
+integration::worker and fallback serialization enforce privacy on resource-level attributes
+integration:: > 1. manual captureException(err) emits unhandled=false, fatal=false, crash=false
+integration:: > 2. manual fatal captureException(err, "fatal") emits unhandled=false, fatal=true, crash=false
+integration:: > 3. Express next(err) route error emits unhandled=false, fatal=false, crash=false
+integration:: > 4. uncaughtException handler context emits unhandled=true, fatal=true, crash=true
+integration:: > 5. unhandledRejection handler context emits unhandled=true, fatal=false, crash=false
+integration::SDK Error Classification Wire Payloads >  > Express 500 error includes statusCode
+integration::SDK Error Classification Wire Payloads >  > Express 403 error (if we manually throw 403)
+integration::SDK Error Classification Wire Payloads > Express Integration > Fastify 500 error includes statusCode
+integration::SDK Error Classification Wire Payloads > Express Integration > does not report Fastify client validation errors as exceptions by default
+integration::SDK Error Classification Wire Payloads > Express Integration > does not report Fastify authorization errors as exceptions
+integration::SDK Error Classification Wire Payloads > Express Integration > does not report Fastify 404 bot-scan responses as exceptions
+integration::SDK Error Classification Wire Payloads > Fastify Integration > Manual captureException() handles true, no HTTP status
+integration::SDK Error Classification Wire Payloads > Fastify Integration > uncaughtException handles false, no HTTP status
+integration::SDK Error Classification Wire Payloads > Fastify Integration > unhandledRejection handles false, no HTTP status
+integration::HTTP Status Enrichment > instruments native ESM static imports in child process using --import ./dist/register.js
+integration::HTTP Status Enrichment > provides safe manual database span instrumentation via withDbSpan and withDbSpanSync
+integration::Native ESM Instrumentation & Database Driver Interception >  > proves capture APIs, spans, and breadcrumbs never synchronously block event loop
+integration::Native ESM Instrumentation & Database Driver Interception > Adversarial Test \#1 — Synchronous Telemetry Blocking > safely handles deeply nested objects, huge strings, and oversized payloads
+integration::Native ESM Instrumentation & Database Driver Interception > Adversarial Test \#2 — Huge Payload Bypass > survives an extreme 10,000-event burst without event-loop starvation or crashing
+integration::Native ESM Instrumentation & Database Driver Interception > Adversarial Test \#3 — 10K / 50K Event Burst Under Stress > safely coordinates concurrent init calls during background recovery
+integration::Native ESM Instrumentation & Database Driver Interception > Adversarial Test \#4 — Duplicate Initialization Attacks > shutdown always wins race against delayed control-plane responses
+integration::Native ESM Instrumentation & Database Driver Interception > Adversarial Test \#5 — Shutdown vs Late Activation Race > preserves strict memory ceiling under 20,000 events during outage
+integration::Native ESM Instrumentation & Database Driver Interception > Adversarial Test \#6 — Memory Bound Verification Under Extended Outage > ensures recovery worker and background timers are unref-ed
+integration::Native ESM Instrumentation & Database Driver Interception > Adversarial Test \#7 — Timer & Process Liveness Audit > creates exactly 1 span per operation after repeated recovery cycles
+integration::Native ESM Instrumentation & Database Driver Interception > Adversarial Test \#8 — OTel Duplication After Recovery > catches and contains all background network, parser, and schema errors
+integration::Native ESM Instrumentation & Database Driver Interception > Adversarial Test \#9 — Unhandled Promise Rejection Containment > serves customer HTTP traffic with 100% success rate during backend chaos
+integration::Pulse SDK — Final Adversarial Initialization, Recovery & Event-Loop Audit > survives 5 init→capture→shutdown cycles without leaks
+integration::Pulse SDK — Final Adversarial Initialization, Recovery & Event-Loop Audit > accepts and routes events after a fresh re-init
+integration::Full SDK lifecycle integration > measures baseline performance without Pulse across configured HTTP load tiers
+integration::Full SDK lifecycle integration > measures Pulse-instrumented server performance and validates overhead delta < 10% / < 5ms with zero event loop lag spikes
+integration::cold starts on the alternate API and sends identical telemetry through a second HTTP listener
+integration::reserves time for failover, rejects incomplete receipts and respects auth and backoff responses
+integration::round-trips all nine inspector samples through normalization and the serialization worker
+integration:: > accepts ≥5,000 events/sec and shuts down cleanly under load
+integration:: > reports drops via getDebugState when the queue is saturated
+integration:: > handles concurrent high-throughput parent and child spans with 100% context preservation
+integration::SDK load test > coordinates span start and end through SpanProcessor and natural BatchSpanProcessor queue
+integration::offline replay yields during rejected admission and rate-limits warnings while retaining durable work
+integration::F-07: native ESM Kafka and AMQP drivers with top-level await get real spans and teardown
+integration::F-37: configured shutdown budgets reach the transport flush and final drain
+integration::zero-sampled errors leave lazy stacks untouched while fatal errors still reach the wire
+integration::F-11: beforeSend timeout drops events during cooldown and retries successfully after expiry
+integration::F-09: a remote-parented span exports a complete trace after grace rather than the orphan timeout
+integration::F-10: a 200-span trace retains its 20-level tree in the decoded transport payload
+integration::F-19: exported metric payloads carry temporality, monotonicity, and histogram buckets
+integration::F-13/F-15: telemetry and session IDs continue through repeated emergency flushes
+integration::F-14: callback, hidden-arity callback, and promise handlers acknowledge only after telemetry flush
+integration::F-21: Drizzle honors query capture, privacy, disable, re-enable, and teardown
+integration::F-21: Drizzle query observations cannot overwrite an active parent span statement
+integration::F-26: extension results need one normalization, and retained hook objects cannot mutate exported events
+integration::F-31: Express 4 and 5 layer prototypes are restored by shutdown and patched again after reinit
+integration::F-32: resource attributes refresh after shutdown and reinitialization
+integration::F-33: a re-admitted error includes the occurrence count on the wire
+integration::F-34: handled errors preserve span status, while explicit unhandled errors mark ERROR
+integration::F-35: Fastify never parses error JSON payloads larger than its 64KB cap
+integration::F-36: path-prefixed control-plane base URLs retain their prefix
+integration::F-38: both control-plane and telemetry travel through a real CONNECT proxy and NO_PROXY is honored
+integration::F-19/F-46: arbitrary histogram names use configured aggregation and OTel enforces cardinality
+integration::public telemetry adapters serialize authoritative application and SDK metadata
+integration::native ESM SQS, late SNS, and TypeORM drivers emit spans, respect controls, and reinitialize
+integration:: > drives all telemetry types through the mock backend and captures payloads
+integration:: > AUDIT GAP R-1: detected cloud.region / k8s.* never appear in any outgoing payload
+integration::resource-wire audit > runs 5 consecutive high-volume telemetry soak cycles and verifies bounded post-GC heap stabilization
+integration::test_multi_cycle_soak: Memory Stability & Leak Prevention > Test 1 — Real Express server: correctly roots HTTP server span and Express handler with valid lifecycle timestamps
+integration::test_multi_cycle_soak: Memory Stability & Leak Prevention > Test 2 — Concurrent requests: 50 requests maintain zero context bleeding and strict trace isolation
+integration::test_multi_cycle_soak: Memory Stability & Leak Prevention > Test 3 — Async child span: nested asynchronous spans remain fully attached and coherent
+integration::test_multi_cycle_soak: Memory Stability & Leak Prevention > Test 4 — Child finishes after response completion: handled safely without orphan trace generation
+integration::test_multi_cycle_soak: Memory Stability & Leak Prevention > Test 5 — Streaming response: server span duration covers entire chunked streaming lifecycle
+integration::test_multi_cycle_soak: Memory Stability & Leak Prevention > Test 6 — Database and Cache instrumentation serializers: safe redaction without secret exposure
+integration::test_multi_cycle_soak: Memory Stability & Leak Prevention > Test 7 — External HTTP: outbound requests inject traceparent and create child CLIENT span
+integration::test_multi_cycle_soak: Memory Stability & Leak Prevention > Test 8 — Axios deduplication: produces exactly one authoritative client span and removes db.system=http
+integration::test_multi_cycle_soak: Memory Stability & Leak Prevention > Test 9 — Sampling engine: head sampling, tail retention of slow/error traces, and bounded memory
+integration::test_multi_cycle_soak: Memory Stability & Leak Prevention > Test 10 — Exporter failure resilience: queue remains bounded and recovers when backend returns
+integration::test_multi_cycle_soak: Memory Stability & Leak Prevention > Test 11 — Security scrubbing: Authorization headers, cookies, and sensitive tokens are redacted
+integration::Pulse APM Tracing Production Reliability Integration Suite > handles 429 quota exhaustion gracefully and auto-recovers on 200 OK without restart
+integration::Pulse APM Tracing Production Reliability Integration Suite > keeps events allowed by a 150ms beforeSend hook when the configured deadline is 1s

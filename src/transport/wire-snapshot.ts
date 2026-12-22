@@ -1,18 +1,24 @@
 import type { SDKEvent } from '../types/event.js'
 import type { SecurityScrubber } from '../processors/security-scrubber.js'
 
-// Private provenance, never a flag on caller-controlled events. The cached
-// string is immutable even if a queue observer later changes the event.
-const snapshots = new WeakMap<SDKEvent, { policy: SecurityScrubber; revision: number; json: string }>()
+// Only the private worker channel supplies byte fragments. Queue observers
+// receive the reconstructed event, never the backing store.
+export type WireFragment = string | Uint8Array
+const snapshots = new WeakMap<SDKEvent, { policy: SecurityScrubber; revision: number; json: WireFragment }>()
 const packed = new WeakSet<SDKEvent>()
 const MAX_SNAPSHOT_CHARS = 16_384
 
 // The caller has validated the worker's policy and client generation. Only
 // route identity is needed until a retry, inspection or policy refresh.
-export function receiveWorkerEvent(source: SDKEvent, policy: SecurityScrubber, json: string): SDKEvent {
+function asText(value: WireFragment): string {
+  return typeof value === 'string' ? value : Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('utf8')
+}
+
+export function receiveWorkerEvent(source: SDKEvent, policy: SecurityScrubber, json: WireFragment): SDKEvent {
+  if (typeof json !== 'string' && json.length > MAX_SNAPSHOT_CHARS) json = asText(json)
   if (!source.eventId || json.length > MAX_SNAPSHOT_CHARS ||
       (source.type !== 'request' && source.type !== 'span' && source.type !== 'trace')) {
-    return JSON.parse(json) as SDKEvent
+    return JSON.parse(asText(json)) as SDKEvent
   }
   const record = { type: source.type, eventId: source.eventId } as SDKEvent
   snapshots.set(record, { policy, revision: policy.policyRevision, json })
@@ -37,14 +43,14 @@ export function packedBytes(event: SDKEvent): number {
 }
 
 export function snapshotEventForExit(event: SDKEvent): SDKEvent {
-  return packed.has(event) ? JSON.parse(snapshots.get(event)!.json) as SDKEvent : event
+  return packed.has(event) ? JSON.parse(asText(snapshots.get(event)!.json)) as SDKEvent : event
 }
 
 // Rebuild in place to preserve WeakSet identity across interrupted sends,
 // failed persistence, cancellation and retries. Data is SDK-generated JSON.
 export function restoreEvent(event: SDKEvent): SDKEvent {
   if (packed.has(event)) {
-    const value = JSON.parse(snapshots.get(event)!.json)
+    const value = JSON.parse(asText(snapshots.get(event)!.json))
     for (const key of Object.keys(value)) {
       if (key !== '__proto__' && key !== 'constructor' && key !== 'prototype') {
         ;(event as unknown as Record<string, unknown>)[key] = value[key]
@@ -64,7 +70,8 @@ export function rememberScrubbed(event: SDKEvent, policy: SecurityScrubber): voi
 }
 
 export function snapshotBytes(event: SDKEvent): number {
-  return (snapshots.get(event)?.json.length ?? 0) * 2
+  const json = snapshots.get(event)?.json
+  return typeof json === 'string' ? json.length * 2 : json?.byteLength ?? 0
 }
 
 export function snapshotJsonLength(event: SDKEvent): number {
@@ -72,13 +79,13 @@ export function snapshotJsonLength(event: SDKEvent): number {
 }
 
 export interface WireParts {
-  parts: string[]
+  parts: WireFragment[]
   envelope: string
   chars: number
 }
 
 export function prepareScrubbedBatch(events: readonly SDKEvent[], policy: SecurityScrubber, route: string, resource: object): WireParts | undefined {
-  const parts: string[] = []
+  const parts: WireFragment[] = []
   let chars = 0
   for (const event of events) {
     const snapshot = snapshots.get(event)
@@ -91,7 +98,7 @@ export function prepareScrubbedBatch(events: readonly SDKEvent[], policy: Securi
 }
 
 export function assembleWire({ parts, envelope }: WireParts): string {
-  return '{"events":[' + parts.join(',') + '],' + envelope.slice(1)
+  return '{"events":[' + parts.map(asText).join(',') + '],' + envelope.slice(1)
 }
 
 // Encode each already-scrubbed JSON fragment directly into the outgoing
@@ -108,7 +115,12 @@ export function encodeWire(batch: WireParts): Buffer {
   let offset = bytes.write(start)
   for (let i = 0; i < parts.length; i++) {
     if (i) bytes[offset++] = 44 // comma
-    offset += bytes.write(parts[i]!, offset)
+    const part = parts[i]!
+    if (typeof part === 'string') offset += bytes.write(part, offset)
+    else {
+      bytes.set(part, offset)
+      offset += part.length
+    }
   }
   offset += bytes.write(end, offset)
   if (offset !== size) throw new Error('Incomplete batch encoding')

@@ -1,0 +1,40 @@
+=== Experiment: abl-row05-sdk-no-mw-1k ===
+Timestamp: 2026-12-19T09:45:15.625Z
+Node: v26.15.1
+Config: {"wtRoot":"C:/Users/vikas/AppData/Local/Temp/sdk-wt/be13483","distRoot":"C:\\Users\\vikas\\OneDrive\\Desktop\\APITOOLSDK\\sdk-node\\scratch\\diag\\variants\\worker-stats\\dist","modeKind":"sdk-no-mw","expectIntegrity":false,"rate":1000,"runs":5,"seconds":15,"spanRate":1}
+
+--- Attempt 1 (SDK_FIRST=0, exit=0) ---
+[stderr lines=166] [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.04} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.08} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.12} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.16}
+OFF: {"rps":999,"p95":1.7897999999986496,"cpuPct":11.655422368077492,"mainCpuPct":9.159258240133997,"peakMiB":63.2578125,"loopP99":16.318463,"failed":0}
+ON:  {"rps":999.8,"p95":24.96190000000206,"cpuPct":139.0815658159654,"mainCpuPct":95.4883394044513,"workerCpuPct":16.43067849474906,"peakMiB":353.87890625,"loopP99":29.294591,"mainElu":0.9632025227026085,"workerElu":0.16104990553557982,"workerCompleted":44905,"localFallback":0,"workerPending":0,"warns":{"stderr":159,"drop":0,"overload":0,"discard":0},"events":{"span":29994,"trace":14997,"unpaired":14997,"unique":44991,"embedded":29994,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":1601,"totalEvents":44991,"totalWireBytes":6266161,"totalRawBytes":71412689,"postsByRoute":{"spans":904,"traces":697},"eventsByRoute":{"spans":29994,"traces":14997},"avgEventsPerPost":28.101811367895067,"batchSizeMin":1,"batchSizeP50":20,"batchSizeMax":172},"failed":0,"missed":3}
+STATUS: VALID
+
+--- Attempt 2 (SDK_FIRST=1, exit=0) ---
+[stderr lines=159] [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.01} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.15} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.25} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.29} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.32}
+OFF: {"rps":999.4666666666667,"p95":1.8972999999969034,"cpuPct":14.88611036586203,"mainCpuPct":13.214336897481104,"peakMiB":64.66796875,"loopP99":16.367615,"failed":0}
+ON:  {"rps":999.7333333333333,"p95":21.886200000000827,"cpuPct":137.5732248179409,"mainCpuPct":95.34896556820284,"workerCpuPct":16.217576011286315,"peakMiB":350.265625,"loopP99":24.952831,"mainElu":0.9720639080518815,"workerElu":0.15813238516731135,"workerCompleted":44903,"localFallback":0,"workerPending":0,"warns":{"stderr":157,"drop":0,"overload":0,"discard":0},"events":{"span":29996,"trace":14998,"unpaired":14998,"unique":44994,"embedded":29996,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":1572,"totalEvents":44994,"totalWireBytes":6240135,"totalRawBytes":71399693,"postsByRoute":{"spans":859,"traces":713},"eventsByRoute":{"spans":29996,"traces":14998},"avgEventsPerPost":28.62213740458015,"batchSizeMin":1,"batchSizeP50":21,"batchSizeMax":172},"failed":0,"missed":2}
+STATUS: VALID
+
+--- Attempt 3 (SDK_FIRST=0, exit=0) ---
+[stderr lines=160] [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.06} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.19} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.24} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.28}
+OFF: {"rps":999.0666666666667,"p95":2.0807999999997264,"cpuPct":7.2809433597896485,"mainCpuPct":4.269976846866573,"peakMiB":62.8984375,"loopP99":16.359423,"failed":0}
+ON:  {"rps":999.7333333333333,"p95":18.590100000001257,"cpuPct":133.7240087653733,"mainCpuPct":90.85000147231618,"workerCpuPct":17.790348528779802,"peakMiB":351.7109375,"loopP99":21.889023,"mainElu":0.9302993553490124,"workerElu":0.15755901621886306,"workerCompleted":44889,"localFallback":0,"workerPending":0,"warns":{"stderr":157,"drop":0,"overload":0,"discard":0},"events":{"span":29992,"trace":14996,"unpaired":14996,"unique":44988,"embedded":29992,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":1572,"totalEvents":44988,"totalWireBytes":6231261,"totalRawBytes":71420338,"postsByRoute":{"spans":870,"traces":702},"eventsByRoute":{"spans":29992,"traces":14996},"avgEventsPerPost":28.61832061068702,"batchSizeMin":1,"batchSizeP50":21,"batchSizeMax":170},"failed":0,"missed":4}
+STATUS: VALID
+
+--- Attempt 4 (SDK_FIRST=1, exit=0) ---
+[stderr lines=167] [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.01} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.07} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.11} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.15} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.18}
+OFF: {"rps":999.4,"p95":1.82129999999961,"cpuPct":15.088062381640524,"mainCpuPct":12.07178159660824,"peakMiB":62.5,"loopP99":16.392191,"failed":0}
+ON:  {"rps":999.7333333333333,"p95":21.36909999999989,"cpuPct":138.42024860423197,"mainCpuPct":92.73756983003453,"workerCpuPct":19.151020920941622,"peakMiB":359.0078125,"loopP99":25.149439,"mainElu":0.950406870096488,"workerElu":0.16321791559524845,"workerCompleted":44896,"localFallback":0,"workerPending":0,"warns":{"stderr":162,"drop":0,"overload":0,"discard":0},"events":{"span":29996,"trace":14998,"unpaired":14998,"unique":44994,"embedded":29996,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":1617,"totalEvents":44994,"totalWireBytes":6275290,"totalRawBytes":71424507,"postsByRoute":{"spans":900,"traces":717},"eventsByRoute":{"spans":29996,"traces":14998},"avgEventsPerPost":27.82560296846011,"batchSizeMin":1,"batchSizeP50":20,"batchSizeMax":172},"failed":0,"missed":2}
+STATUS: VALID
+
+--- Attempt 5 (SDK_FIRST=0, exit=0) ---
+[stderr lines=166] [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.04} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.12} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.15} | [Telemetry] WARN: Telemetry bytes budget exceeded {"utilization":1.19}
+OFF: {"rps":999.9333333333333,"p95":1.9087999999992462,"cpuPct":8.84094351720907,"mainCpuPct":5.312554914708462,"peakMiB":62.453125,"loopP99":16.269311,"failed":0}
+ON:  {"rps":999.6666666666666,"p95":26.530899999997928,"cpuPct":141.11712490912342,"mainCpuPct":94.91287251404205,"workerCpuPct":15.192720154703853,"peakMiB":352.5625,"loopP99":26.198015,"mainElu":0.973882798689879,"workerElu":0.15663802594883716,"workerCompleted":44907,"localFallback":0,"workerPending":0,"warns":{"stderr":161,"drop":0,"overload":0,"discard":0},"events":{"span":29998,"trace":14999,"unpaired":14999,"unique":44997,"embedded":29998,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":1612,"totalEvents":44997,"totalWireBytes":6272686,"totalRawBytes":71461522,"postsByRoute":{"spans":880,"traces":732},"eventsByRoute":{"spans":29998,"traces":14999},"avgEventsPerPost":27.91377171215881,"batchSizeMin":1,"batchSizeP50":21,"batchSizeMax":170},"failed":0,"missed":1}
+STATUS: VALID
+
+=== SUMMARY (5 valid, 0 discarded) ===
+OFF rps=999.4 [999.0..999.9], p95=1.90ms, cpu=11.7%, mem=62.9MiB
+ON  rps=999.7 [999.7..999.8], p95=21.89ms, cpu=138.4%, mainCpu=94.9%, mem=352.6MiB, loopP99=25.1ms
+OVH thr=-0.03%, p95=+19.99ms, cpu=+126.76pp, mem=+289.66MiB, cpuUs/req=+1265.9
+POSTs/1k req=106.8 [104.8..107.8], avgEvents/POST=28.10, wireB/req=418

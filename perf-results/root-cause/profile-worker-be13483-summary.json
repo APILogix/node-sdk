@@ -1,0 +1,105 @@
+{
+  "wtRoot": "C:\\Users\\vikas\\AppData\\Local\\Temp\\sdk-wt\\be13483",
+  "node": "v26.15.1",
+  "reqs": 2000,
+  "events": 10000,
+  "wallMs": 425.6960999999999,
+  "usPerReq": 212.84804999999994,
+  "maxReqPerSec1Core": 4698.187274912785,
+  "threadCpuUs": 343000,
+  "threadCpuUsPerReq": 171.5,
+  "avgJsonBytesPerReq": 4749,
+  "totalHits": 197,
+  "top": [
+    {
+      "fn": "(anon) @ profile-worker-cpu.mjs:0",
+      "hits": 51,
+      "pct": 25.888324873096447
+    },
+    {
+      "fn": "scrubValueWithBudget @ security-scrubber.js:322",
+      "hits": 47,
+      "pct": 23.85786802030457
+    },
+    {
+      "fn": "scrubPiiInString @ security-scrubber.js:652",
+      "hits": 35,
+      "pct": 17.766497461928935
+    },
+    {
+      "fn": "(garbage collector) @ native:0",
+      "hits": 11,
+      "pct": 5.583756345177665
+    },
+    {
+      "fn": "(anon) @ security-scrubber.js:214",
+      "hits": 8,
+      "pct": 4.060913705583756
+    },
+    {
+      "fn": "truncateObject @ normalizer.js:306",
+      "hits": 8,
+      "pct": 4.060913705583756
+    },
+    {
+      "fn": "copyBoundedEventFields @ normalizer.js:458",
+      "hits": 7,
+      "pct": 3.5532994923857872
+    },
+    {
+      "fn": "scrub @ security-scrubber.js:170",
+      "hits": 7,
+      "pct": 3.5532994923857872
+    },
+    {
+      "fn": "mapSpanTree @ span-tree.js:2",
+      "hits": 7,
+      "pct": 3.5532994923857872
+    },
+    {
+      "fn": "(anon) @ normalizer.js:214",
+      "hits": 3,
+      "pct": 1.5228426395939088
+    },
+    {
+      "fn": "normalizeEvent @ normalizer.js:93",
+      "hits": 3,
+      "pct": 1.5228426395939088
+    },
+    {
+      "fn": "truncateString @ normalizer.js:261",
+      "hits": 2,
+      "pct": 1.015228426395939
+    },
+    {
+      "fn": "isKeySensitive @ security-scrubber.js:254",
+      "hits": 2,
+      "pct": 1.015228426395939
+    },
+    {
+      "fn": "dispatch @ native:0",
+      "hits": 2,
+      "pct": 1.015228426395939
+    },
+    {
+      "fn": "post @ node:inspector:115",
+      "hits": 1,
+      "pct": 0.5076142131979695
+    },
+    {
+      "fn": "(anon) @ security-scrubber.js:708",
+      "hits": 1,
+      "pct": 0.5076142131979695
+    },
+    {
+      "fn": "(program) @ native:0",
+      "hits": 1,
+      "pct": 0.5076142131979695
+    },
+    {
+      "fn": "get @ node:480",
+      "hits": 1,
+      "pct": 0.5076142131979695
+    }
+  ]
+}

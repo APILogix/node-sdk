@@ -1,0 +1,391 @@
+{
+  "wtRoot": "C:\\Users\\vikas\\AppData\\Local\\Temp\\sdk-wt\\be13483",
+  "node": "v26.15.1",
+  "note": "Zero-load deterministic memory phase measurement (independent of background CPU load).",
+  "phases": {
+    "00-before-import": {
+      "rss": 41.36,
+      "heapTotal": 6.38,
+      "heapUsed": 5.28,
+      "external": 2.3,
+      "arrayBuffers": 0.13
+    },
+    "01-after-import": {
+      "rss": 75.98,
+      "heapTotal": 30.63,
+      "heapUsed": 21.59,
+      "external": 5.06,
+      "arrayBuffers": 0.46
+    },
+    "02-after-init": {
+      "rss": 113.79,
+      "heapTotal": 46.91,
+      "heapUsed": 37.33,
+      "external": 5.39,
+      "arrayBuffers": 0.82
+    },
+    "03-after-init-gc": {
+      "rss": 113.24,
+      "heapTotal": 47.16,
+      "heapUsed": 28.95,
+      "external": 4.97,
+      "arrayBuffers": 0.39
+    },
+    "04-after-shutdown-gc": {
+      "rss": 111.56,
+      "heapTotal": 28.91,
+      "heapUsed": 26.79,
+      "external": 5.03,
+      "arrayBuffers": 0.38
+    }
+  },
+  "workerSpawnDelta": {
+    "beforeSpawn": {
+      "rss": 130.1,
+      "heapTotal": 30.91,
+      "heapUsed": 28.85,
+      "external": 28.26,
+      "arrayBuffers": 23.62
+    },
+    "withWorkerAlive": {
+      "rss": 143.32,
+      "heapTotal": 30.91,
+      "heapUsed": 28.96,
+      "external": 28.26,
+      "arrayBuffers": 23.62
+    },
+    "rssJumpMiB": 13.22,
+    "afterTerminate": {
+      "rss": 140.25,
+      "heapTotal": 30.16,
+      "heapUsed": 28.5,
+      "external": 35.01,
+      "arrayBuffers": 28.93
+    },
+    "insideWorkerBeforeImport": {
+      "rss": 138.6,
+      "heapTotal": 5.38,
+      "heapUsed": 4.37,
+      "external": 1.86,
+      "arrayBuffers": 0.13
+    },
+    "insideWorkerAfterImport": {
+      "rss": 143.31,
+      "heapTotal": 9.88,
+      "heapUsed": 8.22,
+      "external": 2.6,
+      "arrayBuffers": 0.2
+    }
+  },
+  "snapshots": {
+    "mainAfterImport": {
+      "nodeCount": 171189,
+      "totalSelfMiB": 20.684212684631348,
+      "byTypeMiB": {
+        "string": 9.65,
+        "code": 4.56,
+        "array": 2.05,
+        "object shape": 1.47,
+        "closure": 1.06,
+        "object": 0.8,
+        "hidden": 0.68,
+        "native": 0.25,
+        "concatenated string": 0.09,
+        "sliced string": 0.03,
+        "symbol": 0.02,
+        "regexp": 0.01,
+        "number": 0.01,
+        "synthetic": 0,
+        "bigint": 0
+      },
+      "top20NamesMiB": [
+        {
+          "key": "array:(object properties)",
+          "mib": 1.108
+        },
+        {
+          "key": "string:// Copyright Joyent, Inc. and other Node contributors.\r\n//\r\n// Permission is hereby granted, free of charge, to any person obtaining a\r\n// copy of this software and associated documentation files (the\r\n// \"Software\"), to deal in the Software without restriction, including\r\n// without limitation the rights to use, copy, modify, merge, publish,\r\n// distribute, sublicense, and/or sell copies of the Software, and to permit\r\n// persons to whom the Software is furnished to do so, subject to the\r\n// following conditions:\r\n//\r\n// The above copyright notice and this permission notice shall be included\r\n// in all copies or substantial portions of the Software.\r\n//\r\n// THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS\r\n// OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF\r\n// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN\r\n// NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,\r\n// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, T",
+          "mib": 1.047
+        },
+        {
+          "key": "string:\"use strict\";\r\nvar __defProp = Object.defineProperty;\r\nvar __getOwnPropNames = Object.getOwnPropertyNames;\r\nvar __name = (target, value) => __defProp(target, \"name\", { value, configurable: true });\r\nvar __commonJS = (cb, mod) => function __require() {\r\n  try {\r\n    return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;\r\n  } catch (e) {\r\n    throw mod = 0, e;\r\n  }\r\n};\r\n\r\n// lib/core/errors.js\r\nvar require_errors = __commonJS({\r\n  \"lib/core/errors.js\"(exports2, module2) {\r\n    \"use strict\";\r\n    var kUndiciError = /* @__PURE__ */ Symbol.for(\"undici.error.UND_ERR\");\r\n    var UndiciError = class extends Error {\r\n      static {\r\n        __name(this, \"UndiciError\");\r\n      }\r\n      constructor(message, options) {\r\n        super(message, options);\r\n        this.name = \"UndiciError\";\r\n        this.code = \"UND_ERR\";\r\n      }\r\n      static [Symbol.hasInstance](instance) {\r\n        return instance && instance[kUndiciError] === true;\r\n      }\r\n      get [kUndiciError]() {\r\n   ",
+          "mib": 0.827
+        },
+        {
+          "key": "object shape:system / Map",
+          "mib": 0.809
+        },
+        {
+          "key": "array:",
+          "mib": 0.69
+        },
+        {
+          "key": "code:system / BytecodeArray",
+          "mib": 0.63
+        },
+        {
+          "key": "object shape:system / DescriptorArray",
+          "mib": 0.571
+        },
+        {
+          "key": "code:system / ScopeInfo",
+          "mib": 0.561
+        },
+        {
+          "key": "code:system / TrustedByteArray",
+          "mib": 0.338
+        },
+        {
+          "key": "code:(constant pool)",
+          "mib": 0.289
+        },
+        {
+          "key": "object:system / Context",
+          "mib": 0.265
+        },
+        {
+          "key": "array:(object elements)",
+          "mib": 0.249
+        },
+        {
+          "key": "code:system / FeedbackCell",
+          "mib": 0.228
+        },
+        {
+          "key": "native:system / JSArrayBufferData",
+          "mib": 0.208
+        },
+        {
+          "key": "string:import * as checks from \"./checks.js\";\nimport * as core from \"./core.js\";\nimport { Doc } from \"./doc.js\";\nimport { parse, parseAsync, safeParse, safeParseAsync } from \"./parse.js\";\nimport * as regexes from \"./regexes.js\";\nimport * as util from \"./util.js\";\nimport { version } from \"./versions.js\";\nexport const $ZodType = /*@__PURE__*/ core.$constructor(\"$ZodType\", (inst, def) => {\n    var _a;\n    inst ?? (inst = {});\n    inst._zod.def = def; // set _def property\n    inst._zod.bag = inst._zod.bag || {}; // initialize _bag object\n    inst._zod.version = version;\n    const defChecks = inst._zod.def.checks;\n    // if inst is itself a checks.$ZodCheck, run it as a check\n    const checks = inst._zod.traits.has(\"$ZodCheck\")\n        ? [inst, ...(defChecks ?? [])]\n        : defChecks?.length\n            ? [...defChecks]\n            : [];\n    for (const ch of checks) {\n        for (const fn of ch._zod.onattach) {\n            fn(inst);\n        }\n    }\n    if (checks.length === 0) {\n        // deferred initializer inst._z",
+          "mib": 0.187
+        },
+        {
+          "key": "object:Object",
+          "mib": 0.18
+        },
+        {
+          "key": "closure:",
+          "mib": 0.166
+        },
+        {
+          "key": "string:import { $ZodAsyncError } from \"./core.js\";\nimport { Doc } from \"./doc.js\";\nimport { isBackEdge, isRecursiveSchema } from \"./memoizer.js\";\nimport * as regexes from \"./regexes.js\";\nimport { isValidBase64, isValidBase64URL, isValidCIDRv6, isValidCreditCard, isValidIPv6, isValidJWT, mergeValues, parseURLObject, stripTabAndNewline, urlHostnameOk, urlProtocolOk, } from \"./schemas.js\";\nimport * as util from \"./util.js\";\n/** Sentinel value returned by the compiled fast path when validation fails. Internal. */\nexport const INVALID = Symbol.for(\"zod.compile.invalid\");\n// Set on the parse ctx when a compiled wrapper falls back to the runtime, so nested compiled wrappers skip their fast paths for the rest of that parse.\nconst FALLBACK_FLAG = Symbol.for(\"zod.compile.fallback\");\n/** Raised when the schema contains async refinements or transforms. Surfaces only under `compile(schema, { strict: true })`. */\nexport class ZodCompileAsyncError extends Error {\n    constructor(message = \"z.compile does not support async refineme",
+          "mib": 0.166
+        },
+        {
+          "key": "code:(context local names)",
+          "mib": 0.16
+        },
+        {
+          "key": "code:system / UncompiledDataWithoutPreparseData",
+          "mib": 0.148
+        }
+      ]
+    },
+    "mainAfterInitGc": {
+      "nodeCount": 274871,
+      "totalSelfMiB": 49.42593574523926,
+      "byTypeMiB": {
+        "native": 16.78,
+        "string": 13.56,
+        "code": 8.25,
+        "array": 4.59,
+        "object shape": 1.97,
+        "object": 1.39,
+        "closure": 1.38,
+        "hidden": 1,
+        "concatenated string": 0.32,
+        "sliced string": 0.13,
+        "regexp": 0.02,
+        "symbol": 0.02,
+        "number": 0.01,
+        "synthetic": 0,
+        "bigint": 0
+      },
+      "top20NamesMiB": [
+        {
+          "key": "native:system / JSArrayBufferData",
+          "mib": 16.708
+        },
+        {
+          "key": "array:(object elements)",
+          "mib": 1.847
+        },
+        {
+          "key": "array:(object properties)",
+          "mib": 1.711
+        },
+        {
+          "key": "code:system / BytecodeArray",
+          "mib": 1.144
+        },
+        {
+          "key": "string:// Copyright Joyent, Inc. and other Node contributors.\r\n//\r\n// Permission is hereby granted, free of charge, to any person obtaining a\r\n// copy of this software and associated documentation files (the\r\n// \"Software\"), to deal in the Software without restriction, including\r\n// without limitation the rights to use, copy, modify, merge, publish,\r\n// distribute, sublicense, and/or sell copies of the Software, and to permit\r\n// persons to whom the Software is furnished to do so, subject to the\r\n// following conditions:\r\n//\r\n// The above copyright notice and this permission notice shall be included\r\n// in all copies or substantial portions of the Software.\r\n//\r\n// THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS\r\n// OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF\r\n// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN\r\n// NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,\r\n// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, T",
+          "mib": 1.088
+        },
+        {
+          "key": "object shape:system / Map",
+          "mib": 1.073
+        },
+        {
+          "key": "array:",
+          "mib": 1.031
+        },
+        {
+          "key": "code:system / ScopeInfo",
+          "mib": 0.946
+        },
+        {
+          "key": "string:\"use strict\";\r\nvar __defProp = Object.defineProperty;\r\nvar __getOwnPropNames = Object.getOwnPropertyNames;\r\nvar __name = (target, value) => __defProp(target, \"name\", { value, configurable: true });\r\nvar __commonJS = (cb, mod) => function __require() {\r\n  try {\r\n    return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;\r\n  } catch (e) {\r\n    throw mod = 0, e;\r\n  }\r\n};\r\n\r\n// lib/core/errors.js\r\nvar require_errors = __commonJS({\r\n  \"lib/core/errors.js\"(exports2, module2) {\r\n    \"use strict\";\r\n    var kUndiciError = /* @__PURE__ */ Symbol.for(\"undici.error.UND_ERR\");\r\n    var UndiciError = class extends Error {\r\n      static {\r\n        __name(this, \"UndiciError\");\r\n      }\r\n      constructor(message, options) {\r\n        super(message, options);\r\n        this.name = \"UndiciError\";\r\n        this.code = \"UND_ERR\";\r\n      }\r\n      static [Symbol.hasInstance](instance) {\r\n        return instance && instance[kUndiciError] === true;\r\n      }\r\n      get [kUndiciError]() {\r\n   ",
+          "mib": 0.827
+        },
+        {
+          "key": "object shape:system / DescriptorArray",
+          "mib": 0.75
+        },
+        {
+          "key": "code:system / TrustedByteArray",
+          "mib": 0.709
+        },
+        {
+          "key": "code:(constant pool)",
+          "mib": 0.513
+        },
+        {
+          "key": "code:",
+          "mib": 0.455
+        },
+        {
+          "key": "string:/*! Axios v1.20.0 Copyright (c) 2026 Matt Zabriskie and contributors */\n'use strict';\n\nvar FormData$1 = require('form-data');\nvar crypto = require('crypto');\nvar url = require('url');\nvar HttpsProxyAgent = require('https-proxy-agent');\nvar http = require('http');\nvar https = require('https');\nvar http2 = require('http2');\nvar util = require('util');\nvar path = require('path');\nvar followRedirects = require('follow-redirects');\nvar zlib = require('zlib');\nvar stream = require('stream');\nvar events = require('events');\n\n/**\n * Create a bound version of a function with a specified `this` context\n *\n * @param {Function} fn - The function to bind\n * @param {*} thisArg - The value to be passed as the `this` parameter\n * @returns {Function} A new function that will call the original function with the specified `this` context\n */\nfunction bind(fn, thisArg) {\n  return function wrap() {\n    return fn.apply(thisArg, arguments);\n  };\n}\n\n// utils is a library of generic helper functions non-specific to axios\n\nconst {\n  to",
+          "mib": 0.442
+        },
+        {
+          "key": "object:system / Context",
+          "mib": 0.374
+        },
+        {
+          "key": "object:Object",
+          "mib": 0.361
+        },
+        {
+          "key": "code:system / FeedbackCell",
+          "mib": 0.336
+        },
+        {
+          "key": "concatenated string:(concatenated string)",
+          "mib": 0.315
+        },
+        {
+          "key": "closure:",
+          "mib": 0.314
+        },
+        {
+          "key": "code:(shared function info)",
+          "mib": 0.274
+        }
+      ]
+    },
+    "workerAfterImport": {
+      "nodeCount": 82004,
+      "totalSelfMiB": 8.521871566772461,
+      "byTypeMiB": {
+        "string": 3.21,
+        "code": 2.6,
+        "array": 0.78,
+        "object shape": 0.66,
+        "closure": 0.48,
+        "hidden": 0.32,
+        "object": 0.25,
+        "native": 0.15,
+        "concatenated string": 0.04,
+        "sliced string": 0.01,
+        "symbol": 0.01,
+        "regexp": 0,
+        "synthetic": 0,
+        "number": 0,
+        "bigint": 0
+      },
+      "top20NamesMiB": [
+        {
+          "key": "string:// Copyright Joyent, Inc. and other Node contributors.\r\n//\r\n// Permission is hereby granted, free of charge, to any person obtaining a\r\n// copy of this software and associated documentation files (the\r\n// \"Software\"), to deal in the Software without restriction, including\r\n// without limitation the rights to use, copy, modify, merge, publish,\r\n// distribute, sublicense, and/or sell copies of the Software, and to permit\r\n// persons to whom the Software is furnished to do so, subject to the\r\n// following conditions:\r\n//\r\n// The above copyright notice and this permission notice shall be included\r\n// in all copies or substantial portions of the Software.\r\n//\r\n// THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS\r\n// OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF\r\n// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN\r\n// NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,\r\n// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, T",
+          "mib": 0.644
+        },
+        {
+          "key": "code:system / BytecodeArray",
+          "mib": 0.473
+        },
+        {
+          "key": "array:(object properties)",
+          "mib": 0.379
+        },
+        {
+          "key": "code:system / ScopeInfo",
+          "mib": 0.353
+        },
+        {
+          "key": "object shape:system / Map",
+          "mib": 0.346
+        },
+        {
+          "key": "object shape:system / DescriptorArray",
+          "mib": 0.269
+        },
+        {
+          "key": "array:",
+          "mib": 0.268
+        },
+        {
+          "key": "code:system / TrustedByteArray",
+          "mib": 0.227
+        },
+        {
+          "key": "code:(constant pool)",
+          "mib": 0.182
+        },
+        {
+          "key": "native:system / JSArrayBufferData",
+          "mib": 0.141
+        },
+        {
+          "key": "array:(object elements)",
+          "mib": 0.137
+        },
+        {
+          "key": "hidden:system / FunctionTemplateInfo",
+          "mib": 0.103
+        },
+        {
+          "key": "string:'use strict';\r\n\r\nconst {\r\n  AggregateError,\r\n  AggregateErrorPrototype,\r\n  Array,\r\n  ArrayBuffer,\r\n  ArrayBufferPrototype,\r\n  ArrayIsArray,\r\n  ArrayPrototype,\r\n  ArrayPrototypeFilter,\r\n  ArrayPrototypeForEach,\r\n  ArrayPrototypeIncludes,\r\n  ArrayPrototypeIndexOf,\r\n  ArrayPrototypeJoin,\r\n  ArrayPrototypeMap,\r\n  ArrayPrototypePop,\r\n  ArrayPrototypePush,\r\n  ArrayPrototypePushApply,\r\n  ArrayPrototypeSlice,\r\n  ArrayPrototypeSort,\r\n  ArrayPrototypeSplice,\r\n  ArrayPrototypeUnshift,\r\n  BigIntPrototypeValueOf,\r\n  Boolean,\r\n  BooleanPrototype,\r\n  BooleanPrototypeValueOf,\r\n  DataView,\r\n  DataViewPrototype,\r\n  Date,\r\n  DatePrototype,\r\n  DatePrototypeGetTime,\r\n  DatePrototypeToISOString,\r\n  DatePrototypeToString,\r\n  Error,\r\n  ErrorPrototype,\r\n  ErrorPrototypeToString,\r\n  Function,\r\n  FunctionPrototype,\r\n  FunctionPrototypeBind,\r\n  FunctionPrototypeCall,\r\n  FunctionPrototypeSymbolHasInstance,\r\n  FunctionPrototypeToString,\r\n  JSONStringify,\r\n  Map,\r\n  MapPrototype,\r\n  MapPrototypeEntries,\r\n  MapPrototypeGetSize,\r\n  MathFloor",
+          "mib": 0.101
+        },
+        {
+          "key": "code:(context local names)",
+          "mib": 0.091
+        },
+        {
+          "key": "object:system / Context",
+          "mib": 0.089
+        },
+        {
+          "key": "code:system / FeedbackCell",
+          "mib": 0.087
+        },
+        {
+          "key": "code:system / FeedbackMetadata",
+          "mib": 0.083
+        },
+        {
+          "key": "closure:",
+          "mib": 0.079
+        },
+        {
+          "key": "string:/* eslint node-core/documented-errors: \"error\" */\r\n/* eslint node-core/alphabetize-errors: [\"error\", {checkErrorDeclarations: true}] */\r\n/* eslint node-core/prefer-util-format-errors: \"error\" */\r\n\r\n'use strict';\r\n\r\n// The whole point behind this internal module is to allow Node.js to no\r\n// longer be forced to treat every error message change as a semver-major\r\n// change. The NodeError classes here all expose a `code` property whose\r\n// value statically and permanently identifies the error. While the error\r\n// message may change, the code should not.\r\n\r\nconst {\r\n  AggregateError,\r\n  ArrayIsArray,\r\n  ArrayPrototypeFilter,\r\n  ArrayPrototypeIncludes,\r\n  ArrayPrototypeIndexOf,\r\n  ArrayPrototypeJoin,\r\n  ArrayPrototypeMap,\r\n  ArrayPrototypePush,\r\n  ArrayPrototypeSlice,\r\n  ArrayPrototypeSplice,\r\n  ArrayPrototypeUnshift,\r\n  Error,\r\n  ErrorCaptureStackTrace,\r\n  ErrorPrototypeToString,\r\n  JSONStringify,\r\n  MapPrototypeGet,\r\n  MathAbs,\r\n  MathMax,\r\n  Number,\r\n  NumberIsInteger,\r\n  ObjectAssign,\r\n  ObjectDefineProperties",
+          "mib": 0.073
+        },
+        {
+          "key": "string:'use strict';\r\n\r\nconst {\r\n  ArrayPrototypePush,\r\n  Error,\r\n  ErrorCaptureStackTrace,\r\n  FunctionPrototypeBind,\r\n  MathMax,\r\n  MathMin,\r\n  Promise,\r\n  PromisePrototypeThen,\r\n  PromiseReject,\r\n  PromiseResolve,\r\n  PromiseWithResolvers,\r\n  SafeArrayIterator,\r\n  SafePromisePrototypeFinally,\r\n  SafePromiseRace,\r\n  SafeSet,\r\n  Symbol,\r\n  SymbolAsyncDispose,\r\n  SymbolAsyncIterator,\r\n  SymbolDispose,\r\n  SymbolIterator,\r\n  Uint8Array,\r\n  uncurryThis,\r\n} = primordials;\r\n\r\nconst { fs: constants } = internalBinding('constants');\r\nconst {\r\n  F_OK,\r\n  O_SYMLINK,\r\n  O_WRONLY,\r\n  S_IFMT,\r\n  S_IFREG,\r\n} = constants;\r\n\r\nconst binding = internalBinding('fs');\r\nconst { Buffer } = require('buffer');\r\nconst { isBuffer: BufferIsBuffer } = Buffer;\r\nconst BufferToString = uncurryThis(Buffer.prototype.toString);\r\n\r\nconst {\r\n  AbortError,\r\n  aggregateTwoErrors,\r\n  codes: {\r\n    ERR_ACCESS_DENIED,\r\n    ERR_FS_FILE_TOO_LARGE,\r\n    ERR_INVALID_ARG_VALUE,\r\n    ERR_INVALID_STATE,\r\n    ERR_METHOD_NOT_IMPLEMENTED,\r\n    ERR_OPERATION_FAILED,\r\n",
+          "mib": 0.069
+        }
+      ]
+    }
+  }
+}

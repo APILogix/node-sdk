@@ -1,0 +1,70 @@
+{
+  "wtRoot": "C:\\Users\\vikas\\AppData\\Local\\Temp\\sdk-wt\\be13483",
+  "node": "v26.15.1",
+  "iterations": 10000,
+  "results": [
+    {
+      "label": "normalize(request)",
+      "usPerCall": 1.1538900000000012,
+      "jsonBytes": 474
+    },
+    {
+      "label": "scrub(request)",
+      "usPerCall": 1.9642400000000009,
+      "jsonBytes": 284
+    },
+    {
+      "label": "full(request)",
+      "usPerCall": 5.0446599999999995,
+      "jsonBytes": 474
+    },
+    {
+      "label": "normalize(span)",
+      "usPerCall": 1.9883600000000001,
+      "jsonBytes": 687
+    },
+    {
+      "label": "scrub(span)",
+      "usPerCall": 8.94341,
+      "jsonBytes": 487
+    },
+    {
+      "label": "full(span)",
+      "usPerCall": 15.000370000000004,
+      "jsonBytes": 677
+    },
+    {
+      "label": "normalize(trace-3spans)",
+      "usPerCall": 7.657719999999995,
+      "jsonBytes": 1970
+    },
+    {
+      "label": "scrub(trace-3spans)",
+      "usPerCall": 22.515819999999994,
+      "jsonBytes": 1750
+    },
+    {
+      "label": "full(trace-3spans)",
+      "usPerCall": 21.412170000000003,
+      "jsonBytes": 1940
+    }
+  ],
+  "perReqPipelineBreakdown": {
+    "requestUs": 5.0446599999999995,
+    "spans3xUs": 45.00111000000001,
+    "traceUs": 21.412170000000003,
+    "totalUs": 71.45794000000001,
+    "sharePct": {
+      "request": 7.059621366079122,
+      "spans3x": 62.975660927253166,
+      "trace": 29.964717706667727
+    },
+    "bytes": {
+      "request": 474,
+      "spans3x": 2031,
+      "trace": 1940,
+      "total": 4445,
+      "standaloneSpanDuplicationPct": 45.691788526434195
+    }
+  }
+}

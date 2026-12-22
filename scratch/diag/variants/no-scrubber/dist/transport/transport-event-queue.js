@@ -1,0 +1,367 @@
+import { packForQueue, packedBytes, restoreEvent, snapshotBytes, snapshotEventForExit } from './wire-snapshot.js';
+export const MAX_BUFFERED_BYTES_PER_ROUTE = 16 * 1024 * 1024;
+const MAX_SINGLE_EVENT_BUFFER_BYTES = 1024 * 1024;
+const EVENT_SIZE_ESTIMATE_NODE_LIMIT = 2_000;
+/** O(1) circular ring buffer with zero element shifting. */
+class InternalRing {
+    cap;
+    buf;
+    head = 0;
+    len = 0;
+    constructor(cap) {
+        this.cap = cap;
+        this.buf = new Array(cap);
+    }
+    get length() {
+        return this.len;
+    }
+    pushBack(item) {
+        const tail = (this.head + this.len) % this.cap;
+        this.buf[tail] = item;
+        this.len++;
+    }
+    pushFront(item) {
+        this.head = (this.head - 1 + this.cap) % this.cap;
+        this.buf[this.head] = item;
+        this.len++;
+    }
+    popFront() {
+        if (this.len === 0)
+            return undefined;
+        const item = this.buf[this.head];
+        this.buf[this.head] = undefined;
+        this.head = (this.head + 1) % this.cap;
+        this.len--;
+        return item;
+    }
+    peekFront() {
+        return this.len === 0 ? undefined : this.buf[this.head];
+    }
+    clear() {
+        this.buf = new Array(this.cap);
+        this.head = 0;
+        this.len = 0;
+    }
+    values() {
+        const events = [];
+        for (let i = 0; i < this.len; i++)
+            events.push(this.buf[(this.head + i) % this.cap].event);
+        return events;
+    }
+}
+/** Bounded O(1) dual-ring queue with backend-controlled critical capacity. */
+export class TransportEventQueue {
+    snapshot() {
+        return [...this.criticalRing.values(), ...this.ordinaryRing.values()].map(snapshotEventForExit);
+    }
+    route;
+    maxSize;
+    priority;
+    overflowStrategy;
+    criticalReserve;
+    capacity;
+    criticalRing;
+    ordinaryRing;
+    nextTailSeq = 1;
+    nextHeadSeq = 0;
+    bufferedBytes = 0;
+    onDrop;
+    dropped = 0;
+    constructor(options) {
+        if (!Number.isInteger(options.maxSize) || options.maxSize < 1) {
+            throw new RangeError('Transport queue maxSize must be a positive integer');
+        }
+        if (!Number.isInteger(options.criticalReserve) ||
+            options.criticalReserve < 0 ||
+            options.criticalReserve > options.maxSize) {
+            throw new RangeError('Transport queue criticalReserve must be an integer within queue capacity');
+        }
+        this.route = options.route;
+        this.maxSize = options.maxSize;
+        this.priority = options.priority;
+        this.onDrop = options.onDrop;
+        this.overflowStrategy = options.overflowStrategy;
+        this.capacity = options.maxSize;
+        this.criticalReserve = options.criticalReserve;
+        this.criticalRing = new InternalRing(this.capacity);
+        this.ordinaryRing = new InternalRing(this.capacity);
+    }
+    enqueue(event) {
+        event = packForQueue(event);
+        const incomingCritical = isCritical(event);
+        const eventBytes = estimateEventBytes(event);
+        if (eventBytes > MAX_SINGLE_EVENT_BUFFER_BYTES) {
+            this.notifyDrop(event, 'event_too_large');
+            return false;
+        }
+        // Keep retained queue memory bounded independently of a control-plane
+        // event-count setting. Under byte pressure, preserve critical traffic by
+        // shedding the oldest ordinary events first.
+        if (this.bufferedBytes + eventBytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
+            if (incomingCritical || this.overflowStrategy === 'drop_oldest') {
+                while (this.bufferedBytes + eventBytes > MAX_BUFFERED_BYTES_PER_ROUTE && this.ordinaryRing.length > 0) {
+                    const evicted = this.ordinaryRing.popFront();
+                    this.bufferedBytes -= evicted.bytes;
+                    this.notifyDrop(evicted.event);
+                }
+            }
+            if (this.bufferedBytes + eventBytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
+                this.notifyDrop(event);
+                return false;
+            }
+        }
+        const ordinaryCount = this.ordinaryRing.length;
+        const ordinaryCapacity = this.capacity - this.criticalReserve;
+        const totalCount = this.criticalRing.length + ordinaryCount;
+        // 1. Ordinary event hitting ordinary capacity limit (preserving criticalReserve)
+        if (!incomingCritical && ordinaryCount >= ordinaryCapacity) {
+            if (this.overflowStrategy === 'drop_oldest' && ordinaryCapacity > 0 && ordinaryCount > 0) {
+                const evicted = this.ordinaryRing.popFront();
+                this.bufferedBytes -= evicted.bytes;
+                this.ordinaryRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes });
+                this.bufferedBytes += eventBytes;
+                this.notifyDrop(evicted.event);
+                return true;
+            }
+            this.notifyDrop(event);
+            return false;
+        }
+        // 2. Total queue at full capacity
+        if (totalCount >= this.capacity) {
+            if ((incomingCritical || this.overflowStrategy === 'drop_oldest') && ordinaryCount > 0) {
+                const evicted = this.ordinaryRing.popFront();
+                this.bufferedBytes -= evicted.bytes;
+                if (incomingCritical) {
+                    this.criticalRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes });
+                }
+                else {
+                    this.ordinaryRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes });
+                }
+                this.bufferedBytes += eventBytes;
+                this.notifyDrop(evicted.event);
+                return true;
+            }
+            this.notifyDrop(event);
+            return false;
+        }
+        // 3. Normal O(1) append
+        if (incomingCritical) {
+            this.criticalRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes });
+        }
+        else {
+            this.ordinaryRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes });
+        }
+        this.bufferedBytes += eventBytes;
+        return true;
+    }
+    /** Internal wire path. Use drain() when returning events to other consumers. */
+    drainForSend(maxEvents) {
+        return this.drain(maxEvents, true);
+    }
+    drain(maxEvents, forSend = false) {
+        const totalCount = this.criticalRing.length + this.ordinaryRing.length;
+        const amount = Math.min(maxEvents, totalCount);
+        if (amount <= 0)
+            return [];
+        const events = new Array(amount);
+        for (let i = 0; i < amount; i++) {
+            const crit = this.criticalRing.peekFront();
+            const ord = this.ordinaryRing.peekFront();
+            if (crit && (!ord || crit.seq < ord.seq)) {
+                const item = this.criticalRing.popFront();
+                events[i] = item.event;
+                this.bufferedBytes -= item.bytes;
+            }
+            else {
+                const item = this.ordinaryRing.popFront();
+                events[i] = item.event;
+                this.bufferedBytes -= item.bytes;
+            }
+        }
+        if (!forSend)
+            for (const event of events)
+                restoreEvent(event);
+        return events;
+    }
+    /**
+     * Requeue failed events at the front while preserving critical reserve.
+     * Strict O(k) time with zero full-buffer allocations or array shifts.
+     */
+    requeueFront(events) {
+        if (!events || events.length === 0)
+            return;
+        const ordinaryCapacity = this.capacity - this.criticalReserve;
+        for (let index = events.length - 1; index >= 0; index--) {
+            const event = events[index];
+            if (!event)
+                continue;
+            const bytes = estimateEventBytes(event);
+            if (bytes > MAX_SINGLE_EVENT_BUFFER_BYTES) {
+                this.notifyDrop(event, 'event_too_large');
+                continue;
+            }
+            const critical = isCritical(event);
+            if (this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE && critical) {
+                while (this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE && this.ordinaryRing.length > 0) {
+                    const evicted = this.ordinaryRing.popFront();
+                    this.bufferedBytes -= evicted.bytes;
+                    this.notifyDrop(evicted.event);
+                }
+            }
+            const totalCount = this.criticalRing.length + this.ordinaryRing.length;
+            if (!critical) {
+                if (this.ordinaryRing.length >= ordinaryCapacity ||
+                    totalCount >= this.capacity ||
+                    this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
+                    this.notifyDrop(event);
+                    continue;
+                }
+                this.ordinaryRing.pushFront({ event, seq: this.nextHeadSeq--, bytes });
+                this.bufferedBytes += bytes;
+            }
+            else {
+                if (totalCount >= this.capacity) {
+                    if (this.ordinaryRing.length > 0) {
+                        const evicted = this.ordinaryRing.popFront();
+                        this.bufferedBytes -= evicted.bytes;
+                        this.notifyDrop(evicted.event);
+                        if (this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
+                            this.notifyDrop(event);
+                            continue;
+                        }
+                        this.criticalRing.pushFront({ event, seq: this.nextHeadSeq--, bytes });
+                        this.bufferedBytes += bytes;
+                    }
+                    else {
+                        this.notifyDrop(event);
+                    }
+                }
+                else if (this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
+                    this.notifyDrop(event);
+                }
+                else {
+                    this.criticalRing.pushFront({ event, seq: this.nextHeadSeq--, bytes });
+                    this.bufferedBytes += bytes;
+                }
+            }
+        }
+    }
+    notifyDrop(event, reason = 'queue_full') {
+        this.dropped++;
+        try {
+            this.onDrop?.({
+                route: this.route,
+                reason,
+                count: 1,
+                eventType: event.type,
+                eventId: event.eventId,
+                critical: isCritical(event),
+            });
+        }
+        catch { /* A diagnostic callback must not interrupt ring accounting. */ }
+    }
+    getSize() {
+        return this.criticalRing.length + this.ordinaryRing.length;
+    }
+    size() {
+        return this.criticalRing.length + this.ordinaryRing.length;
+    }
+    isEmpty() {
+        return this.size() === 0;
+    }
+    clear() {
+        this.criticalRing.clear();
+        this.ordinaryRing.clear();
+        this.nextTailSeq = 1;
+        this.nextHeadSeq = 0;
+        this.bufferedBytes = 0;
+    }
+    droppedCount() {
+        return this.dropped;
+    }
+}
+function isCritical(event) {
+    if (event.type === 'error') {
+        return event.severity === 'fatal' || event.classification?.fatal === true;
+    }
+    if (event.type === 'log')
+        return event.level === 'fatal';
+    return event.type === 'cron_checkin' && event.status === 'error';
+}
+/** Conservative, traversal-bounded estimate used only for retained queue memory. */
+export function estimateEventBytes(event) {
+    try {
+        return packedBytes(event) || measureEvent(event);
+    }
+    catch {
+        return MAX_SINGLE_EVENT_BUFFER_BYTES + 1;
+    }
+}
+function measureEvent(event) {
+    const nodeLimit = event.type === 'trace' ? 50_000 : EVENT_SIZE_ESTIMATE_NODE_LIMIT;
+    const stack = [event];
+    const seen = new WeakSet();
+    let bytes = 64 + snapshotBytes(event);
+    let visited = 0;
+    while (stack.length > 0 && visited < nodeLimit && bytes <= MAX_SINGLE_EVENT_BUFFER_BYTES) {
+        const value = stack.pop();
+        visited++;
+        bytes += 32;
+        if (typeof value === 'string') {
+            bytes += value.length * 2;
+            continue;
+        }
+        if (typeof value === 'number') {
+            bytes += 16;
+            continue;
+        }
+        if (typeof value === 'boolean') {
+            bytes += 8;
+            continue;
+        }
+        if (typeof value !== 'object' || value === null)
+            continue;
+        if (seen.has(value))
+            continue;
+        seen.add(value);
+        // A small view can keep its entire backing allocation alive.
+        if (ArrayBuffer.isView(value)) {
+            bytes += value.buffer.byteLength;
+            continue;
+        }
+        if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) {
+            bytes += value.byteLength;
+            continue;
+        }
+        if (Array.isArray(value)) {
+            const limit = Math.min(value.length, event.type === 'trace' ? 10_000 : 100);
+            bytes += 24 + limit * 8;
+            if (value.length > limit)
+                bytes += MAX_SINGLE_EVENT_BUFFER_BYTES;
+            for (let index = 0; index < limit; index++)
+                stack.push(value[index]);
+            continue;
+        }
+        let keyCount = 0;
+        for (const key in value) {
+            if (!Object.prototype.hasOwnProperty.call(value, key))
+                continue;
+            if (keyCount >= 100) {
+                bytes += MAX_SINGLE_EVENT_BUFFER_BYTES;
+                break;
+            }
+            keyCount++;
+            bytes += key.length * 2 + 16;
+            try {
+                stack.push(value[key]);
+            }
+            catch {
+                bytes += 64;
+            }
+        }
+    }
+    if (stack.length > 0 || visited >= nodeLimit) {
+        return MAX_SINGLE_EVENT_BUFFER_BYTES + 1;
+    }
+    return Math.ceil(bytes);
+}

@@ -1,0 +1,35 @@
+=== Experiment: abl-row03a-otel-http-5k ===
+Timestamp: 2026-12-19T10:32:31.074Z
+Node: v26.15.1
+Config: {"modeKind":"otel-http","seconds":15,"runs":5,"spanRate":1,"rate":5000,"wtRoot":"C:/Users/vikas/AppData/Local/Temp/sdk-wt/be13483","allowHighLocalFallback":true,"expectIntegrity":false}
+
+--- Attempt 1 (SDK_FIRST=0, exit=0) ---
+OFF: {"rps":4969.866666666667,"p95":7.873599999999897,"cpuPct":37.7844753993272,"mainCpuPct":34.868268525152686,"peakMiB":67.28125,"loopP99":17.661951,"failed":0}
+ON:  {"rps":4964.066666666667,"p95":38.516600000002654,"cpuPct":73.47187957986792,"mainCpuPct":67.25747705537466,"workerCpuPct":null,"peakMiB":156.296875,"loopP99":25.083903,"mainElu":0.696923249229257,"warns":{"stderr":0,"drop":0,"overload":0,"discard":0},"events":{"unpaired":0,"unique":0,"embedded":0,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":0,"totalEvents":0,"totalWireBytes":0,"totalRawBytes":0,"postsByRoute":{},"eventsByRoute":{},"avgEventsPerPost":0,"batchSizeMin":0,"batchSizeP50":0,"batchSizeMax":0},"failed":0,"missed":491}
+STATUS: VALID
+
+--- Attempt 2 (SDK_FIRST=1, exit=0) ---
+OFF: {"rps":4952.666666666667,"p95":7.446599999995669,"cpuPct":39.9819753411649,"mainCpuPct":36.76480558802711,"peakMiB":65.12890625,"loopP99":16.605183,"failed":0}
+ON:  {"rps":4966.466666666666,"p95":36.467899999999645,"cpuPct":76.45408185568189,"mainCpuPct":69.08549360702278,"workerCpuPct":null,"peakMiB":164.453125,"loopP99":28.065791,"mainElu":0.7298639026910879,"warns":{"stderr":0,"drop":0,"overload":0,"discard":0},"events":{"unpaired":0,"unique":0,"embedded":0,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":0,"totalEvents":0,"totalWireBytes":0,"totalRawBytes":0,"postsByRoute":{},"eventsByRoute":{},"avgEventsPerPost":0,"batchSizeMin":0,"batchSizeP50":0,"batchSizeMax":0},"failed":0,"missed":503}
+STATUS: VALID
+
+--- Attempt 3 (SDK_FIRST=0, exit=0) ---
+OFF: {"rps":4978.8,"p95":7.069700000000012,"cpuPct":38.40199271068932,"mainCpuPct":35.91094492198348,"peakMiB":67.08984375,"loopP99":16.662527,"failed":0}
+ON:  {"rps":4967.933333333333,"p95":36.05080000000089,"cpuPct":74.51788047209759,"mainCpuPct":67.97539787427102,"workerCpuPct":null,"peakMiB":162.734375,"loopP99":25.034751,"mainElu":0.726703150376279,"warns":{"stderr":0,"drop":0,"overload":0,"discard":0},"events":{"unpaired":0,"unique":0,"embedded":0,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":0,"totalEvents":0,"totalWireBytes":0,"totalRawBytes":0,"postsByRoute":{},"eventsByRoute":{},"avgEventsPerPost":0,"batchSizeMin":0,"batchSizeP50":0,"batchSizeMax":0},"failed":0,"missed":481}
+STATUS: VALID
+
+--- Attempt 4 (SDK_FIRST=1, exit=0) ---
+OFF: {"rps":4980.066666666667,"p95":6.764100000000326,"cpuPct":39.94128604394833,"mainCpuPct":37.132914368983215,"peakMiB":65.4765625,"loopP99":16.498687,"failed":0}
+ON:  {"rps":4986.733333333334,"p95":12.631100000000515,"cpuPct":71.8245244556868,"mainCpuPct":63.73937390517594,"workerCpuPct":null,"peakMiB":154.6640625,"loopP99":19.218431,"mainElu":0.6736088124047533,"warns":{"stderr":0,"drop":0,"overload":0,"discard":0},"events":{"unpaired":0,"unique":0,"embedded":0,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":0,"totalEvents":0,"totalWireBytes":0,"totalRawBytes":0,"postsByRoute":{},"eventsByRoute":{},"avgEventsPerPost":0,"batchSizeMin":0,"batchSizeP50":0,"batchSizeMax":0},"failed":0,"missed":194}
+STATUS: VALID
+
+--- Attempt 5 (SDK_FIRST=0, exit=0) ---
+OFF: {"rps":4982.666666666667,"p95":7.745100000000093,"cpuPct":42.538460236430566,"mainCpuPct":40.367046484118234,"peakMiB":65.78515625,"loopP99":16.941055,"failed":0}
+ON:  {"rps":4996.133333333333,"p95":11.754000000000815,"cpuPct":73.47819058434577,"mainCpuPct":64.35153773107412,"workerCpuPct":null,"peakMiB":158.26953125,"loopP99":18.890751,"mainElu":0.6753866223625222,"warns":{"stderr":0,"drop":0,"overload":0,"discard":0},"events":{"unpaired":0,"unique":0,"embedded":0,"missingSpans":0,"extraSpans":0},"collector":{"totalPosts":0,"totalEvents":0,"totalWireBytes":0,"totalRawBytes":0,"postsByRoute":{},"eventsByRoute":{},"avgEventsPerPost":0,"batchSizeMin":0,"batchSizeP50":0,"batchSizeMax":0},"failed":0,"missed":58}
+STATUS: VALID
+
+=== SUMMARY (5 valid, 0 discarded) ===
+OFF rps=4978.8 [4952.7..4982.7], p95=7.45ms, cpu=39.9%, mem=65.8MiB
+ON  rps=4967.9 [4964.1..4996.1], p95=36.05ms, cpu=73.5%, mainCpu=67.3%, mem=158.3MiB, loopP99=25.0ms
+OVH thr=0.22%, p95=+28.60ms, cpu=+33.54pp, mem=+92.48MiB, cpuUs/req=+72.5
+POSTs/1k req=0.0 [0.0..0.0], avgEvents/POST=0.00, wireB/req=0

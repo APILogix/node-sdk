@@ -1,0 +1,220 @@
+{
+  "workerOutputs": [
+    {
+      "type": "request",
+      "eventId": "req-001",
+      "requestId": "r-001",
+      "traceId": "0123456789abcdef0123456789abcdef",
+      "spanId": "0123456789abcdef",
+      "method": "GET",
+      "url": "http://localhost/api/v1/test-workload?password=[Redacted]&ok=1",
+      "route": "/api/v1/test-workload",
+      "statusCode": 200,
+      "latency": 1,
+      "timestamp": 1700000000000,
+      "headers": {
+        "authorization": "[Redacted]",
+        "host": "[ip]:19222",
+        "user-agent": "bench"
+      },
+      "query": {
+        "token": "[Redacted]",
+        "page": "2"
+      },
+      "body": {
+        "password": "[Redacted]",
+        "email": "[email]",
+        "note": "hello [ip]"
+      },
+      "metadata": {
+        "sdkName": "@lynktrace/node",
+        "sdkVersion": "3.3.4",
+        "applicationName": "test-service",
+        "applicationVersion": "1.0.0",
+        "projectId": "test-project",
+        "environment": "test",
+        "release": "1.0.0"
+      }
+    },
+    {
+      "type": "span",
+      "eventId": "sp-001",
+      "spanId": "1111111111111111",
+      "traceId": "0123456789abcdef0123456789abcdef",
+      "name": "HTTP GET /api/v1/test-workload",
+      "kind": "server",
+      "startTime": 1700000000000,
+      "endTime": 1700000000002,
+      "duration": 2,
+      "exclusiveDuration": 2,
+      "status": "ok",
+      "timestamp": 1700000000002,
+      "attributes": {
+        "http.method": "GET",
+        "http.route": "/api/v1/test-workload",
+        "http.status_code": 200
+      },
+      "events": [],
+      "links": [],
+      "metadata": {
+        "sdkName": "@lynktrace/node",
+        "sdkVersion": "3.3.4",
+        "applicationName": "test-service",
+        "applicationVersion": "1.0.0",
+        "projectId": "test-project",
+        "environment": "test",
+        "release": "1.0.0"
+      },
+      "resource": {
+        "service.name": "test-service",
+        "deployment.environment": "test"
+      }
+    },
+    {
+      "type": "trace",
+      "eventId": "tr-001",
+      "traceId": "0123456789abcdef0123456789abcdef",
+      "spanCount": 1,
+      "totalDuration": 2,
+      "isPartial": false,
+      "timestamp": 1700000000002,
+      "rootSpan": {
+        "spanId": "1111111111111111",
+        "traceId": "0123456789abcdef0123456789abcdef",
+        "name": "HTTP GET /api/v1/test-workload",
+        "kind": "server",
+        "startTime": 1700000000000,
+        "endTime": 1700000000002,
+        "duration": 2,
+        "status": "ok",
+        "attributes": {
+          "http.method": "GET",
+          "http.route": "/api/v1/test-workload",
+          "http.status_code": 200
+        },
+        "events": [],
+        "links": [],
+        "children": []
+      },
+      "metadata": {
+        "sdkName": "@lynktrace/node",
+        "sdkVersion": "3.3.4",
+        "applicationName": "test-service",
+        "applicationVersion": "1.0.0",
+        "projectId": "test-project",
+        "environment": "test",
+        "release": "1.0.0"
+      }
+    }
+  ],
+  "localOutputs": [
+    {
+      "type": "request",
+      "eventId": "req-001",
+      "requestId": "r-001",
+      "traceId": "0123456789abcdef0123456789abcdef",
+      "spanId": "0123456789abcdef",
+      "method": "GET",
+      "url": "http://localhost/api/v1/test-workload?password=[Redacted]&ok=1",
+      "route": "/api/v1/test-workload",
+      "statusCode": 200,
+      "latency": 1,
+      "timestamp": 1700000000000,
+      "headers": {
+        "authorization": "[Redacted]",
+        "host": "[ip]:19222",
+        "user-agent": "bench"
+      },
+      "query": {
+        "token": "[Redacted]",
+        "page": "2"
+      },
+      "body": {
+        "password": "[Redacted]",
+        "email": "[email]",
+        "note": "hello [ip]"
+      },
+      "metadata": {
+        "sdkName": "@lynktrace/node",
+        "sdkVersion": "3.3.4",
+        "applicationName": "test-service",
+        "applicationVersion": "1.0.0",
+        "projectId": "test-project",
+        "environment": "test",
+        "release": "1.0.0"
+      }
+    },
+    {
+      "type": "span",
+      "eventId": "sp-001",
+      "spanId": "1111111111111111",
+      "traceId": "0123456789abcdef0123456789abcdef",
+      "name": "HTTP GET /api/v1/test-workload",
+      "kind": "server",
+      "startTime": 1700000000000,
+      "endTime": 1700000000002,
+      "duration": 2,
+      "exclusiveDuration": 2,
+      "status": "ok",
+      "timestamp": 1700000000002,
+      "attributes": {
+        "http.method": "GET",
+        "http.route": "/api/v1/test-workload",
+        "http.status_code": 200
+      },
+      "events": [],
+      "links": [],
+      "metadata": {
+        "sdkName": "@lynktrace/node",
+        "sdkVersion": "3.3.4",
+        "applicationName": "test-service",
+        "applicationVersion": "1.0.0",
+        "projectId": "test-project",
+        "environment": "test",
+        "release": "1.0.0"
+      },
+      "resource": {
+        "service.name": "test-service",
+        "deployment.environment": "test"
+      }
+    },
+    {
+      "type": "trace",
+      "eventId": "tr-001",
+      "traceId": "0123456789abcdef0123456789abcdef",
+      "spanCount": 1,
+      "totalDuration": 2,
+      "isPartial": false,
+      "timestamp": 1700000000002,
+      "rootSpan": {
+        "spanId": "1111111111111111",
+        "traceId": "0123456789abcdef0123456789abcdef",
+        "name": "HTTP GET /api/v1/test-workload",
+        "kind": "server",
+        "startTime": 1700000000000,
+        "endTime": 1700000000002,
+        "duration": 2,
+        "status": "ok",
+        "attributes": {
+          "http.method": "GET",
+          "http.route": "/api/v1/test-workload",
+          "http.status_code": 200
+        },
+        "events": [],
+        "links": [],
+        "children": []
+      },
+      "metadata": {
+        "sdkName": "@lynktrace/node",
+        "sdkVersion": "3.3.4",
+        "applicationName": "test-service",
+        "applicationVersion": "1.0.0",
+        "projectId": "test-project",
+        "environment": "test",
+        "release": "1.0.0"
+      }
+    }
+  ],
+  "rotatedNoteRedacted": true,
+  "cjsMatchesEsm": true
+}

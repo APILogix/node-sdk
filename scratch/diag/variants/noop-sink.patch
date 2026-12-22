@@ -1,0 +1,16 @@
+diff --git "a/C:\\Users\\vikas\\AppData\\Local\\Temp\\sdk-wt\\be13483\\dist\\transport\\batch-manager.js" "b/C:\\Users\\vikas\\OneDrive\\Desktop\\APITOOLSDK\\sdk-node\\scratch\\diag\\variants\\noop-sink\\dist\\transport\\batch-manager.js"
+index 3b8492e..f0ffd86 100644
+--- "a/C:\\Users\\vikas\\AppData\\Local\\Temp\\sdk-wt\\be13483\\dist\\transport\\batch-manager.js"
++++ "b/C:\\Users\\vikas\\OneDrive\\Desktop\\APITOOLSDK\\sdk-node\\scratch\\diag\\variants\\noop-sink\\dist\\transport\\batch-manager.js"
+@@ -266,6 +266,11 @@ export class BatchManager {
+             return;
+         }
+         try {
++            this.options.healthMonitor.recordSuccess(this.options.route, 0);
++            this.totalSent += events.length;
++            this.totalRequests++;
++            this.totalBatchEvents += events.length;
++            return;
+             const isGzip = (this.options.compression ?? (this.options.route === 'crons' ? 'none' : 'gzip')) === 'gzip';
+             const compressionAlgo = isGzip ? 'gzip' : 'none';
+             const scrubber = SecurityScrubber.getInstance();

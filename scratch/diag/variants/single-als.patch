@@ -1,0 +1,26 @@
+diff --git "a/C:\\Users\\vikas\\AppData\\Local\\Temp\\sdk-wt\\be13483\\dist\\core\\context.js" "b/C:\\Users\\vikas\\OneDrive\\Desktop\\APITOOLSDK\\sdk-node\\scratch\\diag\\variants\\single-als\\dist\\core\\context.js"
+index 6f25b68..7a87467 100644
+--- "a/C:\\Users\\vikas\\AppData\\Local\\Temp\\sdk-wt\\be13483\\dist\\core\\context.js"
++++ "b/C:\\Users\\vikas\\OneDrive\\Desktop\\APITOOLSDK\\sdk-node\\scratch\\diag\\variants\\single-als\\dist\\core\\context.js"
+@@ -201,19 +201,10 @@ export function createContextStore(requestId, maxBreadcrumbs, overrides) {
+  * The context is automatically propagated through all async operations.
+  */
+ export function withContext(store, fn) {
+-    const current = otelContext.active();
+-    if (contextStorage.getStore() === store && current.getValue(CONTEXT_STORE_KEY) === store &&
+-        current.getValue(LEGACY_CONTEXT_STORE_KEY) === store) {
+-        attachRequestContextToActiveSpan(store);
++    if (contextStorage.getStore() === store) {
+         return fn();
+     }
+-    const ctx = current
+-        .setValue(CONTEXT_STORE_KEY, store)
+-        .setValue(LEGACY_CONTEXT_STORE_KEY, store);
+-    return contextStorage.run(store, () => otelContext.with(ctx, () => {
+-        attachRequestContextToActiveSpan(store);
+-        return fn();
+-    }));
++    return contextStorage.run(store, fn);
+ }
+ export function bindContext(fn, store = getRequestContext()) {
+     if (!store)
