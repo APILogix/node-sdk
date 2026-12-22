@@ -97,4 +97,51 @@ describe('P0-5 TraceAggregator single timer wheel & per-tick finalization cap', 
       aggregator.flushAll()
     }
   })
+
+  it('scales drain cap above backlog threshold and supports bounded flushBatch chunks', () => {
+    const aggregator = new TraceAggregator({
+      maxPendingTraces: 1200,
+      gracePeriodMs: 10,
+      maxFinalizationDelayMs: 50,
+      maxFinalizationsPerTick: 8,
+    })
+
+    try {
+      const baseTime = Date.now()
+      for (let i = 0; i < 600; i++) {
+        aggregator.addSpan({
+          traceId: `backlog-trace-${i}`,
+          spanId: `root-${i}`,
+          name: 'GET /backlog',
+          startTime: baseTime,
+          endTime: baseTime + 2,
+          duration: 2,
+          status: 'ok',
+          isSampled: false,
+        })
+      }
+
+      const snap = (aggregator as unknown as {
+        scheduled: Map<string, number>
+        drainDueTraces: () => void
+        clearWheelTimers: () => void
+      })
+      snap.clearWheelTimers()
+      const past = performance.now() - 10
+      for (const id of snap.scheduled.keys()) snap.scheduled.set(id, past)
+
+      snap.drainDueTraces()
+      // Backlog >= 25% of 1200 (300) raises effective cap up to 256 instead of starving at 8
+      assert.equal(aggregator.pendingCount, 600 - 256)
+
+      // Bounded flushBatch drains chunks cleanly without dropping
+      assert.equal(aggregator.flushBatch(100), 100)
+      assert.equal(aggregator.pendingCount, 244)
+      assert.equal(aggregator.flushBatch(500), 244)
+      assert.equal(aggregator.pendingCount, 0)
+    } finally {
+      aggregator.stop()
+      aggregator.flushAll()
+    }
+  })
 })

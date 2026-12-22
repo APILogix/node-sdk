@@ -322,10 +322,17 @@ export class TraceAggregator {
     const due: string[] = []
     let hitCap = false
     let minFutureDue = Infinity
+    // Keep normal ticks bounded at maxFinalizationsPerTick, but scale up under
+    // severe backlog (>= 25% of maxPendingTraces) so setImmediate cannot starve
+    // behind sustained ingress and drive pending into maxPendingTraces eviction.
+    const backlogThreshold = Math.max(this.maxFinalizationsPerTick * 4, Math.floor(this.maxPendingTraces / 4))
+    const effectiveCap = this.scheduled.size >= backlogThreshold
+      ? Math.max(this.maxFinalizationsPerTick, Math.min(256, Math.ceil(this.scheduled.size / 2)))
+      : this.maxFinalizationsPerTick
 
     for (const [traceId, dueAt] of this.scheduled) {
       if (dueAt <= now) {
-        if (due.length >= this.maxFinalizationsPerTick) {
+        if (due.length >= effectiveCap) {
           hitCap = true
           break
         }
@@ -522,6 +529,26 @@ export class TraceAggregator {
    */
   flushTraceImmediately(traceId: string): void {
     this.flushTrace(traceId)
+  }
+
+  /**
+   * Flush up to `maxTraces` pending traces synchronously, returning how many were flushed.
+   * Async callers (e.g. flushTracer) drain between chunks so large backlogs do not
+   * overflow the event pipeline's MAX_PENDING_PIPELINES admission cap.
+   */
+  flushBatch(maxTraces: number): number {
+    const limit = Math.max(1, Math.floor(maxTraces))
+    let flushed = 0
+    const traceIds: string[] = []
+    for (const traceId of this.pending.keys()) {
+      traceIds.push(traceId)
+      if (traceIds.length >= limit) break
+    }
+    for (const traceId of traceIds) {
+      this.flushTrace(traceId)
+      flushed++
+    }
+    return flushed
   }
 
   /**

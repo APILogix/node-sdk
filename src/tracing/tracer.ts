@@ -1533,7 +1533,7 @@ export async function shutdownTracer(): Promise<void> {
             await localProvider.forceFlush()
         }
         try {
-            getTraceAggregator().flushAll()
+            await flushPendingTracesInChunks()
         } catch {}
     } catch (err) {
         logger.error('Failed to flush tracer during shutdown', { error: err })
@@ -1574,15 +1574,23 @@ export async function shutdownTracer(): Promise<void> {
 /**
  * Force-flush pending spans without shutting down.
  */
+async function flushPendingTracesInChunks(): Promise<void> {
+    const aggregator = getTraceAggregator()
+    while (aggregator.pendingCount > 0) {
+        if (aggregator.flushBatch(500) === 0) break
+        await drainPendingEventProcessing()
+    }
+}
+
 export async function flushTracer(): Promise<void> {
     if (!provider) return
     try {
         try {
-            getTraceAggregator().flushAll()
+            await flushPendingTracesInChunks()
         } catch {}
         await provider.forceFlush()
         try {
-            getTraceAggregator().flushAll()
+            await flushPendingTracesInChunks()
         } catch {}
         await drainPendingEventProcessing()
     } catch (err) {
