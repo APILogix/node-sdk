@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import type { SDKPlugin, EventProcessor, BreadcrumbProcessor } from './plugin.js';
 import type { SeverityLevel } from './severity.js';
 /** Bumped on incompatible schema changes. SDKs reject configs with a higher major. */
@@ -615,53 +614,4 @@ export interface SDKInitOptions {
      */
     readonly propagationTargets?: readonly (string | RegExp)[] | undefined;
 }
-export declare const sdkInitOptionsSchema: z.ZodObject<{
-    apiKey: z.ZodString;
-    environment: z.ZodOptional<z.ZodString>;
-    region: z.ZodOptional<z.ZodString>;
-    serverName: z.ZodOptional<z.ZodString>;
-    resourceAttributes: z.ZodOptional<z.ZodReadonly<z.ZodRecord<z.ZodString, z.ZodUnion<readonly [z.ZodString, z.ZodNumber, z.ZodBoolean]>>>>;
-    resourceDetection: z.ZodOptional<z.ZodObject<{
-        cloudMetadata: z.ZodOptional<z.ZodBoolean>;
-        timeoutMs: z.ZodOptional<z.ZodNumber>;
-    }, z.core.$strict>>;
-    initTimeoutMs: z.ZodOptional<z.ZodNumber>;
-    nonBlocking: z.ZodOptional<z.ZodBoolean>;
-    initRetries: z.ZodOptional<z.ZodNumber>;
-    propagationTargets: z.ZodOptional<z.ZodReadonly<z.ZodArray<z.ZodUnion<readonly [z.ZodString, z.ZodCustom<RegExp, RegExp>]>>>>;
-    handleSignals: z.ZodOptional<z.ZodBoolean>;
-    applicationName: z.ZodOptional<z.ZodString>;
-    applicationVersion: z.ZodOptional<z.ZodString>;
-    packageJsonPath: z.ZodOptional<z.ZodString>;
-    plugins: z.ZodOptional<z.ZodReadonly<z.ZodArray<z.ZodCustom<SDKPlugin, SDKPlugin>>>>;
-    eventProcessors: z.ZodOptional<z.ZodReadonly<z.ZodArray<z.ZodCustom<EventProcessor, EventProcessor>>>>;
-    beforeBreadcrumb: z.ZodOptional<z.ZodCustom<BreadcrumbProcessor, BreadcrumbProcessor>>;
-    beforeSend: z.ZodOptional<z.ZodCustom<(event: Record<string, unknown>) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>, (event: Record<string, unknown>) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>>>;
-    beforeSendTimeoutMs: z.ZodOptional<z.ZodNumber>;
-    debug: z.ZodOptional<z.ZodBoolean>;
-    logLevel: z.ZodOptional<z.ZodEnum<{
-        debug: "debug";
-        info: "info";
-        warning: "warning";
-        error: "error";
-        fatal: "fatal";
-    }>>;
-    shutdownTimeoutMs: z.ZodOptional<z.ZodNumber>;
-    exitOnUncaughtException: z.ZodOptional<z.ZodBoolean>;
-    crashTimeoutMs: z.ZodOptional<z.ZodNumber>;
-    onFatalError: z.ZodOptional<z.ZodCustom<(error: Error) => void, (error: Error) => void>>;
-    sourceMaps: z.ZodOptional<z.ZodObject<{
-        paths: z.ZodOptional<z.ZodReadonly<z.ZodArray<z.ZodString>>>;
-        allowRemote: z.ZodOptional<z.ZodBoolean>;
-        embedSourceContent: z.ZodOptional<z.ZodBoolean>;
-    }, z.core.$strict>>;
-    offlineQueue: z.ZodOptional<z.ZodUnion<readonly [z.ZodBoolean, z.ZodObject<{
-        enabled: z.ZodOptional<z.ZodBoolean>;
-        directory: z.ZodOptional<z.ZodString>;
-        maxFileSizeBytes: z.ZodOptional<z.ZodNumber>;
-        maxEvents: z.ZodOptional<z.ZodNumber>;
-        eventTtlMs: z.ZodOptional<z.ZodNumber>;
-        ioTimeoutMs: z.ZodOptional<z.ZodNumber>;
-        flushDebounceMs: z.ZodOptional<z.ZodNumber>;
-    }, z.core.$strict>]>>;
-}, z.core.$strict>;
+export declare const sdkInitOptionsSchema: any;

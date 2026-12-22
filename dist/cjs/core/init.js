@@ -580,6 +580,7 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start",
     if (cancelled()) return void 0;
     const persistedEvents = await persistedEventsPromise;
     if (cancelled()) return void 0;
+    (0, import_lifecycle.registerBeforeExitFlushHandler)();
     (0, import_lifecycle.registerExitPersistenceHandler)();
     import_client.client.markInitialized();
     import_persistent_storage.persistentStorage.watchVolume((events) => replayBufferedEvents(events, transportRouter));

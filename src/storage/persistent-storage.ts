@@ -575,7 +575,8 @@ class PersistentStorage {
    * event. The transport layer batches discards naturally.
    */
   async discard(events: readonly Event[]): Promise<void> {
-    if (events.length === 0) return
+    // Healthy sends have no disk or memory entries to acknowledge.
+    if (events.length === 0 || (!this.bufferLength && !this.persistedIds.size)) return
 
     const deliveredIds = new Set(
       events

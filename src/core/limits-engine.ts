@@ -44,6 +44,10 @@ export class LimitsEngine {
 
   // ─── Attribute Limiting ───────────────────────────────────────────────────
 
+  fitsSpanAttributes(count: number, longest: number): boolean {
+    return count <= this.config.maxSpanAttributes && longest <= this.config.maxAttributeLength
+  }
+
   /**
    * Enforce attribute limits on an event. Returns a new event (never mutates).
    */

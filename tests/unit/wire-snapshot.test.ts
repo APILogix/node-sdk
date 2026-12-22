@@ -7,10 +7,20 @@ import type { ConfigDiff } from '../../src/types/config.js'
 import type { SDKEvent } from '../../src/types/event.js'
 import { TEST_REMOTE_CONFIG as config } from '../fixtures/remote-config.js'
 import { TransportEventQueue } from '../../src/transport/transport-event-queue.js'
-import { assembleWire, prepareScrubbedBatch, restoreEvent } from '../../src/transport/wire-snapshot.js'
+import { assembleWire, encodeWire, prepareScrubbedBatch, restoreEvent } from '../../src/transport/wire-snapshot.js'
 import { SerializationPool } from '../../src/transport/serialization-pool.js'
 import { gunzipSync } from 'node:zlib'
 import { setTimeout as wait } from 'node:timers/promises'
+
+it('writes large multilingual batches byte-for-byte without changing framing', () => {
+  const envelope = JSON.stringify({ route: 'spans', timestamp: 123, resource: { service: 'जयपुर' } })
+  const parts = Array.from({ length: 500 }, (_, i) => JSON.stringify({
+    eventId: String(i), message: i % 3 ? 'ASCII value' : '🚀\nनमस्ते\u0000"\\',
+  }))
+  const batch = { envelope, parts, chars: parts.reduce((sum, part) => sum + part.length, 0) }
+  assert.ok(batch.chars > 8192)
+  assert.deepEqual(encodeWire(batch), Buffer.from(assembleWire(batch)))
+})
 
 it('restores complete scrubbed records on exit, policy rotation, requeue and drain', () => {
   const policy = SecurityScrubber.createIsolated(config.privacy)

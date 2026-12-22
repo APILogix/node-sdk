@@ -125,16 +125,16 @@ export function processTraceDocument(document) {
 // Only called by the OTel processor with a new span object. Linked spans
 // and event attributes can carry external references, so keep the public
 // bounded snapshot path for those. Never trust a marker from captureEvent.
-export function processFinishedSpan(span) {
+export function processFinishedSpan(span, bypassSpanSampling = false) {
     if (client.initialized && span.type === 'span' &&
         Array.isArray(span.events) && !span.events.length &&
         Array.isArray(span.links) && !span.links.length &&
         span.resource && typeof span.resource === 'object' && Object.isFrozen(span.resource)) {
-        return admitEvent(span, true, span.resource).accepted;
+        return admitEvent(span, true, span.resource, bypassSpanSampling).accepted;
     }
-    return enqueueEvent(span).accepted;
+    return admitEvent(span, false, undefined, bypassSpanSampling).accepted;
 }
-function admitEvent(rawEvent, normalizedAtCapture, labels) {
+function admitEvent(rawEvent, normalizedAtCapture, labels, bypassSpanSampling = false) {
     if (!rawEvent || typeof rawEvent !== 'object') {
         return {
             accepted: false,
@@ -266,7 +266,7 @@ function admitEvent(rawEvent, normalizedAtCapture, labels) {
     pendingPipelines.add(pending);
     const schedule = internalTelemetry && eventType === 'span' ? queueMicrotask : setImmediate;
     schedule(() => {
-        processAdmitted(candidateEvent, eventId, normalizedAtCapture && !deferOwned, labels, deferOwned).then(result => {
+        processAdmitted(candidateEvent, eventId, normalizedAtCapture && !deferOwned, labels, deferOwned, bypassSpanSampling).then(result => {
             pendingPipelines.delete(pending);
             resolveProcessed(result);
         }, error => {
@@ -334,7 +334,7 @@ function captureOwned(raw) {
     fields.timestamp = epochMs();
     return fields;
 }
-async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, labels, capturedOwned = false) {
+async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, labels, capturedOwned = false, bypassSpanSampling = false) {
     const logger = getLogger();
     try {
         const killswitch = KillswitchEngine.getInstance();
@@ -373,7 +373,7 @@ async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, l
             logger.debug('Event dropped — backend entitlement denied', { eventType: event.type });
             return false;
         }
-        if (!isSampled(event)) {
+        if (!isSampled(event, bypassSpanSampling)) {
             logger.debug('Event dropped — remote sampling decision', { eventType: event.type });
             return false;
         }
@@ -836,7 +836,7 @@ function isEntitled(event) {
         default: return true;
     }
 }
-function isSampled(event) {
+function isSampled(event, bypassSpanSampling = false) {
     const sampling = SamplingEngine.getInstance();
     if (!sampling)
         return true;
@@ -856,6 +856,8 @@ function isSampled(event) {
         case 'log':
             return sampling.shouldSampleLog(event.eventId ?? `${event.level}:${event.message}`).sampled;
         case 'span':
+            if (bypassSpanSampling)
+                return true;
             return sampling.shouldSampleSpan(`${event.traceId}:${event.spanId}`, routeFromAttributes(event.attributes)).sampled;
         case 'trace':
             return sampling.shouldSampleTrace(event.traceId, event.rootSpan.attributes ? routeFromAttributes(event.rootSpan.attributes) : undefined).sampled;

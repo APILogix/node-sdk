@@ -1,10 +1,31 @@
 import { describe, it, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { traceDeduplicator } from '../../src/processors/deduplicator.js'
+import { TraceDeduplicator, traceDeduplicator } from '../../src/processors/deduplicator.js'
 import { processEventAsync, resetEventPipeline } from '../../src/core/event-pipeline.js'
 import { init } from '../../src/core/init.js'
 import { shutdown } from '../../src/core/lifecycle.js'
 import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
+
+it('maintains exact LRU order across map compaction, resizing and reset', () => {
+  const cache = new TraceDeduplicator()
+  cache.configure({ maxEntries: 32 })
+  assert.equal(cache.isDuplicate('hot'), false)
+  for (let i = 0; i < 20000; i++) {
+    assert.equal(cache.isDuplicate(String(i)), false)
+    assert.equal(cache.isDuplicate('hot'), true)
+  }
+  assert.equal(cache.isDuplicate('19969'), true)
+  assert.equal(cache.isDuplicate('19968'), false)
+  cache.configure({ maxEntries: 2 })
+  assert.equal(cache.isDuplicate('19969'), true)
+  assert.equal(cache.isDuplicate('19968'), true)
+  assert.equal(cache.isDuplicate('hot'), false)
+  cache.reset()
+  assert.equal(cache.isDuplicate('hot'), false)
+  cache.configure({ maxEntries: 0 })
+  assert.equal(cache.isDuplicate('hot'), false)
+  assert.equal(cache.isDuplicate('hot'), false)
+})
 
 describe('Trace Deduplication & Pipeline Idempotency', () => {
   const __origPulseBaseUrl = process.env['PULSE_BASE_URL']

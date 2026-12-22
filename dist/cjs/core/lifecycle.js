@@ -22,8 +22,10 @@ __export(lifecycle_exports, {
   flush: () => flush,
   isSDKShuttingDown: () => isSDKShuttingDown,
   onBeforeShutdown: () => onBeforeShutdown,
+  registerBeforeExitFlushHandler: () => registerBeforeExitFlushHandler,
   registerExitPersistenceHandler: () => registerExitPersistenceHandler,
   registerSignalHandlers: () => registerSignalHandlers,
+  resetBeforeExitFlushHandler: () => resetBeforeExitFlushHandler,
   resetSignalHandlers: () => resetSignalHandlers,
   shutdown: () => shutdown,
   waitForShutdownCompletion: () => waitForShutdownCompletion
@@ -77,6 +79,8 @@ let signalHandlersRegistered = false;
 let sigTermHandler = null;
 let sigIntHandler = null;
 let exitPersistenceHandler = null;
+let beforeExitFlushHandler = null;
+let beforeExitFlushDone = false;
 let signalShutdownInFlight = false;
 let shuttingDown = false;
 let shutdownPromise = null;
@@ -104,6 +108,23 @@ function registerExitPersistenceHandler() {
     }
   };
   process.on("exit", exitPersistenceHandler);
+}
+function registerBeforeExitFlushHandler() {
+  if (beforeExitFlushHandler) return;
+  beforeExitFlushDone = false;
+  beforeExitFlushHandler = () => {
+    if (beforeExitFlushDone) return;
+    beforeExitFlushDone = true;
+    void flush(2e3).catch(() => void 0);
+  };
+  process.on("beforeExit", beforeExitFlushHandler);
+}
+function resetBeforeExitFlushHandler() {
+  if (beforeExitFlushHandler) {
+    process.removeListener("beforeExit", beforeExitFlushHandler);
+    beforeExitFlushHandler = null;
+  }
+  beforeExitFlushDone = false;
 }
 function resetExitPersistenceHandler() {
   if (!exitPersistenceHandler) return;
@@ -155,7 +176,7 @@ async function flush(timeoutMs = 4e3) {
     if (timer) clearTimeout(timer);
   }
 }
-async function flushWithinDeadline(deadline) {
+async function flushWithinDeadline(deadline, reason = "other") {
   if (Date.now() >= deadline) return;
   for (const plugin of import_client.client.plugins) {
     if (typeof plugin.beforeFlush === "function") {
@@ -183,7 +204,7 @@ async function flushWithinDeadline(deadline) {
   if (Date.now() >= deadline) return;
   const router = import_transport_router.TransportRouter.getInstance();
   if (router) {
-    await router.flushAll(Math.max(0, deadline - Date.now()));
+    await router.flushAll(Math.max(0, deadline - Date.now()), reason);
   }
   await import_persistent_storage.persistentStorage.flush();
 }
@@ -202,7 +223,7 @@ async function emergencyFlush(timeoutMs = 2e3) {
       }
       const router = import_transport_router.TransportRouter.getInstance();
       if (router) {
-        await router.flushAll(Math.max(0, deadline - Date.now()));
+        await router.flushAll(Math.max(0, deadline - Date.now()), "shutdown");
       }
     })();
     await Promise.race([drainPromise, timeoutPromise]);
@@ -224,42 +245,31 @@ function registerSignalHandlers() {
   if (signalHandlersRegistered) return;
   const logger = (0, import_logger.getLogger)();
   const handleSignal = async (signal) => {
-    if (process.listenerCount(signal) > 1) {
-      return;
-    }
-    const exitCode = 128 + (signal === "SIGINT" ? 2 : 15);
     if (signalShutdownInFlight) {
-      logger.warn(`Received secondary ${signal} during active shutdown \u2014 forcing immediate exit`);
-      if (typeof process.exit === "function") {
-        process.exit(exitCode);
-      }
+      logger.warn(`Received secondary ${signal} during active shutdown \u2014 ignoring duplicate`);
       return;
     }
     signalShutdownInFlight = true;
+    if (process.listenerCount(signal) > 1) {
+      try {
+        await flush(2e3);
+      } catch (err) {
+        logger.error("Flush failed after signal", { signal, error: err });
+      } finally {
+        resetSignalHandlers();
+      }
+      return;
+    }
     logger.info(`Received ${signal} \u2014 initiating graceful shutdown`);
     const signalBudget = resolveTimeout(void 0);
-    const watchdogTimer = setTimeout(() => {
-      logger.error(`Shutdown watchdog timed out after ${signal} \u2014 forcing exit`);
-      resetSignalHandlers();
-      if (typeof process.exit === "function") {
-        process.exit(exitCode);
-      }
-    }, signalBudget + 1e3);
-    if (typeof watchdogTimer.unref === "function") {
-      watchdogTimer.unref();
-    }
     try {
       await shutdown(signalBudget);
     } catch (err) {
       logger.error("Shutdown failed after signal", { signal, error: err });
     } finally {
-      clearTimeout(watchdogTimer);
-      const remainingListeners = process.listenerCount(signal);
       resetSignalHandlers();
-      if (remainingListeners <= 1) {
-        if (typeof process.exit === "function") {
-          process.exit(exitCode);
-        }
+      if (process.listenerCount(signal) === 0) {
+        process.kill(process.pid, signal);
       }
     }
   };
@@ -405,7 +415,7 @@ async function runOrchestratedShutdown(stepErrors, deadline) {
   }, stepErrors);
   await runStep(
     "transport.flush",
-    () => flush(Math.max(0, deadline - Date.now())),
+    () => withTimeout(flushWithinDeadline(deadline, "shutdown"), Math.max(1, deadline - Date.now()), "transport flush timed out"),
     stepErrors
   );
   await runStep(
@@ -477,6 +487,7 @@ async function runUnconditionalCleanup(stepErrors, deadline) {
   runSync("runtime-metrics-subsystem.reset", () => import_runtime_metrics_subsystem.RuntimeMetricsSubsystem.resetInstance(), stepErrors);
   runSync("session.reset", () => (0, import_session_manager.resetSessionManager)(), stepErrors);
   runSync("signal-handlers.reset", () => resetSignalHandlers(), stepErrors);
+  runSync("before-exit-handler.reset", () => resetBeforeExitFlushHandler(), stepErrors);
   runSync("auto-instrumentations.reset", () => (0, import_auto_instrument.resetAutoInstrumentations)(), stepErrors);
   runSync("tenant-governor.shutdown", () => {
     import_tenant_isolation.tenantGovernor.shutdown();
@@ -552,8 +563,10 @@ function resolveTimeout(timeoutMs) {
   flush,
   isSDKShuttingDown,
   onBeforeShutdown,
+  registerBeforeExitFlushHandler,
   registerExitPersistenceHandler,
   registerSignalHandlers,
+  resetBeforeExitFlushHandler,
   resetSignalHandlers,
   shutdown,
   waitForShutdownCompletion

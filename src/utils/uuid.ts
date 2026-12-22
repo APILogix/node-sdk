@@ -5,6 +5,7 @@ import { randomFillSync } from 'crypto'
  * Significantly outperforms `toString(16).padStart(2, '0')` on hot paths.
  */
 const BYTE_TO_HEX: string[] = new Array(256)
+const hex = Uint8Array.from('0123456789abcdef', digit => digit.charCodeAt(0))
 for (let i = 0; i < 256; i++) {
   BYTE_TO_HEX[i] = i.toString(16).padStart(2, '0')
 }
@@ -102,27 +103,17 @@ export function generateId(): string {
   const b14 = pool[poolOffset++]!
   const b15 = pool[poolOffset++]!
 
-  return (
-    BYTE_TO_HEX[b0]! +
-    BYTE_TO_HEX[b1]! +
-    BYTE_TO_HEX[b2]! +
-    BYTE_TO_HEX[b3]! +
-    '-' +
-    BYTE_TO_HEX[b4]! +
-    BYTE_TO_HEX[b5]! +
-    '-' +
-    BYTE_TO_HEX[b6]! +
-    BYTE_TO_HEX[b7]! +
-    '-' +
-    BYTE_TO_HEX[b8]! +
-    BYTE_TO_HEX[b9]! +
-    '-' +
-    BYTE_TO_HEX[b10]! +
-    BYTE_TO_HEX[b11]! +
-    BYTE_TO_HEX[b12]! +
-    BYTE_TO_HEX[b13]! +
-    BYTE_TO_HEX[b14]! +
-    BYTE_TO_HEX[b15]!
+  // Emit a flat string directly. The old chain of short concatenations
+  // allocated intermediate strings that were flattened for worker export.
+  return String.fromCharCode(
+    hex[b0 >>> 4]!, hex[b0 & 15]!, hex[b1 >>> 4]!, hex[b1 & 15]!,
+    hex[b2 >>> 4]!, hex[b2 & 15]!, hex[b3 >>> 4]!, hex[b3 & 15]!, 45,
+    hex[b4 >>> 4]!, hex[b4 & 15]!, hex[b5 >>> 4]!, hex[b5 & 15]!, 45,
+    hex[b6 >>> 4]!, hex[b6 & 15]!, hex[b7 >>> 4]!, hex[b7 & 15]!, 45,
+    hex[b8 >>> 4]!, hex[b8 & 15]!, hex[b9 >>> 4]!, hex[b9 & 15]!, 45,
+    hex[b10 >>> 4]!, hex[b10 & 15]!, hex[b11 >>> 4]!, hex[b11 & 15]!,
+    hex[b12 >>> 4]!, hex[b12 & 15]!, hex[b13 >>> 4]!, hex[b13 & 15]!,
+    hex[b14 >>> 4]!, hex[b14 & 15]!, hex[b15 >>> 4]!, hex[b15 & 15]!,
   )
 }
 

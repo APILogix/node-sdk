@@ -41,6 +41,9 @@ import {
     ATTR_DEPLOYMENT_ENVIRONMENT_NAME,
 } from '@opentelemetry/semantic-conventions'
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
+import { EventEmitter } from 'node:events'
+import { otelBoundEmitters } from '../instrumentation/event-emitter-patch.js'
+import type { SdkIdentityConfig } from '../types/config.js'
 import {
     W3CTraceContextPropagator,
     CompositePropagator,
@@ -51,7 +54,7 @@ import { LynkTraceSpan, boundSpanAttributes, type SpanOptions, type SpanLink, ty
 import { getLogger } from '../utils/logger.js'
 import { generateId } from '../utils/uuid.js'
 import type { RemoteConfigResponse } from '../types/config.js'
-import { processFinishedSpan, drainPendingEventProcessing } from '../core/event-pipeline.js'
+import { processFinishedSpan, drainPendingEventProcessing, rememberSpanAttributes } from '../core/event-pipeline.js'
 import {
     getRequestContext,
     LYNKTRACE_CONTEXT_ATTRIBUTES,
@@ -143,6 +146,32 @@ function spanLabels(span: ReadableSpan) {
     return cachedLabels.labels
 }
 
+export class TracingContextManager extends AsyncLocalStorageContextManager {
+    override bind<T>(context: Context, target: T): T {
+        // HTTP instrumentation binds many short callbacks per socket read.
+        // A matching function signature preserves listener arity without
+        // defining a new length property on every wrapper. Forward *all*
+        // arguments, including extras, and preserve the emitter as receiver.
+        if (typeof target === 'function') {
+            const manager = this
+            const fn = target
+            const invoke = (receiver: unknown, args: IArguments) => {
+                if (manager.active() === context) return Reflect.apply(fn, receiver, args)
+                return manager.with(context, () => Reflect.apply(fn, receiver, args))
+            }
+            switch (fn.length) {
+                case 0: return function (this: unknown) { return invoke(this, arguments) } as T
+                case 1: return function (this: unknown, _a: unknown) { return invoke(this, arguments) } as T
+                case 2: return function (this: unknown, _a: unknown, _b: unknown) { return invoke(this, arguments) } as T
+                case 3: return function (this: unknown, _a: unknown, _b: unknown, _c: unknown) { return invoke(this, arguments) } as T
+            }
+        }
+        const bound = super.bind(context, target)
+        if (target instanceof EventEmitter) otelBoundEmitters.add(target)
+        return bound
+    }
+}
+
 function convertSpanEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['spanContext']>): Record<string, unknown> | null {
     if (!costGovernor.canCreateSpan(ctx.traceId) || !costGovernor.canContinueTrace(ctx.traceId)) {
         getTraceAggregator().recordTruncatedSpan()
@@ -171,16 +200,38 @@ function convertSpanEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['span
 // active OTel BaseContext/AsyncContextFrame on every span. Outbound transport
 // fetches suppress tracing per batch inside BatchManager.sendBatch().
 let exportingStandalone = false
-function exportStandalone(event: Record<string, unknown>, isLate = false): void {
+function exportStandalone(span: ReadableSpan, event: Record<string, unknown>, isLate = false): void {
     if (exportingStandalone || !event.isSampled) return
     if (!isLate && SamplingEngine.getInstance()?.standaloneSpansDisabled()) return
     exportingStandalone = true
     try {
         if (isLate) getTraceAggregator().recordLateSpanEmitted()
+        event.eventId = generateId()
+        event.resource = spanLabels(span)
         processFinishedSpan(event, isLate)
     } finally {
         exportingStandalone = false
     }
+}
+
+let cachedSpanSnapshot: ReturnType<typeof createSpanSnapshot> | undefined
+function spanSnapshot(sdk: SdkIdentityConfig): object {
+    const cached = cachedSpanSnapshot
+    if (cached && cached.projectId === sdk.projectId && cached.environment === sdk.environment &&
+        cached.applicationName === (sdk.service ?? sdk.projectId) && cached.release === sdk.release) return cached
+    return cachedSpanSnapshot = createSpanSnapshot(sdk)
+}
+
+function createSpanSnapshot(sdk: SdkIdentityConfig) {
+    return Object.freeze({
+        sdkName: SDK_NAME,
+        sdkVersion: SDK_VERSION,
+        applicationName: sdk.service ?? sdk.projectId,
+        applicationVersion: sdk.release,
+        projectId: sdk.projectId,
+        environment: sdk.environment,
+        release: sdk.release,
+    })
 }
 
 /**
@@ -219,6 +270,8 @@ function spanToEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['spanConte
     const filteredAttrs: Record<string, unknown> = Object.create(null)
     const maxAttrs = activeConfig.limits.maxSpanAttributes
     let count = 0
+    let scalarSize = 0
+    let longest = 0
     for (const key of Object.keys(attrs)) {
         let value = attrs[key]
         if (value === undefined) continue
@@ -230,7 +283,17 @@ function spanToEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['spanConte
             const query = value.indexOf('?')
             if (query >= 0) value = value.slice(0, query)
         }
-        if (++count <= maxAttrs) filteredAttrs[key] = value
+        if (++count <= maxAttrs) {
+            filteredAttrs[key] = value
+            if (typeof value === 'string') {
+                scalarSize += key.length + value.length
+                if (value.length > longest) longest = value.length
+            } else if (typeof value === 'number' || typeof value === 'boolean') {
+                scalarSize += key.length + 8
+            } else {
+                scalarSize = Infinity
+            }
+        }
     }
     if (count > maxAttrs) {
         const keys = Object.keys(filteredAttrs)
@@ -243,6 +306,8 @@ function spanToEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['spanConte
             filteredAttrs['lynktrace.original_attribute_count'] = count
             filteredAttrs['pulse.original_attribute_count'] = count
         }
+    } else if (count <= 100 && scalarSize <= 8192) {
+        rememberSpanAttributes(filteredAttrs, count, longest)
     }
 
     const childIntervals = spanDurationTracker.getChildIntervals(ctx.traceId, ctx.spanId)
@@ -256,11 +321,13 @@ function spanToEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['spanConte
     // performance attribution: "DB took 50ms, business logic 400ms".
     const durationBreakdown = computeExclusiveDuration(startTimeMs, endTimeMs, childIntervals, span.name)
 
-    const resourceAttrs = spanLabels(span)
+    // Embedded nodes have no event ID or resource. Unsampled spans may be
+    // promoted later, after the ReadableSpan has been released.
+    const isSampled = (ctx.traceFlags & 1) === 1
 
     return {
         type: 'span',
-        eventId: generateId(),
+        eventId: undefined,
         spanId: ctx.spanId,
         traceId: ctx.traceId,
         parentSpanId,
@@ -274,30 +341,22 @@ function spanToEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['spanConte
         status: statusLabel,
         statusMessage: status.message,
         attributes: filteredAttrs,
-        resource: resourceAttrs,
-        isSampled: (ctx.traceFlags & 1) === 1,
+        resource: isSampled ? undefined : spanLabels(span),
+        isSampled,
         traceFlags: ctx.traceFlags,
-        events: span.events.map(e => ({
+        events: span.events.length === 0 ? [] : span.events.map(e => ({
             name: e.name,
             timestamp: hrTimeToMs(e.time),
             attributes: e.attributes,
         })),
-        links: span.links.map(l => ({
+        links: span.links.length === 0 ? [] : span.links.map(l => ({
             traceId: l.context.traceId,
             spanId: l.context.spanId,
             attributes: l.attributes,
         })),
         // Pulse-specific enrichment. The event pipeline replaces this
         // snapshot with the canonical immutable client metadata before send.
-        metadata: {
-            sdkName: SDK_NAME,
-            sdkVersion: SDK_VERSION,
-            applicationName: activeConfig.sdk.service ?? activeConfig.sdk.projectId,
-            applicationVersion: activeConfig.sdk.release,
-            projectId: activeConfig.sdk.projectId,
-            environment: activeConfig.sdk.environment,
-            release: activeConfig.sdk.release,
-        },
+        metadata: spanSnapshot(activeConfig.sdk),
         // Internal marker allows shutdown force-flush to route finished spans
         // while rejecting new user-captured events. Stripped by event pipeline.
         __lynktraceInternal: true,
@@ -342,7 +401,7 @@ class AggregatorSpanProcessor implements SpanProcessor {
             const isLate = traceEvent ? aggregator.addSpan(traceEvent, true) === 'late' : false
             // Always decrement activeSpanCount even if costGovernor blocked the span payload
             aggregator.onSpanEnd(ctx.traceId, ctx.spanId, isRoot)
-            if (traceEvent) exportStandalone(traceEvent, isLate)
+            if (traceEvent) exportStandalone(span, traceEvent, isLate)
         } catch (err) {
             getLogger().debug('AggregatorSpanProcessor.onEnd failed', { error: err })
         }
@@ -461,7 +520,7 @@ export function initTracer(config: Readonly<RemoteConfigResponse>, customResourc
         })
 
         // Register context manager for async propagation
-        const contextManager = new AsyncLocalStorageContextManager()
+        const contextManager = new TracingContextManager()
         contextManager.enable()
 
         // Build composite propagator for W3C TraceContext + optional Baggage.

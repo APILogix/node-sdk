@@ -110,10 +110,8 @@ interface PendingTrace {
   rootSpan: Record<string, unknown> | null
   /** When this trace entry was first created (for timeout eviction). */
   createdAt: number
-  /** Quiescing quiet-period timer handle. */
-  quiescingTimer: ReturnType<typeof setTimeout> | null
-  /** Hard safety deadline timer handle. */
-  deadlineTimer: ReturnType<typeof setTimeout> | null
+  /** Fires at the earlier of the grace period and the original hard deadline. */
+  finalizationTimer: ReturnType<typeof setTimeout> | null
   /** Callbacks waiting for in-flight child spans to complete before ending root span. */
   childCompletionListeners?: Array<() => void>
 }
@@ -247,15 +245,27 @@ export class TraceAggregator {
     trace.activeSpanCount++
     trace.lastActivityAt = Date.now()
 
-    // If new span starts while quiescing, cancel quiescing and return to active state!
-    if (trace.state === 'QUIESCING') {
-      if (trace.quiescingTimer) {
-        clearTimeout(trace.quiescingTimer)
-        trace.quiescingTimer = null
-      }
-      trace.state = trace.rootEnded ? 'ROOT_ENDED' : 'OPEN'
-    }
+    if (trace.state === 'QUIESCING') this.scheduleFinalization(trace)
   }
+
+  private scheduleFinalization(trace: PendingTrace): void {
+    const idle = trace.activeSpanCount <= 0
+    if (!idle && trace.state === 'ROOT_ENDED' && trace.finalizationTimer) return
+    const now = performance.now()
+    trace.finalizationDeadline ??= now + this.maxFinalizationDelayMs
+    const remaining = trace.finalizationDeadline - now
+    trace.state = idle ? 'QUIESCING' : 'ROOT_ENDED'
+    // Once due, preserve the pending callback. Replacing it with another
+    // minimum-delay timer on every late span could starve finalization.
+    if (trace.finalizationTimer && remaining <= 0) return
+    // A new child cancels the quiet period, never the original deadline.
+    if (trace.finalizationTimer) clearTimeout(trace.finalizationTimer)
+    const delay = idle ? Math.min(this.gracePeriodMs, remaining) : remaining
+    trace.finalizationTimer = setTimeout(this.finalize, Math.max(1, Math.ceil(delay)), trace.traceId)
+    trace.finalizationTimer.unref?.()
+  }
+
+  private readonly finalize = (traceId: string) => this.flushTrace(traceId)
 
   /**
    * Invoked synchronously via SpanProcessor.onEnd() when a span completes execution.
@@ -273,32 +283,8 @@ export class TraceAggregator {
     }
     trace.lastActivityAt = Date.now()
 
-    if (isRoot) {
-      trace.rootEnded = true
-      if (!trace.finalizationDeadline) {
-        trace.finalizationDeadline = Date.now() + this.maxFinalizationDelayMs
-        trace.deadlineTimer = setTimeout(() => {
-          this.flushTrace(traceId)
-        }, this.maxFinalizationDelayMs)
-        trace.deadlineTimer.unref?.()
-      }
-    }
-
-    // Evaluate state machine transitions
-    if (trace.rootEnded) {
-      if (trace.activeSpanCount <= 0) {
-        trace.state = 'QUIESCING'
-        if (trace.quiescingTimer) {
-          clearTimeout(trace.quiescingTimer)
-        }
-        trace.quiescingTimer = setTimeout(() => {
-          this.flushTrace(traceId)
-        }, this.gracePeriodMs)
-        trace.quiescingTimer.unref?.()
-      } else {
-        trace.state = 'ROOT_ENDED'
-      }
-    }
+    if (isRoot) trace.rootEnded = true
+    if (trace.rootEnded) this.scheduleFinalization(trace)
 
     // If listeners are waiting for in-flight children to complete before ending root span
     if (trace.activeSpanCount <= 1 && trace.childCompletionListeners && trace.childCompletionListeners.length > 0) {
@@ -429,26 +415,8 @@ export class TraceAggregator {
     if (isRootSpan) {
       trace.rootSpan = spanEvent
       trace.rootEnded = true
-      if (!trace.finalizationDeadline) {
-        trace.finalizationDeadline = Date.now() + this.maxFinalizationDelayMs
-        trace.deadlineTimer = setTimeout(() => {
-          this.flushTrace(traceId)
-        }, this.maxFinalizationDelayMs)
-        trace.deadlineTimer.unref?.()
-      }
     }
-
-    // If root ended and active child spans are 0, trigger quiescing
-    if (trace.rootEnded && trace.activeSpanCount <= 0) {
-      trace.state = 'QUIESCING'
-      if (trace.quiescingTimer) {
-        clearTimeout(trace.quiescingTimer)
-      }
-      trace.quiescingTimer = setTimeout(() => {
-        this.flushTrace(traceId)
-      }, this.gracePeriodMs)
-      trace.quiescingTimer.unref?.()
-    }
+    if (trace.rootEnded) this.scheduleFinalization(trace)
     return 'buffered'
   }
 
@@ -460,14 +428,7 @@ export class TraceAggregator {
     const trace = this.pending.get(traceId)
     if (!trace || !trace.rootEnded) return
 
-    if (trace.activeSpanCount <= 0) {
-      trace.state = 'QUIESCING'
-      if (trace.quiescingTimer) clearTimeout(trace.quiescingTimer)
-      trace.quiescingTimer = setTimeout(() => {
-        this.flushTrace(traceId)
-      }, this.gracePeriodMs)
-      trace.quiescingTimer.unref?.()
-    }
+    if (trace.activeSpanCount <= 0) this.scheduleFinalization(trace)
   }
 
   /**
@@ -541,8 +502,7 @@ export class TraceAggregator {
       spans: new Map(),
       rootSpan: null,
       createdAt: Date.now(),
-      quiescingTimer: null,
-      deadlineTimer: null,
+      finalizationTimer: null,
     }
     this.pending.set(traceId, created)
     return created
@@ -555,14 +515,7 @@ export class TraceAggregator {
     const trace = this.pending.get(traceId)
     if (!trace) return
 
-    if (trace.quiescingTimer) {
-      clearTimeout(trace.quiescingTimer)
-      trace.quiescingTimer = null
-    }
-    if (trace.deadlineTimer) {
-      clearTimeout(trace.deadlineTimer)
-      trace.deadlineTimer = null
-    }
+    if (trace.finalizationTimer) clearTimeout(trace.finalizationTimer)
     if (trace.childCompletionListeners && trace.childCompletionListeners.length > 0) {
       const listeners = trace.childCompletionListeners.splice(0)
       for (const listener of listeners) {
@@ -602,35 +555,6 @@ export class TraceAggregator {
           const sStart = s.startTime as number
           return sStart < eStart ? s : earliest
         })
-      }
-
-      // Build the tree: Index children by parentSpanId once (O(n))
-      const childrenByParent = new Map<string, Record<string, unknown>[]>()
-      for (const span of spans) {
-        const parentId = span.parentSpanId as string | undefined
-        if (!parentId) continue
-        const list = childrenByParent.get(parentId)
-        if (list) {
-          list.push(span)
-        } else {
-          childrenByParent.set(parentId, [span])
-        }
-      }
-      for (const list of childrenByParent.values()) {
-        list.sort((a, b) => (a.startTime as number) - (b.startTime as number))
-      }
-      const visitedSpanIds = new Set<string>()
-      const rootAggregated = this.buildTree(rootSpanEvent, childrenByParent, visitedSpanIds)
-
-      // Ensure all collected spans are included in the trace tree even if an intermediate parent was dropped or filtered upstream
-      if (visitedSpanIds.size < spans.length) {
-        for (const orphan of spans) {
-          if (!visitedSpanIds.has(orphan.spanId as string)) {
-            rootAggregated.children.push(this.buildTree(orphan, childrenByParent, visitedSpanIds))
-          }
-        }
-
-        rootAggregated.children.sort((a, b) => a.startTime - b.startTime)
       }
 
       // Calculate total duration from root (or max child end minus min start)
@@ -676,6 +600,35 @@ export class TraceAggregator {
 
       const isTailPromoted = !isHeadSampled && (hasError || isSlow)
 
+      // Build the tree: Index children by parentSpanId once (O(n))
+      const childrenByParent = new Map<string, Record<string, unknown>[]>()
+      for (const span of spans) {
+        const parentId = span.parentSpanId as string | undefined
+        if (!parentId) continue
+        const list = childrenByParent.get(parentId)
+        if (list) {
+          list.push(span)
+        } else {
+          childrenByParent.set(parentId, [span])
+        }
+      }
+      for (const list of childrenByParent.values()) {
+        if (list.length > 1) list.sort((a, b) => (a.startTime as number) - (b.startTime as number))
+      }
+      const visitedSpanIds = new Set<string>()
+      const rootAggregated = this.buildTree(rootSpanEvent, childrenByParent, visitedSpanIds)
+
+      // Ensure all collected spans are included in the trace tree even if an intermediate parent was dropped or filtered upstream
+      if (visitedSpanIds.size < spans.length) {
+        for (const orphan of spans) {
+          if (!visitedSpanIds.has(orphan.spanId as string)) {
+            rootAggregated.children.push(this.buildTree(orphan, childrenByParent, visitedSpanIds))
+          }
+        }
+
+        rootAggregated.children.sort((a, b) => a.startTime - b.startTime)
+      }
+
       const traceDocument: TraceDocument = {
         type: 'trace',
         eventId: generateId(),
@@ -701,7 +654,7 @@ export class TraceAggregator {
       if (isTailPromoted && !SamplingEngine.getInstance()?.standaloneSpansDisabled()) {
         for (const span of spans) {
           try {
-            const spanToEmit = { ...span, tailSampled: true, __lynktraceInternal: true, __pulseInternal: true }
+            const spanToEmit = { ...span, eventId: span.eventId ?? generateId(), tailSampled: true, __lynktraceInternal: true, __pulseInternal: true }
             processEvent(spanToEmit as unknown as import('../types/event.js').SDKEvent)
           } catch {}
         }
@@ -723,7 +676,7 @@ export class TraceAggregator {
   }
 
   /**
-   * Recursively build the span tree using the pre-built parentSpanId →
+   * Iteratively build the span tree using the pre-built parentSpanId →
    * children index. Children lists are already sorted by startTime.
    */
   private buildTree(
@@ -757,38 +710,30 @@ export class TraceAggregator {
 
     const root = createNode(rootEvent)
     visitedSpanIds.add(root.spanId)
-    const stack: Array<{ event: Record<string, unknown>; node: MutableAggregatedSpan; expanded: boolean }> = [
-      { event: rootEvent, node: root, expanded: false },
-    ]
-
-    while (stack.length > 0) {
-      const frame = stack.pop()!
-      if (!frame.expanded) {
-        const childFrames: Array<{ event: Record<string, unknown>; node: MutableAggregatedSpan; expanded: boolean }> = []
-        for (const childEvent of childrenByParent.get(frame.node.spanId) ?? []) {
-          const childId = childEvent.spanId as string
-          if (visitedSpanIds.has(childId)) continue
-          visitedSpanIds.add(childId)
-          const childNode = createNode(childEvent)
-          frame.node.children.push(childNode)
-          childFrames.push({ event: childEvent, node: childNode, expanded: false })
-        }
-        stack.push({ ...frame, expanded: true })
-        for (let index = childFrames.length - 1; index >= 0; index--) {
-          stack.push(childFrames[index]!)
-        }
-        continue
+    // Keep just node references. Reverse order visits each child before
+    // its parent without recursive calls or pairs of traversal frames.
+    const nodes = [root]
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i]!
+      const children = childrenByParent.get(node.spanId)
+      if (!children) continue
+      for (const child of children) {
+        const id = child.spanId as string
+        if (visitedSpanIds.has(id)) continue
+        visitedSpanIds.add(id)
+        const next = createNode(child)
+        node.children.push(next)
+        nodes.push(next)
       }
+    }
 
-      let startTime = frame.node.startTime
-      let endTime = frame.node.endTime
-      for (const child of frame.node.children) {
-        if (child.startTime < startTime) startTime = child.startTime
-        if (child.endTime > endTime) endTime = child.endTime
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const node = nodes[i]!
+      for (const child of node.children) {
+        if (child.startTime < node.startTime) node.startTime = child.startTime
+        if (child.endTime > node.endTime) node.endTime = child.endTime
       }
-      frame.node.startTime = startTime
-      frame.node.endTime = endTime
-      frame.node.duration = Math.max(frame.node.duration, endTime - startTime)
+      node.duration = Math.max(node.duration, node.endTime - node.startTime)
     }
 
     return root
@@ -824,15 +769,6 @@ export class TraceAggregator {
   private evictOldest(): void {
     const oldestTraceId = this.pending.keys().next().value
     if (oldestTraceId) {
-      const trace = this.pending.get(oldestTraceId)
-      if (trace?.quiescingTimer) {
-        clearTimeout(trace.quiescingTimer)
-        trace.quiescingTimer = null
-      }
-      if (trace?.deadlineTimer) {
-        clearTimeout(trace.deadlineTimer)
-        trace.deadlineTimer = null
-      }
       getLogger().debug('Evicting oldest pending trace due to buffer overflow', {
         traceId: oldestTraceId,
       })

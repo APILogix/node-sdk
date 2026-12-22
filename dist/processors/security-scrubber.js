@@ -8,6 +8,18 @@ const TRUNCATED = '[Truncated]';
 const MAX_SCRUB_NODES_PER_EVENT = 2_000;
 const MAX_SCRUB_COLLECTION_ITEMS = 500;
 const MAX_SCRUB_TOTAL_STRING_CHARS = 512 * 1024;
+const COMMON_TOKEN_WORDS = new Set([
+    'expired', 'invalid', 'missing', 'revoked', 'required', 'rejected',
+    'failed', 'not', 'found', 'cannot', 'could', 'should', 'would',
+    'error', 'format', 'length', 'expected', 'provided',
+]);
+const BEARER_TEST = /bearer/i;
+const BASIC_TEST = /basic/i;
+const SECRET_WORD_TEST = /(?:api[-_]?key|secret|password|token|auth)/i;
+const ALPHA_ONLY = /^[a-z]+$/i;
+const DIGIT_TEST = /\d/;
+const TIME_PATTERN = /^\d{1,2}:\d{2}:\d{2}$/;
+const MAC_PATTERN = /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i;
 function safeSlice(str, maxLen) {
     let len = Math.min(str.length, maxLen);
     if (len > 0 && len < str.length) {
@@ -160,9 +172,10 @@ export class SecurityScrubber {
             return event;
         try {
             const clone = { ...event };
+            const isTrace = event.type === 'trace';
             const budget = {
-                remainingNodes: event.type === 'trace' ? 50_000 : MAX_SCRUB_NODES_PER_EVENT,
-                remainingStringChars: MAX_SCRUB_TOTAL_STRING_CHARS,
+                remainingNodes: isTrace ? 250_000 : MAX_SCRUB_NODES_PER_EVENT,
+                remainingStringChars: isTrace ? 4 * 1024 * 1024 : MAX_SCRUB_TOTAL_STRING_CHARS,
             };
             const hasHeaderRules = this.scrubbingConfig.enabled && this.sensitiveHeaders.size > 0;
             const hasFieldRules = this.scrubbingConfig.enabled && this.sensitiveFields.size > 0;
@@ -200,8 +213,16 @@ export class SecurityScrubber {
                 try {
                     if (clone['type'] === 'trace' && key === 'rootSpan') {
                         clone[key] = mapSpanTree(value, node => {
-                            const { children: _children, ...fields } = node;
-                            return this.scrubValueWithBudget(fields, 0, new WeakSet(), budget, true);
+                            const fields = {};
+                            const isNullProto = Object.getPrototypeOf(node) === null;
+                            for (const nodeKey in node) {
+                                if (nodeKey === 'children' || (!isNullProto && !Object.prototype.hasOwnProperty.call(node, nodeKey)))
+                                    continue;
+                                if (SecurityScrubber.DANGEROUS_KEYS.has(nodeKey))
+                                    continue;
+                                fields[nodeKey] = node[nodeKey];
+                            }
+                            return this.scrubValueWithBudget(fields, 0, undefined, budget, true);
                         });
                     }
                     else {
@@ -313,31 +334,31 @@ export class SecurityScrubber {
                 const truncated = value.length > allowedChars;
                 let str = truncated ? safeSlice(value, allowedChars) : value;
                 budget.remainingStringChars -= str.length;
-                if (this.scrubbingConfig.enabled &&
-                    str.length >= 2 &&
-                    str.length <= 64 * 1024 &&
-                    ((str.startsWith('{') && str.endsWith('}') && str.includes(':')) ||
-                        (str.startsWith('[') && str.endsWith(']') && (str.includes(',') || str.includes('"') || /\d/.test(str))))) {
-                    try {
-                        const parsed = JSON.parse(str);
-                        if (typeof parsed === 'object' && parsed !== null) {
-                            return JSON.stringify(this.scrubValueWithBudget(parsed, depth + 1, seen, budget));
+                if (this.scrubbingConfig.enabled && str.length >= 2 && str.length <= 64 * 1024) {
+                    const c0 = str.charCodeAt(0);
+                    const cEnd = str.charCodeAt(str.length - 1);
+                    if ((c0 === 123 && cEnd === 125 && str.includes(':')) ||
+                        (c0 === 91 && cEnd === 93 && (str.includes(',') || str.includes('"') || DIGIT_TEST.test(str)))) {
+                        try {
+                            const parsed = JSON.parse(str);
+                            if (typeof parsed === 'object' && parsed !== null) {
+                                return JSON.stringify(this.scrubValueWithBudget(parsed, depth + 1, seen, budget));
+                            }
                         }
-                    }
-                    catch {
-                        // Not valid JSON, continue with string pattern scrubbing
+                        catch {
+                            // Not valid JSON, continue with string pattern scrubbing
+                        }
                     }
                 }
                 if (this.piiConfig.enabled) {
                     str = this.scrubPiiInString(str);
                 }
-                if (this.scrubbingConfig.enabled) {
-                    const lowerStr = str.toLowerCase();
-                    if (lowerStr.includes('bearer')) {
+                if (this.scrubbingConfig.enabled && str.length >= 3) {
+                    if (BEARER_TEST.test(str)) {
                         str = str.replace(/Bearer\s+[A-Za-z0-9_\-\.]+/gi, 'Bearer [Redacted]');
                         str = str.replace(/\b(bearer[-_]token|token[-_]bearer|bearer)[-_][A-Za-z0-9_\-\.]+\b/gi, '[Redacted]');
                     }
-                    if (lowerStr.includes('basic')) {
+                    if (BASIC_TEST.test(str)) {
                         str = str.replace(/Basic\s+[A-Za-z0-9+/=]{10,}/gi, 'Basic [Redacted]');
                     }
                     if (str.includes('eyJ')) {
@@ -349,11 +370,10 @@ export class SecurityScrubber {
                     if (str.includes('AKIA')) {
                         str = str.replace(/\b(AKIA[0-9A-Z]{16})\b/g, '[Redacted]');
                     }
-                    if (/(?:api[-_]?key|secret|password|token|auth)/i.test(str)) {
+                    if (SECRET_WORD_TEST.test(str)) {
                         str = str.replace(/\b(api[-_]?key|api[-_]?secret|access[-_]?token|refresh[-_]?token|client[-_]?secret|password|secret|token|authorization|x-api-key|x-auth-token)\s*([:=])\s*([^\s&,;"']+)/gi, '$1$2[Redacted]');
                         str = str.replace(/\b(token|secret|password|api[-_]?key)\s+([A-Za-z0-9_\-\.]{8,})/gi, (match, prefix, tokenVal) => {
-                            const commonWords = new Set(['expired', 'invalid', 'missing', 'revoked', 'required', 'rejected', 'failed', 'not', 'found', 'cannot', 'could', 'should', 'would', 'error', 'format', 'length', 'expected', 'provided']);
-                            if (commonWords.has(tokenVal.toLowerCase()) && /^[a-z]+$/i.test(tokenVal)) {
+                            if (COMMON_TOKEN_WORDS.has(tokenVal.toLowerCase()) && ALPHA_ONLY.test(tokenVal)) {
                                 return match;
                             }
                             return `${prefix} [Redacted]`;
@@ -390,18 +410,20 @@ export class SecurityScrubber {
                         result.push(TRUNCATED);
                     return result;
                 }
-                const result = Object.create(null);
+                const result = {};
                 let processed = 0;
                 let truncated = false;
-                for (const key in value) {
-                    if (!Object.prototype.hasOwnProperty.call(value, key))
+                const record = value;
+                const isNullProto = Object.getPrototypeOf(record) === null;
+                for (const key in record) {
+                    if (!isNullProto && !Object.prototype.hasOwnProperty.call(record, key))
                         continue;
                     if (processed >= MAX_SCRUB_COLLECTION_ITEMS || budget.remainingNodes <= 0) {
                         truncated = true;
                         break;
                     }
                     processed++;
-                    const v = value[key];
+                    const v = record[key];
                     if (SecurityScrubber.DANGEROUS_KEYS.has(key))
                         continue;
                     if (SYSTEM_ID_KEYS.has(key)) {
@@ -425,6 +447,16 @@ export class SecurityScrubber {
                     }
                     else if (this.isKeySensitive(key)) {
                         result[key] = REDACTED;
+                    }
+                    else if (v === null || typeof v === 'number' || typeof v === 'boolean' || v === undefined) {
+                        if (depth + 1 > this.maxDepth)
+                            result[key] = this.scrubbingConfig.enabled ? REDACTED : TRUNCATED;
+                        else if (budget.remainingNodes <= 0)
+                            result[key] = TRUNCATED;
+                        else {
+                            budget.remainingNodes--;
+                            result[key] = v;
+                        }
                     }
                     else {
                         result[key] = this.scrubValueWithBudget(v, depth + 1, seen, budget);
@@ -480,7 +512,7 @@ export class SecurityScrubber {
      */
     static DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
     scrubHeaders(headers, budget) {
-        const result = Object.create(null);
+        const result = {};
         let processed = 0;
         for (const key in headers) {
             if (!Object.prototype.hasOwnProperty.call(headers, key))
@@ -495,12 +527,12 @@ export class SecurityScrubber {
                 continue;
             result[key] = this.sensitiveHeaders.has(key.toLowerCase())
                 ? REDACTED
-                : this.scrubValueWithBudget(value, 0, new WeakSet(), budget);
+                : this.scrubValueWithBudget(value, 0, undefined, budget);
         }
         return result;
     }
     scrubQueryParams(query, budget) {
-        const result = Object.create(null);
+        const result = {};
         let processed = 0;
         for (const key in query) {
             if (!Object.prototype.hasOwnProperty.call(query, key))
@@ -515,11 +547,14 @@ export class SecurityScrubber {
                 continue;
             result[key] = this.sensitiveFields.has(key.toLowerCase())
                 ? REDACTED
-                : this.scrubValueWithBudget(value, 0, new WeakSet(), budget);
+                : this.scrubValueWithBudget(value, 0, undefined, budget);
         }
         return result;
     }
     scrubUrlQueryString(url) {
+        if (!url.includes('?') && !url.includes('@')) {
+            return this.piiConfig.enabled ? this.scrubPiiInString(url) : url;
+        }
         try {
             const parsed = new URL(url, 'http://localhost');
             let changed = false;
@@ -616,11 +651,37 @@ export class SecurityScrubber {
         });
     }
     scrubPiiInString(str) {
+        let digitCount = 0;
+        let colonCount = 0;
+        let hasAt = false;
+        let hasDot = false;
+        let hasBracket = false;
+        for (let i = 0; i < str.length; i++) {
+            const ch = str.charCodeAt(i);
+            if (ch >= 48 && ch <= 57) {
+                if (digitCount < 13)
+                    digitCount++;
+            }
+            else if (ch === 58) {
+                if (colonCount < 2)
+                    colonCount++;
+            }
+            else if (ch === 64) {
+                hasAt = true;
+            }
+            else if (ch === 46) {
+                hasDot = true;
+            }
+            else if (ch === 91) {
+                hasBracket = true;
+            }
+        }
+        if (digitCount < 4 && !hasAt && colonCount < 2)
+            return str;
         let result = str;
-        const hasDigits = /\d/.test(result);
-        if (hasDigits) {
+        if (digitCount > 0) {
             // Credit Card Primary Account Number (PAN) scrubbing with Luhn validation
-            if (this.piiConfig.maskCreditCards !== false) {
+            if (digitCount >= 13 && this.piiConfig.maskCreditCards !== false) {
                 result = result.replace(SecurityScrubber.CREDIT_CARD_PATTERN, (match) => {
                     const raw = match.replace(/[-\s]/g, '');
                     if (raw.length >= 13 && raw.length <= 19 && SecurityScrubber.isValidLuhn(raw)) {
@@ -630,38 +691,35 @@ export class SecurityScrubber {
                 });
             }
             // US Social Security Number (SSN) scrubbing
-            if (this.piiConfig.maskSSNs !== false) {
+            if (digitCount >= 9 && this.piiConfig.maskSSNs !== false) {
                 result = result.replace(SecurityScrubber.SSN_PATTERN, REDACTED);
             }
-            if (this.piiConfig.maskPhones) {
-                let digitCount = 0;
-                for (let i = 0; i < result.length && digitCount < 10; i++) {
-                    const ch = result.charCodeAt(i);
-                    if (ch >= 48 && ch <= 57)
-                        digitCount++;
-                }
-                if (digitCount >= 10) {
-                    result = result.replace(SecurityScrubber.PHONE_PATTERN, '[phone]');
-                }
+            if (digitCount >= 10 && this.piiConfig.maskPhones) {
+                result = result.replace(SecurityScrubber.PHONE_PATTERN, '[phone]');
             }
         }
-        if (this.piiConfig.maskEmails && result.includes('@')) {
+        if (hasAt && this.piiConfig.maskEmails) {
             result = result.replace(SecurityScrubber.EMAIL_PATTERN, '[email]');
         }
         if (this.piiConfig.maskIPs) {
-            if (result.includes(':')) {
-                result = result.replace(SecurityScrubber.BRACKETED_IPV6_PATTERN, (candidate, address) => isIP(address) === 6 ? '[ip]' : candidate);
+            if (colonCount >= 2) {
+                if (hasBracket) {
+                    result = result.replace(SecurityScrubber.BRACKETED_IPV6_PATTERN, (candidate, address) => isIP(address) === 6 ? '[ip]' : candidate);
+                }
                 result = result.replace(SecurityScrubber.IPV6_CANDIDATE_PATTERN, (candidate) => {
+                    const firstColon = candidate.indexOf(':');
+                    if (firstColon < 0 || candidate.indexOf(':', firstColon + 1) < 0)
+                        return candidate;
                     const address = candidate.includes('%') ? candidate.slice(0, candidate.indexOf('%')) : candidate;
                     // Colon-delimited times and MAC addresses are not treated as IPs,
                     // even where a permissive parser might consider them abbreviated IPv6.
-                    if (/^\d{1,2}:\d{2}:\d{2}$/.test(address) || /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(address)) {
+                    if (TIME_PATTERN.test(address) || MAC_PATTERN.test(address)) {
                         return candidate;
                     }
                     return isIP(address) === 6 ? '[ip]' : candidate;
                 });
             }
-            if (result.includes('.')) {
+            if (hasDot && digitCount >= 4) {
                 result = result.replace(SecurityScrubber.IPV4_PATTERN, '[ip]');
             }
         }

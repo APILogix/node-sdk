@@ -73,6 +73,8 @@ let signalHandlersRegistered = false;
 let sigTermHandler = null;
 let sigIntHandler = null;
 let exitPersistenceHandler = null;
+let beforeExitFlushHandler = null;
+let beforeExitFlushDone = false;
 let signalShutdownInFlight = false;
 let shuttingDown = false;
 let shutdownPromise = null;
@@ -118,6 +120,30 @@ export function registerExitPersistenceHandler() {
         }
     };
     process.on('exit', exitPersistenceHandler);
+}
+/**
+ * Flush queued telemetry once on `beforeExit` with a 2 s bounded timeout.
+ * Idempotent: repeated calls without reset are no-ops.
+ */
+export function registerBeforeExitFlushHandler() {
+    if (beforeExitFlushHandler)
+        return;
+    beforeExitFlushDone = false;
+    beforeExitFlushHandler = () => {
+        if (beforeExitFlushDone)
+            return;
+        beforeExitFlushDone = true;
+        void flush(2_000).catch(() => undefined);
+    };
+    process.on('beforeExit', beforeExitFlushHandler);
+}
+/** @internal */
+export function resetBeforeExitFlushHandler() {
+    if (beforeExitFlushHandler) {
+        process.removeListener('beforeExit', beforeExitFlushHandler);
+        beforeExitFlushHandler = null;
+    }
+    beforeExitFlushDone = false;
 }
 function resetExitPersistenceHandler() {
     if (!exitPersistenceHandler)
@@ -195,7 +221,7 @@ export async function flush(timeoutMs = 4_000) {
             clearTimeout(timer);
     }
 }
-async function flushWithinDeadline(deadline) {
+async function flushWithinDeadline(deadline, reason = 'other') {
     if (Date.now() >= deadline)
         return;
     for (const plugin of client.plugins) {
@@ -228,7 +254,7 @@ async function flushWithinDeadline(deadline) {
         return;
     const router = TransportRouter.getInstance();
     if (router) {
-        await router.flushAll(Math.max(0, deadline - Date.now()));
+        await router.flushAll(Math.max(0, deadline - Date.now()), reason);
     }
     await persistentStorage.flush();
 }
@@ -264,7 +290,7 @@ export async function emergencyFlush(timeoutMs = 2_000) {
             }
             const router = TransportRouter.getInstance();
             if (router) {
-                await router.flushAll(Math.max(0, deadline - Date.now()));
+                await router.flushAll(Math.max(0, deadline - Date.now()), 'shutdown');
             }
         })();
         await Promise.race([drainPromise, timeoutPromise]);
@@ -297,33 +323,26 @@ export function registerSignalHandlers() {
         return;
     const logger = getLogger();
     const handleSignal = async (signal) => {
-        // If the host application registered its own handler for this signal (graceful drain handler),
-        // allow the host to control process lifecycle. Evaluated dynamically at signal time.
-        if (process.listenerCount(signal) > 1) {
-            return;
-        }
-        const exitCode = 128 + (signal === 'SIGINT' ? 2 : 15);
         if (signalShutdownInFlight) {
-            logger.warn(`Received secondary ${signal} during active shutdown — forcing immediate exit`);
-            if (typeof process.exit === 'function') {
-                process.exit(exitCode);
-            }
+            logger.warn(`Received secondary ${signal} during active shutdown — ignoring duplicate`);
             return;
         }
         signalShutdownInFlight = true;
-        logger.info(`Received ${signal} — initiating graceful shutdown`);
-        // Enforce a hard maximum shutdown watchdog so deployments never hang
-        const signalBudget = resolveTimeout(undefined);
-        const watchdogTimer = setTimeout(() => {
-            logger.error(`Shutdown watchdog timed out after ${signal} — forcing exit`);
-            resetSignalHandlers();
-            if (typeof process.exit === 'function') {
-                process.exit(exitCode);
+        // Never override existing handlers and never call process.exit().
+        if (process.listenerCount(signal) > 1) {
+            try {
+                await flush(2_000);
             }
-        }, signalBudget + 1_000);
-        if (typeof watchdogTimer.unref === 'function') {
-            watchdogTimer.unref();
+            catch (err) {
+                logger.error('Flush failed after signal', { signal, error: err });
+            }
+            finally {
+                resetSignalHandlers();
+            }
+            return;
         }
+        logger.info(`Received ${signal} — initiating graceful shutdown`);
+        const signalBudget = resolveTimeout(undefined);
         try {
             await shutdown(signalBudget);
         }
@@ -331,16 +350,10 @@ export function registerSignalHandlers() {
             logger.error('Shutdown failed after signal', { signal, error: err });
         }
         finally {
-            clearTimeout(watchdogTimer);
-            const remainingListeners = process.listenerCount(signal);
             resetSignalHandlers();
-            // If the SDK was the only listener for this signal, Node won't exit by itself.
-            // We must exit with the standard 128 + signal code so container orchestrators (k8s/docker)
-            // see the clean shutdown immediately instead of hanging until SIGKILL.
-            if (remainingListeners <= 1) {
-                if (typeof process.exit === 'function') {
-                    process.exit(exitCode);
-                }
+            // Sole listener: re-raise so the OS default disposition / exit code (e.g. 143 for SIGTERM) is preserved.
+            if (process.listenerCount(signal) === 0) {
+                process.kill(process.pid, signal);
             }
         }
     };
@@ -499,7 +512,7 @@ async function runOrchestratedShutdown(stepErrors, deadline) {
     }, stepErrors);
     // 7. Flush transport queues — must run after pipeline drain so all
     //    deferred events have reached the transport router.
-    await runStep('transport.flush', () => flush(Math.max(0, deadline - Date.now())), stepErrors);
+    await runStep('transport.flush', () => withTimeout(flushWithinDeadline(deadline, 'shutdown'), Math.max(1, deadline - Date.now()), 'transport flush timed out'), stepErrors);
     // 8. Tear down user-registered plugins after their telemetry has flushed.
     await runStep('plugins.teardown', () => withTimeout(teardownPlugins(), SUBSYSTEM_STEP_TIMEOUT_MS, 'plugin teardown timed out'), stepErrors);
     // 9. Shut down the tracer provider (releases context manager + processors).
@@ -586,6 +599,7 @@ async function runUnconditionalCleanup(stepErrors, deadline) {
     runSync('runtime-metrics-subsystem.reset', () => RuntimeMetricsSubsystem.resetInstance(), stepErrors);
     runSync('session.reset', () => resetSessionManager(), stepErrors);
     runSync('signal-handlers.reset', () => resetSignalHandlers(), stepErrors);
+    runSync('before-exit-handler.reset', () => resetBeforeExitFlushHandler(), stepErrors);
     runSync('auto-instrumentations.reset', () => resetAutoInstrumentations(), stepErrors);
     // tenantGovernor is a module-level singleton (see tenant-isolation.ts).
     // Without an explicit reset here, a long-running process that re-inits

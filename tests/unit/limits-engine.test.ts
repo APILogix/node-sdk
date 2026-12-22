@@ -49,6 +49,14 @@ describe('LimitsEngine', () => {
   })
 
   describe('Attribute Limits', () => {
+    it('rechecks measured span bounds against the current count and length limits', () => {
+      assert.ok(engine.fitsSpanAttributes(10, 100))
+      assert.equal(engine.fitsSpanAttributes(11, 100), false)
+      assert.equal(engine.fitsSpanAttributes(10, 101), false)
+      LimitsEngine.initialize({ ...baseLimitsConfig, maxAttributeLength: 20 })
+      assert.equal(LimitsEngine.getInstance()!.fitsSpanAttributes(10, 100), false)
+    })
+
     it('should truncate excess attributes', () => {
       const event: any = { type: 'span', attributes: {} }
       for (let i = 0; i < 20; i++) {

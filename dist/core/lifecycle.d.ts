@@ -53,6 +53,13 @@ export declare function onBeforeShutdown(hook: () => Promise<void>): void;
  */
 export declare function registerExitPersistenceHandler(): void;
 /**
+ * Flush queued telemetry once on `beforeExit` with a 2 s bounded timeout.
+ * Idempotent: repeated calls without reset are no-ops.
+ */
+export declare function registerBeforeExitFlushHandler(): void;
+/** @internal */
+export declare function resetBeforeExitFlushHandler(): void;
+/**
  * Graceful shutdown — flushes telemetry, tears down subsystems, and resets
  * all global state so a subsequent init() starts from a clean slate.
  *

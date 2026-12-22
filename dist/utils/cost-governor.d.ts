@@ -17,6 +17,8 @@ export interface CostGovernorOptions {
     readonly maxActiveInstruments?: number;
     /** Bytes budget per minute. Default: 10MB */
     readonly bytesBudgetPerMinute?: number;
+    /** Minimum interval between bytes-budget exceeded warnings in ms. Default: 60000 */
+    readonly budgetWarnWindowMs?: number;
     /** Enable adaptive telemetry reduction when approaching budget. Default: true */
     readonly enableAdaptiveReduction?: boolean;
     /** Max duration of a single trace in milliseconds. Default: 300000 (5 minutes) */
@@ -39,6 +41,7 @@ export declare class CostGovernor {
     private maxSpansPerTrace;
     private readonly maxActiveInstruments;
     private readonly bytesBudgetPerMinute;
+    private readonly budgetWarnWindowMs;
     private readonly enableAdaptiveReduction;
     private maxTraceDurationMs;
     private readonly traceSpanCounts;
@@ -50,6 +53,9 @@ export declare class CostGovernor {
     private totalBytesSent;
     private totalSpansBlocked;
     private totalBudgetExceeded;
+    private hasWarnedBudget;
+    private lastBudgetWarnAt;
+    private suppressedBudgetWarns;
     private cleanupTimer;
     constructor(options?: CostGovernorOptions);
     /**

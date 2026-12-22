@@ -298,9 +298,14 @@ function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, la
 
   pendingPipelines.add(pending)
 
+  // Express requests already have a bounded, private snapshot, ID and start
+  // time. Reuse it without two more object spreads in ensureBaseFields.
+  const completeRequest = eventType === 'request' && candidateEvent.type === 'request' &&
+    typeof candidateEvent.timestamp === 'number' &&
+    !('__lynktraceInternal' in candidateEvent || '__pulseInternal' in candidateEvent)
   const schedule = internalTelemetry && eventType === 'span' ? queueMicrotask : setImmediate
   schedule(() => {
-    processAdmitted(candidateEvent as unknown as SDKEvent, eventId, normalizedAtCapture && !deferOwned, labels, deferOwned, bypassSpanSampling, priority).then(
+    processAdmitted(candidateEvent as unknown as SDKEvent, eventId, normalizedAtCapture && !deferOwned, labels, deferOwned || completeRequest, bypassSpanSampling, priority).then(
       result => {
         pendingPipelines.delete(pending)
         resolveProcessed(result)
@@ -372,6 +377,21 @@ export async function processEventAsync(rawEvent: SDKEvent | Event, assignedEven
 }
 
 function captureOwned(raw: Record<string, unknown>): Record<string, unknown> {
+  // Only the OTel processor creates these flat, scalar-only standalone
+  // snapshots. Keep a separate top-level record for context enrichment.
+  // The aggregate retains the original, including its private markers.
+  if (raw.type === 'span') {
+    return {
+      type: 'span', eventId: raw.eventId, spanId: raw.spanId, traceId: raw.traceId,
+      parentSpanId: raw.parentSpanId, parentIsRemote: raw.parentIsRemote,
+      name: raw.name, kind: raw.kind, startTime: raw.startTime, endTime: raw.endTime,
+      duration: raw.duration, exclusiveDuration: raw.exclusiveDuration,
+      status: raw.status, statusMessage: raw.statusMessage, attributes: raw.attributes,
+      isSampled: raw.isSampled, traceFlags: raw.traceFlags, events: raw.events, links: raw.links,
+      requestId: raw.requestId, sessionId: raw.sessionId, userId: raw.userId, tenantId: raw.tenantId,
+      timestamp: epochMs(),
+    }
+  }
   const { __pulseInternal, __lynktraceInternal, metadata, resource, ...fields } = raw
   fields.timestamp = epochMs()
   return fields
@@ -433,7 +453,8 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
     }
 
     const limitsEngineAsync = LimitsEngine.getInstance()
-    if (limitsEngineAsync) {
+    if (limitsEngineAsync && !(capturedOwned && labels && event.type === 'span' &&
+        !('tags' in event || 'context' in event) && fitsCurrentLimits(event.attributes, limitsEngineAsync))) {
       event = limitsEngineAsync.enforceAttributeLimits(event)
     }
 
@@ -927,7 +948,20 @@ function boundedTrace(root: unknown): boolean {
 
 // Only cache dictionaries from the SDK-owned standalone span. The aggregate
 // can reuse the same check by identity, never by a caller-controlled span ID.
-const validatedAttributes = new WeakSet<object>()
+const validatedAttributes = new WeakMap<object, { count: number; longest: number }>()
+
+// Called while copying the SDK's scalar OTel attributes. Identity is private
+// and the dictionary cannot change between admission and deferred processing.
+export function rememberSpanAttributes(attrs: object, count: number, longest: number): void {
+  validatedAttributes.set(Object.freeze(attrs), { count, longest })
+}
+
+function fitsCurrentLimits(attrs: unknown, engine: LimitsEngine): boolean {
+  if (!attrs || typeof attrs !== 'object') return false
+  const bounds = validatedAttributes.get(attrs)
+  return !!bounds && engine.fitsSpanAttributes(bounds.count, bounds.longest)
+}
+
 function boundedSpan(span: Record<string, unknown>, owned = false): boolean {
   const attrs = span.attributes as Record<string, unknown>
   if (typeof span.name !== 'string' || span.name.length > 256 ||
@@ -935,14 +969,16 @@ function boundedSpan(span: Record<string, unknown>, owned = false): boolean {
   if (!attrs || Object.getPrototypeOf(attrs) !== null) return false
   if (validatedAttributes.has(attrs)) return true
   let size = 0
+  let longest = 0
   let count = 0
   for (const key in attrs) {
     const value = attrs[key]
     if (++count > 100 || (typeof value !== 'number' && typeof value !== 'string' && typeof value !== 'boolean')) return false
     size += key.length + (typeof value === 'string' ? value.length : 8)
+    if (typeof value === 'string' && value.length > longest) longest = value.length
     if (size > 8192) return false
   }
-  if (owned) validatedAttributes.add(Object.freeze(attrs))
+  if (owned) rememberSpanAttributes(attrs, count, longest)
   return true
 }
 

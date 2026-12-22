@@ -35,12 +35,20 @@ export declare class TransportEventQueue {
     private nextTailSeq;
     private nextHeadSeq;
     private bufferedBytes;
+    private bufferedWireBytes;
+    private highWaterMark;
     private readonly onDrop;
     private dropped;
     constructor(options: TransportEventQueueOptions);
     enqueue(event: SDKEvent): boolean;
     /** Internal wire path. Use drain() when returning events to other consumers. */
     drainForSend(maxEvents: number): SDKEvent[];
+    /** Internal wire path capped by both event count and estimated buffered bytes. */
+    drainForSendByBytes(maxEvents: number, maxBytes: number): SDKEvent[];
+    getBufferedBytes(): number;
+    getBufferedWireBytes(): number;
+    hasCritical(): boolean;
+    getHighWaterMark(): number;
     drain(maxEvents: number, forSend?: boolean): SDKEvent[];
     /**
      * Requeue failed events at the front while preserving critical reserve.
@@ -54,5 +62,6 @@ export declare class TransportEventQueue {
     clear(): void;
     droppedCount(): number;
 }
+export declare function estimateWireBytes(event: SDKEvent): number;
 /** Conservative, traversal-bounded estimate used only for retained queue memory. */
 export declare function estimateEventBytes(event: SDKEvent): number;

@@ -3,7 +3,7 @@ import { sdkInitOptionsSchema } from '../types/config.js';
 import { client } from './client.js';
 import { SDKError } from './errors.js';
 import { BACKEND_BASE_URL, DEFAULT_REMOTE_CONFIG } from '../constants/defaults.js';
-import { waitForShutdownCompletion, registerSignalHandlers, registerExitPersistenceHandler, isSDKShuttingDown } from './lifecycle.js';
+import { waitForShutdownCompletion, registerSignalHandlers, registerExitPersistenceHandler, registerBeforeExitFlushHandler, isSDKShuttingDown } from './lifecycle.js';
 import { getLogger, setDebugMode, setLogLevel } from '../utils/logger.js';
 import { RemoteConfigClient } from './remote-config-client.js';
 import { validateApiKey } from './api-key.js';
@@ -591,6 +591,7 @@ export async function activateSDK(remoteClient, response, options, mode = 'cold_
         const persistedEvents = await persistedEventsPromise;
         if (cancelled())
             return undefined;
+        registerBeforeExitFlushHandler();
         registerExitPersistenceHandler();
         client.markInitialized();
         persistentStorage.watchVolume(events => replayBufferedEvents(events, transportRouter));

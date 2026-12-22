@@ -51,6 +51,17 @@ const LYNKTRACE_SCOPE_KEY = createContextKey('lynktrace-sdk-scope');
 const PULSE_SCOPE_KEY = createContextKey('pulse-sdk-scope');
 // ─── Scope Manager ──────────────────────────────────────────────────────────
 export class ScopeManager {
+    isEmpty() {
+        if (this.user)
+            return false;
+        for (const _key in this.tags)
+            return false;
+        for (const _key in this.extra)
+            return false;
+        for (const _key in this.contexts)
+            return false;
+        return true;
+    }
     user = null;
     tags = Object.create(null);
     extra = Object.create(null);
@@ -382,75 +393,113 @@ export function withScope(fn) {
  *   2. Active scope (withScope clone or global fallback)
  *   3. Event's own values (never overwritten)
  */
-export function applyScopeToEvent(event) {
+export function applyScopeToEvent(event, owned = false) {
     const ctx = getRequestContext();
     const scope = getActiveScope();
-    const enriched = { ...event };
+    const scopeEmpty = scope.isEmpty();
+    const enriched = owned ? event : { ...event };
+    if (scopeEmpty && !ctx?.userId && !ctx?.tags && !ctx?.extra)
+        return enriched;
     // User: context userId takes precedence, then active scope user
-    if (ctx?.userId && !enriched['user']) {
-        enriched['user'] = { id: ctx.userId };
-    }
-    else if (scope.getUser() && !enriched['user']) {
-        enriched['user'] = scope.getUser();
-    }
-    // Tags: merge active scope tags with context tags (context wins)
-    const mergedTags = { ...scope.getTags() };
-    let mergedTagCount = Object.keys(mergedTags).length;
-    if (ctx?.tags) {
-        let contextTagCount = 0;
-        for (const key in ctx.tags) {
-            if (!Object.prototype.hasOwnProperty.call(ctx.tags, key))
-                continue;
-            if (contextTagCount++ >= MAX_SCOPE_KEYS)
-                break;
-            const value = ctx.tags[key];
-            const exists = Object.prototype.hasOwnProperty.call(mergedTags, key);
-            if (typeof value === 'string' && isSafeKey(key) && (exists || mergedTagCount < MAX_SCOPE_KEYS)) {
-                mergedTags[key] = value.slice(0, MAX_SCOPE_TAG_LENGTH);
-                if (!exists)
-                    mergedTagCount++;
+    if (!enriched['user']) {
+        if (ctx?.userId) {
+            enriched['user'] = { id: ctx.userId };
+        }
+        else if (!scopeEmpty) {
+            const scopeUser = scope.getUser();
+            if (scopeUser) {
+                enriched['user'] = scopeUser;
             }
         }
     }
-    if (Object.keys(mergedTags).length > 0) {
+    // Tags: merge active scope tags with context tags (context wins)
+    let mergedTags;
+    let mergedTagCount = 0;
+    if (!scopeEmpty) {
+        const scopeTags = scope.getTags();
+        for (const key in scopeTags) {
+            if (!Object.prototype.hasOwnProperty.call(scopeTags, key))
+                continue;
+            if (mergedTags === undefined)
+                mergedTags = {};
+            mergedTags[key] = scopeTags[key];
+            mergedTagCount++;
+        }
+    }
+    const ctxTags = ctx?.tags;
+    if (ctxTags) {
+        let contextTagCount = 0;
+        for (const key in ctxTags) {
+            if (!Object.prototype.hasOwnProperty.call(ctxTags, key))
+                continue;
+            if (contextTagCount++ >= MAX_SCOPE_KEYS)
+                break;
+            const value = ctxTags[key];
+            if (typeof value === 'string' && isSafeKey(key)) {
+                const exists = mergedTags !== undefined && Object.prototype.hasOwnProperty.call(mergedTags, key);
+                if (exists || mergedTagCount < MAX_SCOPE_KEYS) {
+                    if (mergedTags === undefined)
+                        mergedTags = {};
+                    mergedTags[key] = value.length > MAX_SCOPE_TAG_LENGTH ? value.slice(0, MAX_SCOPE_TAG_LENGTH) : value;
+                    if (!exists)
+                        mergedTagCount++;
+                }
+            }
+        }
+    }
+    if (mergedTags !== undefined) {
         enriched['tags'] = mergedTags;
     }
     // Extra: merge active scope extra with context extra (context wins)
     // Enterprise guard: Functions and non-cloneable objects must NEVER leak into
     // event payloads (prevents DataCloneError during Worker serialization).
-    const mergedExtra = {};
-    let scopeExtraCount = 0;
-    const scopeExtras = scope.getExtras();
-    for (const key in scopeExtras) {
-        if (!Object.prototype.hasOwnProperty.call(scopeExtras, key))
-            continue;
-        if (scopeExtraCount++ >= MAX_SCOPE_EXTRAS)
-            break;
-        const value = scopeExtras[key];
-        if (typeof value !== 'function' && typeof value !== 'symbol') {
-            mergedExtra[key] = value;
-        }
-    }
-    if (ctx?.extra) {
-        let contextExtraCount = 0;
-        for (const key in ctx.extra) {
-            if (!Object.prototype.hasOwnProperty.call(ctx.extra, key))
+    let mergedExtra;
+    if (!scopeEmpty) {
+        let scopeExtraCount = 0;
+        const scopeExtras = scope.getExtras();
+        for (const key in scopeExtras) {
+            if (!Object.prototype.hasOwnProperty.call(scopeExtras, key))
                 continue;
-            if (contextExtraCount++ >= MAX_SCOPE_EXTRAS)
+            if (scopeExtraCount++ >= MAX_SCOPE_EXTRAS)
                 break;
-            const value = ctx.extra[key];
+            const value = scopeExtras[key];
             if (typeof value !== 'function' && typeof value !== 'symbol') {
+                if (mergedExtra === undefined)
+                    mergedExtra = {};
                 mergedExtra[key] = value;
             }
         }
     }
-    if (Object.keys(mergedExtra).length > 0) {
+    const ctxExtra = ctx?.extra;
+    if (ctxExtra) {
+        let contextExtraCount = 0;
+        for (const key in ctxExtra) {
+            if (!Object.prototype.hasOwnProperty.call(ctxExtra, key))
+                continue;
+            if (contextExtraCount++ >= MAX_SCOPE_EXTRAS)
+                break;
+            const value = ctxExtra[key];
+            if (typeof value !== 'function' && typeof value !== 'symbol') {
+                if (mergedExtra === undefined)
+                    mergedExtra = {};
+                mergedExtra[key] = value;
+            }
+        }
+    }
+    if (mergedExtra !== undefined) {
         enriched['extra'] = mergedExtra;
     }
     // Contexts: from active scope
-    const contexts = scope.getContext();
-    if (contexts && Object.keys(contexts).length > 0) {
-        enriched['contexts'] = contexts;
+    if (!scopeEmpty) {
+        const contexts = scope.getContext();
+        if (contexts) {
+            for (const key in contexts) {
+                if (Object.prototype.hasOwnProperty.call(contexts, key)) {
+                    enriched['contexts'] = contexts;
+                    break;
+                }
+            }
+        }
     }
     return enriched;
 }

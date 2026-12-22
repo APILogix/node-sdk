@@ -56,7 +56,7 @@ import { type EventReceipt } from './event-receipt.js';
  */
 export declare function enqueueEvent(rawEvent: SDKEvent | Event): EventReceipt;
 export declare function processTraceDocument(document: SDKEvent): boolean;
-export declare function processFinishedSpan(span: Record<string, unknown>): boolean;
+export declare function processFinishedSpan(span: Record<string, unknown>, bypassSpanSampling?: boolean): boolean;
 /**
  * Process and enqueue an event through the full pipeline.
  *

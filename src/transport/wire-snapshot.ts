@@ -94,7 +94,28 @@ export function assembleWire({ parts, envelope }: WireParts): string {
   return '{"events":[' + parts.join(',') + '],' + envelope.slice(1)
 }
 
+// Encode each already-scrubbed JSON fragment directly into the outgoing
+// buffer. Joining first creates a second batch-sized string and may widen
+// the entire batch for a single Unicode field.
+export function encodeWire(batch: WireParts): Buffer {
+  const { parts, envelope } = batch
+  if (parts.length < 2 || batch.chars < 8192) return Buffer.from(assembleWire(batch))
+  const start = '{"events":['
+  const end = '],' + envelope.slice(1)
+  let size = start.length + parts.length - 1 + Buffer.byteLength(end)
+  for (const part of parts) size += Buffer.byteLength(part)
+  const bytes = Buffer.allocUnsafe(size)
+  let offset = bytes.write(start)
+  for (let i = 0; i < parts.length; i++) {
+    if (i) bytes[offset++] = 44 // comma
+    offset += bytes.write(parts[i]!, offset)
+  }
+  offset += bytes.write(end, offset)
+  if (offset !== size) throw new Error('Incomplete batch encoding')
+  return bytes
+}
+
 export function encodeScrubbedBatch(events: readonly SDKEvent[], policy: SecurityScrubber, route: string, resource: object): Buffer | undefined {
   const prepared = prepareScrubbedBatch(events, policy, route, resource)
-  return prepared && Buffer.from(assembleWire(prepared))
+  return prepared && encodeWire(prepared)
 }

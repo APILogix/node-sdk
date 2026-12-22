@@ -18,6 +18,15 @@ var __copyProps = (to, from, except, desc) => {
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var transport_router_exports = {};
 __export(transport_router_exports, {
+  DEFAULT_MAX_BYTES_PER_SECOND: () => DEFAULT_MAX_BYTES_PER_SECOND,
+  DEFAULT_MAX_GLOBAL_POSTS_PER_SECOND: () => DEFAULT_MAX_GLOBAL_POSTS_PER_SECOND,
+  DEFAULT_MAX_POSTS_PER_ROUTE_PER_SECOND: () => DEFAULT_MAX_POSTS_PER_ROUTE_PER_SECOND,
+  DEFAULT_MAX_POSTS_PER_SECOND: () => DEFAULT_MAX_POSTS_PER_SECOND,
+  FATAL_MAX_POSTS_PER_WINDOW: () => FATAL_MAX_POSTS_PER_WINDOW,
+  FATAL_WINDOW_MS: () => FATAL_WINDOW_MS,
+  IMMEDIATE_ROUTES: () => IMMEDIATE_ROUTES,
+  MIN_FLUSH_INTERVAL_MS: () => MIN_FLUSH_INTERVAL_MS,
+  MIN_MAX_BATCH_BYTES: () => MIN_MAX_BATCH_BYTES,
   TransportRouter: () => TransportRouter
 });
 module.exports = __toCommonJS(transport_router_exports);
@@ -29,48 +38,121 @@ var import_route_registry = require("./route-registry.js");
 var import_transport_event_queue = require("./transport-event-queue.js");
 var import_api_key = require("../core/api-key.js");
 var import_serialization_pool = require("./serialization-pool.js");
+var import_limits = require("../constants/limits.js");
 function toQueuePriority(priority) {
   if (priority === "critical" || priority === "high") return "high";
   if (priority === "normal") return "normal";
   if (priority === "low") return "low";
   return void 0;
 }
-const MIN_BATCH_SIZE = Object.freeze({
+const IMMEDIATE_ROUTES = /* @__PURE__ */ new Set(["errors", "crons"]);
+const MIN_FLUSH_INTERVAL_MS = 1e3;
+const DEFAULT_MAX_BYTES_PER_SECOND = 10 * 1024 * 1024;
+const DEFAULT_MAX_POSTS_PER_ROUTE_PER_SECOND = 20;
+const DEFAULT_MAX_GLOBAL_POSTS_PER_SECOND = 50;
+const DEFAULT_MAX_POSTS_PER_SECOND = DEFAULT_MAX_POSTS_PER_ROUTE_PER_SECOND;
+const FATAL_MAX_POSTS_PER_WINDOW = 5;
+const FATAL_WINDOW_MS = 1e4;
+const MIN_MAX_BATCH_BYTES = 1048576;
+function emptyRouteCounts() {
+  return { errors: 0, events: 0, traces: 0, spans: 0, metrics: 0, logs: 0, profiles: 0, crons: 0, requests: 0 };
+}
+const MIN_BATCH_SIZE_FLOOR = Object.freeze({
   errors: 1,
-  events: 1,
-  traces: 10,
-  spans: 10,
-  metrics: 50,
-  logs: 10,
+  events: 10,
+  traces: 100,
+  spans: 100,
+  metrics: 100,
+  logs: 50,
   profiles: 1,
   crons: 1,
-  requests: 10
+  requests: 100
 });
+function emptyFlushReasons() {
+  return { size: 0, bytes: 0, timer: 0, shutdown: 0, immediate: 0, other: 0 };
+}
+function clampRouteConfig(route, batchSize, flushIntervalMs, maxPayloadBytes) {
+  const immediate = IMMEDIATE_ROUTES.has(route);
+  const clampReasons = [];
+  let resolvedBatchSize = Math.floor(batchSize);
+  const minFloor = MIN_BATCH_SIZE_FLOOR[route];
+  if (resolvedBatchSize < minFloor) {
+    resolvedBatchSize = minFloor;
+    clampReasons.push("batchSize_below_floor");
+  }
+  if (resolvedBatchSize > import_limits.SAFETY_CEILINGS.batchSize) {
+    resolvedBatchSize = import_limits.SAFETY_CEILINGS.batchSize;
+    clampReasons.push("batchSize_above_ceiling");
+  }
+  let resolvedFlushIntervalMs = Math.floor(flushIntervalMs);
+  if (!immediate && resolvedFlushIntervalMs < MIN_FLUSH_INTERVAL_MS) {
+    resolvedFlushIntervalMs = MIN_FLUSH_INTERVAL_MS;
+    clampReasons.push("flushIntervalMs_below_min");
+  }
+  if (resolvedFlushIntervalMs > import_limits.SAFETY_CEILINGS.flushIntervalMs) {
+    resolvedFlushIntervalMs = import_limits.SAFETY_CEILINGS.flushIntervalMs;
+    clampReasons.push("flushIntervalMs_above_ceiling");
+  }
+  const floorBytes = Math.min(import_limits.SAFETY_CEILINGS.maxPayloadSize - 1, MIN_MAX_BATCH_BYTES);
+  const scaledBytes = Math.floor(maxPayloadBytes * 0.9);
+  const maxBatchBytes = Math.min(import_limits.SAFETY_CEILINGS.maxPayloadSize - 1, Math.max(floorBytes, scaledBytes));
+  if (maxPayloadBytes <= maxBatchBytes) {
+    clampReasons.push("maxBatchBytes_raised_to_floor");
+  }
+  const effectiveMaxPayloadBytes = Math.min(import_limits.SAFETY_CEILINGS.maxPayloadSize, Math.max(maxPayloadBytes, maxBatchBytes + 1));
+  return {
+    route,
+    batchSize: resolvedBatchSize,
+    rawBatchSize: batchSize,
+    maxBatchBytes,
+    maxPayloadBytes: effectiveMaxPayloadBytes,
+    flushIntervalMs: resolvedFlushIntervalMs,
+    rawFlushIntervalMs: flushIntervalMs,
+    immediate,
+    clamped: clampReasons.length > 0,
+    clampReasons
+  };
+}
 class TransportRouter {
-  constructor(transportConfig, apiKey, fetchImpl, limitsConfig) {
+  constructor(transportConfig, apiKey, fetchImpl, limitsConfig, options) {
     this.transportConfig = transportConfig;
     this.apiKey = apiKey;
     this.fetchImpl = fetchImpl;
+    this.maxPostsPerRoutePerSecond = Math.max(1, Math.floor(options?.maxPostsPerRoutePerSecond ?? options?.maxPostsPerSecond ?? DEFAULT_MAX_POSTS_PER_ROUTE_PER_SECOND));
+    this.globalRateLimiter = new import_batch_manager.PostRateLimiter(options?.maxGlobalPostsPerSecond ?? DEFAULT_MAX_GLOBAL_POSTS_PER_SECOND, 1e3);
+    this.byteRateLimiter = new import_batch_manager.ByteRateLimiter(options?.maxBytesPerSecond ?? DEFAULT_MAX_BYTES_PER_SECOND, 1e3);
+    this.fatalRateLimiter = new import_batch_manager.PostRateLimiter(FATAL_MAX_POSTS_PER_WINDOW, FATAL_WINDOW_MS);
     const runtime = this.buildRuntime(transportConfig, limitsConfig);
     this.registry = runtime.registry;
     this.healthMonitor = runtime.healthMonitor;
     this.connectionManager = runtime.connectionManager;
     this.queues = runtime.queues;
     this.batchManagers = runtime.batchManagers;
+    this.resolvedRoutes = runtime.resolvedRoutes;
+    this.logResolvedConfigOnce();
   }
   transportConfig;
   apiKey;
   fetchImpl;
   static instance = null;
+  static clampWarnedKeys = /* @__PURE__ */ new Set();
+  static lastResolvedConfigLogKey = null;
   registry;
   connectionManager;
   healthMonitor;
   batchManagers;
   queues;
+  resolvedRoutes;
+  maxPostsPerRoutePerSecond;
+  routeRateLimiters = /* @__PURE__ */ new Map();
+  globalRateLimiter;
+  byteRateLimiter;
+  fatalRateLimiter;
   reconfiguration = Promise.resolve();
   disabled = false;
   destroyed = false;
   dropped = [];
+  droppedByRoute = emptyRouteCounts();
   dropLogCount = 0;
   /**
    * Initialize the singleton transport router.
@@ -83,7 +165,7 @@ class TransportRouter {
    * NOTE: This method is async because shutdown drains in-flight batches.
    * Callers must await the returned promise before sending events.
    */
-  static async initialize(config, apiKey, fetchImpl, limitsConfig) {
+  static async initialize(config, apiKey, fetchImpl, limitsConfig, options) {
     (0, import_api_key.validateApiKey)(apiKey);
     if (!limitsConfig) {
       throw new import_route_registry.TransportConfigurationError("Complete limits config is required");
@@ -98,7 +180,7 @@ class TransportRouter {
       TransportRouter.instance = null;
     }
     import_serialization_pool.SerializationPool.initialize(1);
-    const router = new TransportRouter(config, apiKey, fetchImpl ?? fetch, limitsConfig);
+    const router = new TransportRouter(config, apiKey, fetchImpl ?? fetch, limitsConfig, options);
     router.sendBatch(residual);
     TransportRouter.instance = router;
     return router;
@@ -182,6 +264,8 @@ class TransportRouter {
       this.healthMonitor = candidate.healthMonitor;
       this.batchManagers = candidate.batchManagers;
       this.queues = candidate.queues;
+      this.resolvedRoutes = candidate.resolvedRoutes;
+      this.logResolvedConfigOnce();
       const shutdownResults = await Promise.allSettled(
         [...oldManagers.values()].map((manager) => manager.shutdown())
       );
@@ -239,25 +323,50 @@ class TransportRouter {
     };
   }
   getDebugState() {
-    const inFlightSends = { errors: 0, events: 0, traces: 0, spans: 0, metrics: 0, logs: 0, profiles: 0, crons: 0, requests: 0 };
-    const queuedEvents = { errors: 0, events: 0, traces: 0, spans: 0, metrics: 0, logs: 0, profiles: 0, crons: 0, requests: 0 };
-    const batchedEvents = { errors: 0, events: 0, traces: 0, spans: 0, metrics: 0, logs: 0, profiles: 0, crons: 0, requests: 0 };
+    const inFlightSends = emptyRouteCounts();
+    const queuedEvents = emptyRouteCounts();
+    const batchedEvents = emptyRouteCounts();
+    const queueHighWaterMark = emptyRouteCounts();
+    const rateLimitDeferrals = emptyRouteCounts();
+    const flushReasons = {
+      errors: emptyFlushReasons(),
+      events: emptyFlushReasons(),
+      traces: emptyFlushReasons(),
+      spans: emptyFlushReasons(),
+      metrics: emptyFlushReasons(),
+      logs: emptyFlushReasons(),
+      profiles: emptyFlushReasons(),
+      crons: emptyFlushReasons(),
+      requests: emptyFlushReasons()
+    };
     for (const route of this.registry.routes()) {
       const stats = this.batchManagers.get(route)?.stats();
       inFlightSends[route] = stats?.inFlightSends ?? 0;
       queuedEvents[route] = stats?.queuedEvents ?? 0;
       batchedEvents[route] = stats?.batchedEvents ?? 0;
+      queueHighWaterMark[route] = stats?.queueHighWaterMark ?? 0;
+      rateLimitDeferrals[route] = stats?.rateLimitDeferrals ?? 0;
+      if (stats?.flushReasons) flushReasons[route] = { ...stats.flushReasons };
     }
     return {
       inFlightSends,
       queuedEvents,
       batchedEvents,
-      droppedEvents: [...this.dropped]
+      droppedEvents: [...this.dropped],
+      droppedByRoute: { ...this.droppedByRoute },
+      queueHighWaterMark,
+      rateLimitDeferrals,
+      flushReasons,
+      resolvedRoutes: { ...this.resolvedRoutes },
+      maxBytesPerSecond: this.byteRateLimiter.maxBytesPerWindow,
+      maxPostsPerSecond: this.maxPostsPerRoutePerSecond,
+      maxPostsPerRoutePerSecond: this.maxPostsPerRoutePerSecond,
+      maxGlobalPostsPerSecond: this.globalRateLimiter.maxPostsPerWindow
     };
   }
-  async flushAll(timeoutMs = 4e3) {
+  async flushAll(timeoutMs = 4e3, reason = "other") {
     await this.reconfiguration;
-    await Promise.allSettled([...this.batchManagers.values()].map((manager) => manager.flush(timeoutMs)));
+    await Promise.allSettled([...this.batchManagers.values()].map((manager) => manager.flush(timeoutMs, reason)));
   }
   /**
    * Drain every per-route queue and return the residual events.
@@ -341,17 +450,38 @@ class TransportRouter {
     const connectionManager = this.createConnectionManager(config);
     const queues = /* @__PURE__ */ new Map();
     const batchManagers = /* @__PURE__ */ new Map();
+    const resolvedRoutes = {};
     const overflowStrategy = config.queue.overflowStrategy;
     for (const route of registry.routes()) {
       const routeRemote = config.routes[route];
       const priority = toQueuePriority(routeRemote.priority);
       if (!priority) throw new import_route_registry.TransportConfigurationError("Route priority is invalid", { route });
       const maxSize = config.queue.maxSize;
+      const resolved = clampRouteConfig(route, routeRemote.batchSize, routeRemote.flushIntervalMs, limits.maxPayloadSize);
+      resolvedRoutes[route] = resolved;
+      if (resolved.clamped) {
+        const warnKey = `${route}:${resolved.rawBatchSize}:${resolved.rawFlushIntervalMs}:${resolved.batchSize}:${resolved.flushIntervalMs}`;
+        if (!TransportRouter.clampWarnedKeys.has(warnKey)) {
+          TransportRouter.clampWarnedKeys.add(warnKey);
+          (0, import_logger.getLogger)().warn("[TransportRouter] Clamped out-of-range transport config", {
+            route,
+            rawBatchSize: resolved.rawBatchSize,
+            batchSize: resolved.batchSize,
+            rawFlushIntervalMs: resolved.rawFlushIntervalMs,
+            flushIntervalMs: resolved.flushIntervalMs,
+            maxBatchBytes: resolved.maxBatchBytes,
+            maxPayloadBytes: resolved.maxPayloadBytes,
+            reasons: resolved.clampReasons
+          });
+        }
+      }
       const effectiveCompression = route === "crons" ? "none" : "gzip";
       (0, import_logger.getLogger)().debug("[TransportRouter] Configured route", {
         route,
-        batchSize: routeRemote.batchSize,
-        flushIntervalMs: routeRemote.flushIntervalMs,
+        batchSize: resolved.batchSize,
+        flushIntervalMs: resolved.flushIntervalMs,
+        maxBatchBytes: resolved.maxBatchBytes,
+        immediate: resolved.immediate,
         timeoutMs: routeRemote.timeoutMs,
         configuredCompression: routeRemote.compression,
         effectiveCompression,
@@ -365,6 +495,11 @@ class TransportRouter {
         overflowStrategy,
         onDrop: (info) => this.recordDrop(info)
       });
+      let routeLimiter = this.routeRateLimiters.get(route);
+      if (!routeLimiter) {
+        routeLimiter = new import_batch_manager.PostRateLimiter(this.maxPostsPerRoutePerSecond, 1e3);
+        this.routeRateLimiters.set(route, routeLimiter);
+      }
       const manager = new import_batch_manager.BatchManager({
         route,
         definition: registry.get(route),
@@ -372,10 +507,16 @@ class TransportRouter {
         queue,
         connectionManager,
         healthMonitor,
-        maxBatchSize: routeRemote.batchSize,
-        minBatchSize: Math.min(MIN_BATCH_SIZE[route], routeRemote.batchSize),
-        maxWaitTimeMs: routeRemote.flushIntervalMs,
-        maxPayloadBytes: limits.maxPayloadSize,
+        maxBatchSize: resolved.batchSize,
+        maxBatchBytes: resolved.maxBatchBytes,
+        maxWaitTimeMs: resolved.flushIntervalMs,
+        maxPayloadBytes: resolved.maxPayloadBytes,
+        immediate: resolved.immediate,
+        postRateLimiter: routeLimiter,
+        globalRateLimiter: this.globalRateLimiter,
+        byteRateLimiter: this.byteRateLimiter,
+        maxDeferredBatchSize: import_limits.SAFETY_CEILINGS.batchSize,
+        ...route === "errors" ? { fatalRateLimiter: this.fatalRateLimiter } : {},
         socketTimeoutMs: routeRemote.timeoutMs,
         compression: effectiveCompression,
         keepAlive: config.keepAlive,
@@ -386,7 +527,37 @@ class TransportRouter {
       queues.set(route, queue);
       batchManagers.set(route, manager);
     }
-    return { registry, healthMonitor, connectionManager, queues, batchManagers };
+    return { registry, healthMonitor, connectionManager, queues, batchManagers, resolvedRoutes };
+  }
+  logResolvedConfigOnce() {
+    const summary = Object.fromEntries(
+      Object.entries(this.resolvedRoutes).map(([route, cfg]) => [
+        route,
+        {
+          batchSize: cfg.batchSize,
+          flushIntervalMs: cfg.flushIntervalMs,
+          maxBatchBytes: cfg.maxBatchBytes,
+          immediate: cfg.immediate,
+          ...cfg.clamped ? { clamped: true, rawBatchSize: cfg.rawBatchSize, rawFlushIntervalMs: cfg.rawFlushIntervalMs } : {}
+        }
+      ])
+    );
+    const key = JSON.stringify({
+      maxBytesPerSecond: this.byteRateLimiter.maxBytesPerWindow,
+      maxPostsPerRoutePerSecond: this.maxPostsPerRoutePerSecond,
+      maxGlobalPostsPerSecond: this.globalRateLimiter.maxPostsPerWindow,
+      summary
+    });
+    if (TransportRouter.lastResolvedConfigLogKey === key) return;
+    TransportRouter.lastResolvedConfigLogKey = key;
+    (0, import_logger.getLogger)().info("[TransportRouter] Resolved transport config", {
+      maxBytesPerSecond: this.byteRateLimiter.maxBytesPerWindow,
+      maxPostsPerSecond: this.maxPostsPerRoutePerSecond,
+      maxPostsPerRoutePerSecond: this.maxPostsPerRoutePerSecond,
+      maxGlobalPostsPerSecond: this.globalRateLimiter.maxPostsPerWindow,
+      fatalCap: { maxPosts: FATAL_MAX_POSTS_PER_WINDOW, windowMs: FATAL_WINDOW_MS },
+      routes: summary
+    });
   }
   createConnectionManager(config) {
     const requested = config.connections.maxConnectionsPerRoute;
@@ -426,6 +597,7 @@ class TransportRouter {
     };
   }
   recordDrop(info) {
+    this.droppedByRoute[info.route] = (this.droppedByRoute[info.route] ?? 0) + info.count;
     this.dropped.push(info);
     if (this.dropped.length > 500) this.dropped.shift();
     this.dropLogCount++;
@@ -445,10 +617,22 @@ function createEmptyStats(route) {
     totalFailed: 0,
     totalRetries: 0,
     totalRequests: 0,
-    avgBatchSize: 0
+    avgBatchSize: 0,
+    flushReasons: emptyFlushReasons(),
+    queueHighWaterMark: 0,
+    rateLimitDeferrals: 0
   };
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
+  DEFAULT_MAX_BYTES_PER_SECOND,
+  DEFAULT_MAX_GLOBAL_POSTS_PER_SECOND,
+  DEFAULT_MAX_POSTS_PER_ROUTE_PER_SECOND,
+  DEFAULT_MAX_POSTS_PER_SECOND,
+  FATAL_MAX_POSTS_PER_WINDOW,
+  FATAL_WINDOW_MS,
+  IMMEDIATE_ROUTES,
+  MIN_FLUSH_INTERVAL_MS,
+  MIN_MAX_BATCH_BYTES,
   TransportRouter
 });

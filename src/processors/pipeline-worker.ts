@@ -1,4 +1,4 @@
-import { parentPort } from 'node:worker_threads'
+import { parentPort, workerData, type MessagePort } from 'node:worker_threads'
 import { normalizeEvent } from './normalizer.js'
 import { SecurityScrubber } from './security-scrubber.js'
 import type { SDKEvent, EventMetadata } from '../types/event.js'
@@ -14,6 +14,8 @@ export interface PipelineBatch {
 // Messages on one port are FIFO. A replacement worker always receives
 // configuration in its first batch. Never share a scrubber across revisions.
 let current: { policy: SecurityScrubber; metadata: EventMetadata } | undefined
+const encoder = new TextEncoder()
+const replies: MessagePort | null = workerData?.replies ?? parentPort
 parentPort?.on('message', ({ id, config, events, labels }: PipelineBatch) => {
   if (config) current = { policy: SecurityScrubber.createIsolated(config.privacy), metadata: config.metadata }
   if (!current) throw new Error('Missing pipeline worker configuration')
@@ -28,5 +30,14 @@ parentPort?.on('message', ({ id, config, events, labels }: PipelineBatch) => {
       return null
     }
   })
-  parentPort!.postMessage({ id, results })
+  // Avoid copying large serialized replies through the structured cloner.
+  // JSON escapes literal newlines. An empty line denotes local fallback.
+  let length = 0
+  for (const result of results) length += result?.length ?? 0
+  if (length >= 65536) {
+    const bytes = encoder.encode(results.join('\n'))
+    replies!.postMessage({ id, bytes }, [bytes.buffer])
+  } else {
+    replies!.postMessage({ id, results })
+  }
 })

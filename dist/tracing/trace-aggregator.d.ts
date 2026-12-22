@@ -125,6 +125,8 @@ export declare class TraceAggregator {
     private readonly finalizedOrder;
     private readonly maxFinalizedHistory;
     private bufferedSpanCount;
+    private lateSpansEmitted;
+    private truncatedSpans;
     private readonly maxPendingTraces;
     private readonly orphanTimeoutMs;
     private readonly sweepIntervalMs;
@@ -186,7 +188,7 @@ export declare class TraceAggregator {
      *
      * @param spanEvent - The flat span event from PipelineSpanExporter
      */
-    addSpan(spanEvent: Record<string, unknown>, endImmediatelyFollows?: boolean): void;
+    addSpan(spanEvent: Record<string, unknown>, endImmediatelyFollows?: boolean): 'buffered' | 'late' | 'ignored';
     /**
      * Called by the exporter at the end of a batch process.
      * Ensures the trace is evaluated within the grace period if root has ended.
@@ -206,6 +208,13 @@ export declare class TraceAggregator {
      * Get the number of pending traces in the buffer.
      */
     get pendingCount(): number;
+    recordLateSpanEmitted(): void;
+    recordTruncatedSpan(): void;
+    getCounters(): {
+        lateSpansEmitted: number;
+        truncatedSpans: number;
+    };
+    resetCounters(): void;
     /**
      * Get the current state of a trace.
      */
@@ -233,6 +242,10 @@ export declare class TraceAggregator {
  * Get or create the singleton TraceAggregator instance.
  */
 export declare function getTraceAggregator(config?: TraceAggregatorConfig): TraceAggregator;
+export declare function getTraceAggregatorCounters(): {
+    lateSpansEmitted: number;
+    truncatedSpans: number;
+};
 /**
  * Reset the singleton (for shutdown/reinit).
  */

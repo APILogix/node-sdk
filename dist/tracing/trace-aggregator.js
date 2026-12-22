@@ -38,6 +38,7 @@
  */
 import { getLogger } from '../utils/logger.js';
 import { processEvent, processTraceDocument } from '../core/event-pipeline.js';
+import { SamplingEngine } from '../core/sampling-engine.js';
 import { spanDurationTracker } from './span-duration.js';
 import { generateId } from '../utils/uuid.js';
 const MAX_TOTAL_BUFFERED_SPANS = 10_000;
@@ -48,6 +49,8 @@ export class TraceAggregator {
     finalizedOrder = [];
     maxFinalizedHistory = 10_000;
     bufferedSpanCount = 0;
+    lateSpansEmitted = 0;
+    truncatedSpans = 0;
     maxPendingTraces;
     orphanTimeoutMs;
     sweepIntervalMs;
@@ -266,15 +269,15 @@ export class TraceAggregator {
         const spanId = spanEvent.spanId;
         const parentSpanId = spanEvent.parentSpanId;
         if (!traceId || !spanId)
-            return;
-        // Protection: No trace resurrection!
+            return 'ignored';
+        // Protection: No trace resurrection! Caller emits late span standalone.
         if (this.finalizedTraces.has(traceId)) {
-            getLogger().debug('Late span arrived after trace finalized — dropping to prevent resurrection', {
+            getLogger().debug('Late span arrived after trace finalized — bypassing aggregation to prevent resurrection', {
                 traceId,
                 spanId,
                 spanName: spanEvent.name,
             });
-            return;
+            return 'late';
         }
         let trace = this.pending.get(traceId);
         if (!trace?.spans.has(spanId) && this.bufferedSpanCount >= MAX_TOTAL_BUFFERED_SPANS) {
@@ -291,7 +294,7 @@ export class TraceAggregator {
         if (endImmediatelyFollows) {
             if (!parentSpanId || spanEvent.parentIsRemote === true)
                 trace.rootSpan = spanEvent;
-            return;
+            return 'buffered';
         }
         trace.lastActivityAt = Date.now();
         // Root span detection (in-process root or remote-parent entry span)
@@ -318,6 +321,7 @@ export class TraceAggregator {
             }, this.gracePeriodMs);
             trace.quiescingTimer.unref?.();
         }
+        return 'buffered';
     }
     /**
      * Called by the exporter at the end of a batch process.
@@ -359,6 +363,22 @@ export class TraceAggregator {
      */
     get pendingCount() {
         return this.pending.size;
+    }
+    recordLateSpanEmitted() {
+        this.lateSpansEmitted++;
+    }
+    recordTruncatedSpan() {
+        this.truncatedSpans++;
+    }
+    getCounters() {
+        return {
+            lateSpansEmitted: this.lateSpansEmitted,
+            truncatedSpans: this.truncatedSpans,
+        };
+    }
+    resetCounters() {
+        this.lateSpansEmitted = 0;
+        this.truncatedSpans = 0;
     }
     /**
      * Get the current state of a trace.
@@ -525,8 +545,8 @@ export class TraceAggregator {
                 __pulseInternal: true,
             };
             // If this trace was unsampled at head time but promoted by tail-sampling,
-            // also emit the individual spans marked with tailSampled so they pass pipeline checks.
-            if (isTailPromoted) {
+            // also emit the individual spans marked with tailSampled only when standalone spans are enabled.
+            if (isTailPromoted && !SamplingEngine.getInstance()?.standaloneSpansDisabled()) {
                 for (const span of spans) {
                     try {
                         const spanToEmit = { ...span, tailSampled: true, __lynktraceInternal: true, __pulseInternal: true };
@@ -663,6 +683,9 @@ export function getTraceAggregator(config) {
         instance = new TraceAggregator(config);
     }
     return instance;
+}
+export function getTraceAggregatorCounters() {
+    return instance ? instance.getCounters() : { lateSpansEmitted: 0, truncatedSpans: 0 };
 }
 /**
  * Reset the singleton (for shutdown/reinit).

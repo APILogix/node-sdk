@@ -28,6 +28,7 @@ class CostGovernor {
   maxSpansPerTrace;
   maxActiveInstruments;
   bytesBudgetPerMinute;
+  budgetWarnWindowMs;
   enableAdaptiveReduction;
   maxTraceDurationMs;
   // Span tracking per trace: Map<traceId, spanCount>
@@ -42,12 +43,16 @@ class CostGovernor {
   totalBytesSent = 0;
   totalSpansBlocked = 0;
   totalBudgetExceeded = 0;
+  hasWarnedBudget = false;
+  lastBudgetWarnAt = 0;
+  suppressedBudgetWarns = 0;
   // Cleanup timer
   cleanupTimer = null;
   constructor(options = {}) {
     this.maxSpansPerTrace = options.maxSpansPerTrace ?? 1e3;
     this.maxActiveInstruments = options.maxActiveInstruments ?? 200;
     this.bytesBudgetPerMinute = options.bytesBudgetPerMinute ?? 10 * 1024 * 1024;
+    this.budgetWarnWindowMs = Math.max(0, options.budgetWarnWindowMs ?? 6e4);
     this.enableAdaptiveReduction = options.enableAdaptiveReduction ?? true;
     this.maxTraceDurationMs = options.maxTraceDurationMs ?? 3e5;
   }
@@ -79,6 +84,9 @@ class CostGovernor {
     this.totalBytesSent = 0;
     this.totalSpansBlocked = 0;
     this.totalBudgetExceeded = 0;
+    this.hasWarnedBudget = false;
+    this.lastBudgetWarnAt = 0;
+    this.suppressedBudgetWarns = 0;
   }
   /**
    * Check if a new span can be created for the given trace.
@@ -134,10 +142,18 @@ class CostGovernor {
     this.totalBytesSent += bytes;
     if (this.runningWindowBytes > this.bytesBudgetPerMinute) {
       this.totalBudgetExceeded++;
-      if (this.totalBudgetExceeded % 10 === 1) {
+      const now = (0, import_time.epochMs)();
+      if (!this.hasWarnedBudget || now - this.lastBudgetWarnAt >= this.budgetWarnWindowMs) {
         (0, import_logger.getLogger)().warn("Telemetry bytes budget exceeded", {
-          utilization: this.bytesBudgetPerMinute > 0 ? Math.round(this.runningWindowBytes / this.bytesBudgetPerMinute * 100) / 100 : 0
+          utilization: this.bytesBudgetPerMinute > 0 ? Math.round(this.runningWindowBytes / this.bytesBudgetPerMinute * 100) / 100 : 0,
+          suppressed: this.suppressedBudgetWarns,
+          windowMs: this.budgetWarnWindowMs
         });
+        this.hasWarnedBudget = true;
+        this.lastBudgetWarnAt = now;
+        this.suppressedBudgetWarns = 0;
+      } else {
+        this.suppressedBudgetWarns++;
       }
     }
   }

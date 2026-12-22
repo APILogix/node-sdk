@@ -25,9 +25,7 @@ export const PULSE_CONTEXT_ATTRIBUTES = {
  * Get the current request context, or undefined if outside a context scope.
  */
 export function getRequestContext() {
-    return contextStorage.getStore()
-        ?? otelContext.active().getValue(CONTEXT_STORE_KEY)
-        ?? otelContext.active().getValue(LEGACY_CONTEXT_STORE_KEY);
+    return contextStorage.getStore() ?? getRequestContextFromOtelContext();
 }
 export function getRequestContextFromOtelContext(ctx = otelContext.active()) {
     return ctx.getValue(CONTEXT_STORE_KEY)

@@ -500,33 +500,67 @@ export async function prepareBootstrap(cancelled) {
     adaptersLoaded = true;
     return true;
 }
-function isModuleAlreadyInstrumented(name) {
+const LYNKTRACE_INSTRUMENTED = Symbol.for('lynktrace.instrumented');
+const instrumentedTargets = new Set();
+function getMarkerTargets(name) {
+    const targets = [];
     try {
         if (name === 'http') {
             const httpMod = _req('node:http');
             const httpsMod = _req('node:https');
-            return Boolean(httpMod?.request?.__wrapped || httpMod?.get?.__wrapped || httpsMod?.request?.__wrapped);
+            if (httpMod && typeof httpMod === 'object')
+                targets.push(httpMod);
+            if (httpsMod && typeof httpsMod === 'object')
+                targets.push(httpsMod);
         }
-        if (name === 'undici') {
+        else if (name === 'express' && typeof require !== 'undefined' && require.cache) {
+            const expPath = Object.keys(require.cache).find(k => k.replace(/\\/g, '/').includes('express/lib/application.js'));
+            const app = expPath ? require.cache[expPath]?.exports : undefined;
+            if (app && typeof app === 'object')
+                targets.push(app);
+        }
+        else if (name === 'undici') {
+            const dc = _req('node:diagnostics_channel');
+            const ch = dc?.channel?.('undici:request:create');
+            if (ch && typeof ch === 'object')
+                targets.push(ch);
+        }
+    }
+    catch { }
+    return targets;
+}
+function markModuleInstrumented(name) {
+    for (const target of getMarkerTargets(name)) {
+        try {
+            ;
+            target[LYNKTRACE_INSTRUMENTED] = true;
+            instrumentedTargets.add(target);
+        }
+        catch { }
+    }
+}
+function clearInstrumentedMarkers() {
+    for (const target of instrumentedTargets) {
+        try {
+            delete target[LYNKTRACE_INSTRUMENTED];
+        }
+        catch { }
+    }
+    instrumentedTargets.clear();
+    // Also clear module targets in case another instance marked them via Symbol.for
+    for (const name of ['http', 'express', 'undici']) {
+        for (const target of getMarkerTargets(name)) {
             try {
-                const dc = _req('node:diagnostics_channel');
-                if (dc?.channel && dc.channel('undici:request:create')?.hasSubscribers) {
-                    return true;
-                }
+                delete target[LYNKTRACE_INSTRUMENTED];
             }
             catch { }
-            return false;
         }
-        if (name === 'express') {
-            if (typeof require !== 'undefined' && require.cache) {
-                const expPath = Object.keys(require.cache).find(k => k.replace(/\\/g, '/').includes('express/lib/application.js'));
-                if (expPath) {
-                    const app = require.cache[expPath]?.exports;
-                    if (app?.use?.__wrapped || app?.handle?.__wrapped)
-                        return true;
-                }
-            }
-            return false;
+    }
+}
+function isModuleAlreadyInstrumented(name) {
+    try {
+        if (name === 'http' || name === 'express' || name === 'undici') {
+            return getMarkerTargets(name).some(target => Boolean(target[LYNKTRACE_INSTRUMENTED]));
         }
     }
     catch { }
@@ -840,13 +874,17 @@ export function registerAutoInstrumentations() {
         }
         try {
             const inst = factory();
-            if (inst)
+            if (inst) {
                 registry[name] = inst;
+                markModuleInstrumented(name);
+            }
             else {
                 const stop = deferModuleInstrumentation(name, factory, () => { });
                 g[TEARDOWN_REGISTRY].push(stop);
-                if (stop.isEnabled)
+                if (stop.isEnabled) {
                     registry[name] = stop;
+                    markModuleInstrumented(name);
+                }
             }
         }
         catch (err) {
@@ -1059,13 +1097,17 @@ export function registerBootstrapAutoInstrumentations() {
             }
             try {
                 const inst = factory();
-                if (inst)
+                if (inst) {
                     registry[name] = inst;
+                    markModuleInstrumented(name);
+                }
                 else {
                     const stop = deferModuleInstrumentation(name, factory, () => { });
                     g[TEARDOWN_REGISTRY].push(stop);
-                    if (stop.isEnabled)
+                    if (stop.isEnabled) {
                         registry[name] = stop;
+                        markModuleInstrumented(name);
+                    }
                 }
             }
             catch (err) {
@@ -1204,6 +1246,7 @@ export function resetAutoInstrumentations() {
     delete g[UNREGISTER_FN_LEGACY];
     delete g[ACTIVE_REGISTRY];
     delete g[ACTIVE_REGISTRY_LEGACY];
+    clearInstrumentedMarkers();
     pendingAsyncSetup = null;
     // Remove the EventEmitter context binding patch so the next register
     // call rebuilds from scratch with the latest configuration.

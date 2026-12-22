@@ -41,7 +41,7 @@
 import { client } from './client.js';
 import { getRequestContext, getSpanId, getTraceId } from './context.js';
 import { eventQueue } from '../transport/queue.js';
-import { normalizeEvent, snapshotEvent } from '../processors/normalizer.js';
+import { normalizeEvent, normalizeOwnedSpan, snapshotEvent } from '../processors/normalizer.js';
 import { sanitizeEvent } from '../processors/sanitizer.js';
 import { getLogger } from '../utils/logger.js';
 import { generateId } from '../utils/uuid.js';
@@ -49,7 +49,8 @@ import { epochMs } from '../utils/time.js';
 import { errorDeduplicator, traceDeduplicator } from '../processors/deduplicator.js';
 import { sourceMapResolver } from '../processors/source-map-resolver.js';
 import { SecurityScrubber } from '../processors/security-scrubber.js';
-import { rememberScrubbed } from '../transport/wire-snapshot.js';
+import { receiveWorkerEvent, rememberScrubbed } from '../transport/wire-snapshot.js';
+import { dispatchPipeline, closePipelineWorker, pipelineStats } from '../processors/pipeline-dispatch.js';
 import { attachSourceContext } from '../processors/source-context.js';
 import { applyScopeToEvent } from './scope.js';
 import { loadShedder } from '../transport/load-shedder.js';
@@ -124,17 +125,16 @@ export function processTraceDocument(document) {
 // Only called by the OTel processor with a new span object. Linked spans
 // and event attributes can carry external references, so keep the public
 // bounded snapshot path for those. Never trust a marker from captureEvent.
-export function processFinishedSpan(span) {
+export function processFinishedSpan(span, bypassSpanSampling = false) {
     if (client.initialized && span.type === 'span' &&
         Array.isArray(span.events) && !span.events.length &&
         Array.isArray(span.links) && !span.links.length &&
         span.resource && typeof span.resource === 'object' && Object.isFrozen(span.resource)) {
-        const { resource, ...fields } = span;
-        return admitEvent(fields, true, resource).accepted;
+        return admitEvent(span, true, span.resource, bypassSpanSampling).accepted;
     }
-    return enqueueEvent(span).accepted;
+    return admitEvent(span, false, undefined, bypassSpanSampling).accepted;
 }
-function admitEvent(rawEvent, normalizedAtCapture, labels) {
+function admitEvent(rawEvent, normalizedAtCapture, labels, bypassSpanSampling = false) {
     if (!rawEvent || typeof rawEvent !== 'object') {
         return {
             accepted: false,
@@ -181,7 +181,7 @@ function admitEvent(rawEvent, normalizedAtCapture, labels) {
         return rejectedReceipt(eventId, 'sdk_disabled_by_killswitch');
     }
     // Reject saturated work before traversing caller-owned event payloads.
-    if (client.initialized && pendingPipelines.size >= MAX_PENDING_PIPELINES) {
+    if (client.initialized && pendingPipelines.size >= MAX_PENDING_PIPELINES + pipelineStats().pending) {
         pendingPipelineDrops++;
         if (pendingPipelineDrops === 1 || pendingPipelineDrops % 1000 === 0) {
             logger.warn('Event rejected — pipeline overloaded', {
@@ -225,9 +225,12 @@ function admitEvent(rawEvent, normalizedAtCapture, labels) {
         return rejectedReceipt(eventId, 'load_shed');
     }
     // Deep snapshot caller-owned payloads ONLY after passing shed & quota gates
-    const candidateEvent = (normalizedAtCapture
-        ? normalizeEvent(rawEvent, client.metadata)
-        : snapshotEvent(rawEvent));
+    const deferOwned = normalizedAtCapture && canDispatch() &&
+        (labels ? boundedSpan(rawRecord, true) : boundedTrace(rawRecord.rootSpan));
+    const candidateEvent = (deferOwned ? captureOwned(rawRecord) :
+        labels ? normalizeOwnedSpan(rawRecord, client.metadata) : normalizedAtCapture
+            ? normalizeEvent(rawEvent, client.metadata)
+            : snapshotEvent(rawEvent));
     candidateEvent.eventId = eventId;
     if (traceId)
         candidateEvent.traceId = traceId;
@@ -263,7 +266,7 @@ function admitEvent(rawEvent, normalizedAtCapture, labels) {
     pendingPipelines.add(pending);
     const schedule = internalTelemetry && eventType === 'span' ? queueMicrotask : setImmediate;
     schedule(() => {
-        processAdmitted(candidateEvent, eventId, normalizedAtCapture, labels).then(result => {
+        processAdmitted(candidateEvent, eventId, normalizedAtCapture && !deferOwned, labels, deferOwned, bypassSpanSampling).then(result => {
             pendingPipelines.delete(pending);
             resolveProcessed(result);
         }, error => {
@@ -313,6 +316,7 @@ export async function drainPendingEventProcessing(rejectNew = false) {
  * Reset the pipeline-draining flag.
  */
 export function resetEventPipeline() {
+    closePipelineWorker();
     pipelineDraining = false;
     pendingPipelines.clear();
     pendingPipelineDrops = 0;
@@ -325,14 +329,19 @@ export function resetEventPipeline() {
 export async function processEventAsync(rawEvent, assignedEventId) {
     return processAdmitted(rawEvent, assignedEventId, false);
 }
-async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, labels) {
+function captureOwned(raw) {
+    const { __pulseInternal, __lynktraceInternal, metadata, resource, ...fields } = raw;
+    fields.timestamp = epochMs();
+    return fields;
+}
+async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, labels, capturedOwned = false, bypassSpanSampling = false) {
     const logger = getLogger();
     try {
         const killswitch = KillswitchEngine.getInstance();
         if (killswitch?.isSDKDisabled() || client.getState() === 'disabled') {
             return false;
         }
-        let event = normalizedAtCapture ? rawEvent : ensureBaseFields(rawEvent, assignedEventId);
+        let event = normalizedAtCapture || capturedOwned ? rawEvent : ensureBaseFields(rawEvent, assignedEventId);
         if (labels && !client.initialized)
             event = { ...event, resource: labels };
         if (!client.initialized) {
@@ -364,7 +373,7 @@ async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, l
             logger.debug('Event dropped — backend entitlement denied', { eventType: event.type });
             return false;
         }
-        if (!isSampled(event)) {
+        if (!isSampled(event, bypassSpanSampling)) {
             logger.debug('Event dropped — remote sampling decision', { eventType: event.type });
             return false;
         }
@@ -376,7 +385,8 @@ async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, l
         if (limitsEngineAsync) {
             event = limitsEngineAsync.enforceAttributeLimits(event);
         }
-        if (!normalizedAtCapture)
+        const deferred = canDispatch() && (event.type === 'request' || event.type === 'trace' || !!labels);
+        if (!normalizedAtCapture && !deferred)
             event = normalizeEvent(event, client.metadata);
         event = enrichFromContext(event);
         let errorDedupKey = null;
@@ -428,7 +438,7 @@ async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, l
                 return false;
             }
         }
-        event = applyScopeToEvent(event);
+        event = applyScopeToEvent(event, true);
         // Step 7: Resolve source maps (if configured) and attach source context to error stack frames
         if (event.type === 'error' &&
             'stack' in event &&
@@ -454,7 +464,27 @@ async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, l
             }
         }
         // Step 7.5: Sanitize & scrub PII before plugin/user processors observe the event
-        const activeScrubber = SecurityScrubber.getInstance();
+        let activeScrubber = SecurityScrubber.getInstance();
+        if (deferred && activeScrubber && canDispatch() && !('extra' in event || 'contexts' in event) &&
+            (labels || !('resource' in event))) {
+            const revision = activeScrubber.policyRevision;
+            const metadata = client.metadata;
+            const base = client.resource;
+            const work = dispatchPipeline({ event, labels: labels ? providerLabels(labels, activeScrubber) : undefined }, metadata, activeScrubber, capturedOwned && !!labels && smallSpanScope(event));
+            if (work) {
+                const json = await work;
+                if (KillswitchEngine.getInstance()?.isSDKDisabled() || client.getState() === 'disabled' || !client.initialized)
+                    return false;
+                const current = SecurityScrubber.getInstance();
+                if (json && current === activeScrubber && current.policyRevision === revision &&
+                    client.metadata === metadata && base === client.resource && canDispatch()) {
+                    return routeProcessed(event, current, json);
+                }
+                activeScrubber = current;
+            }
+        }
+        if (deferred && !normalizedAtCapture)
+            event = normalizeEvent(event, client.metadata);
         const policyRevision = activeScrubber?.policyRevision;
         // Extensions must see the same normalized and scrubbed labels as before.
         const shared = labels && activeScrubber && !client.options?.beforeSend &&
@@ -627,40 +657,9 @@ async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, l
         else if ('resource' in event) {
             event = { ...event, resource: mergedLabels(event.resource, activeScrubber) };
         }
-        // Step 12.5: Quota check before routing
-        const priority = loadShedder.classifyEvent(event);
-        if (!quotaController.shouldAdmit(priority)) {
-            logger.debug('Event dropped — quota exhausted', {
-                eventType: event.type,
-                eventId: event.eventId,
-            });
-            return false;
-        }
-        // Step 13: Route to the unified transport owner
-        if (activeScrubber && !extensionResultApplied && activeScrubber.policyRevision === policyRevision) {
-            rememberScrubbed(event, activeScrubber);
-        }
-        const transportRouter = TransportRouter.getInstance();
-        if (!transportRouter || !transportRouter.send(event)) {
-            logger.warn('Event rejected by transport router', {
-                eventType: event.type,
-                eventId: event.eventId,
-            });
-            return false;
-        }
-        logger.debug('Event routed', {
-            eventType: event.type,
-            eventId: event.eventId,
-        });
-        sdkConsoleDebug('event routed', {
-            eventType: event.type,
-            eventId: event.eventId,
-            metadata: event.metadata,
-            traceId: 'traceId' in event ? event.traceId : undefined,
-            spanId: 'spanId' in event ? event.spanId : undefined,
-            requestId: 'requestId' in event ? event.requestId : undefined,
-        });
-        return true;
+        const reusable = activeScrubber && !extensionResultApplied && activeScrubber.policyRevision === policyRevision
+            ? activeScrubber : null;
+        return routeProcessed(event, reusable);
     }
     catch (error) {
         logger.error('Event pipeline failed', { error });
@@ -668,6 +667,52 @@ async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, l
     }
 }
 // ─── Internal Helpers ───────────────────────────────────────────────────────
+// Worker defaults bypass extension processing only after rechecking that no hooks
+// are registered. Only classification reads the source before packing.
+function routeProcessed(event, activeScrubber, serialized) {
+    const logger = getLogger();
+    // Step 12.5: Quota check before routing
+    const priority = loadShedder.classifyEvent(event);
+    if (!quotaController.shouldAdmit(priority)) {
+        logger.debug('Event dropped — quota exhausted', {
+            eventType: event.type,
+            eventId: event.eventId,
+        });
+        return false;
+    }
+    // Step 13: Route to the unified transport owner
+    // Never give the router the unsanitized input. Successful worker output
+    // is already canonical and can enter the queue without a JSON round trip.
+    if (serialized) {
+        if (!activeScrubber)
+            return false;
+        event = receiveWorkerEvent(event, activeScrubber, serialized);
+    }
+    else if (activeScrubber) {
+        rememberScrubbed(event, activeScrubber);
+    }
+    const transportRouter = TransportRouter.getInstance();
+    if (!transportRouter || !transportRouter.send(event)) {
+        logger.warn('Event rejected by transport router', {
+            eventType: event.type,
+            eventId: event.eventId,
+        });
+        return false;
+    }
+    logger.debug('Event routed', {
+        eventType: event.type,
+        eventId: event.eventId,
+    });
+    sdkConsoleDebug('event routed', {
+        eventType: event.type,
+        eventId: event.eventId,
+        metadata: event.metadata,
+        traceId: 'traceId' in event ? event.traceId : undefined,
+        spanId: 'spanId' in event ? event.spanId : undefined,
+        requestId: 'requestId' in event ? event.requestId : undefined,
+    });
+    return true;
+}
 // Share only SDK-owned immutable scalar resources. Policy and project
 // switches must invalidate both redaction and the merged deployment labels.
 const providerCache = new WeakMap();
@@ -702,6 +747,69 @@ function mergedLabels(resource, policy) {
     }
     return result;
 }
+function canDispatch() {
+    return !client.options?.beforeSend && !client.plugins.length && !client.eventProcessors.length;
+}
+// Middleware normally adds a framework tag. Count bounded scalar tags in
+// the small-span allowance without admitting arbitrary user context.
+function smallSpanScope(event) {
+    if ('user' in event)
+        return false;
+    if (!('tags' in event) || !event.tags)
+        return true;
+    const tags = event.tags;
+    let remaining = 512;
+    for (const key in tags) {
+        const value = tags[key];
+        if (typeof value !== 'string')
+            return false;
+        remaining -= key.length + value.length;
+        if (remaining < 0)
+            return false;
+    }
+    return true;
+}
+// Only the aggregator creates this tree. Limit the synchronous inspection
+// and keep complex, externally referenced values on the snapshot path.
+function boundedTrace(root) {
+    const stack = [root];
+    let count = 0;
+    while (stack.length) {
+        const node = stack.pop();
+        if (!node || ++count > 8 || !Array.isArray(node.children) || node.children.length > 8 ||
+            !Array.isArray(node.events) || node.events.length || !Array.isArray(node.links) ||
+            node.links.length || !boundedSpan(node))
+            return false;
+        stack.push(...node.children);
+    }
+    return true;
+}
+// Only cache dictionaries from the SDK-owned standalone span. The aggregate
+// can reuse the same check by identity, never by a caller-controlled span ID.
+const validatedAttributes = new WeakSet();
+function boundedSpan(span, owned = false) {
+    const attrs = span.attributes;
+    if (typeof span.name !== 'string' || span.name.length > 256 ||
+        (span.statusMessage !== undefined && (typeof span.statusMessage !== 'string' || span.statusMessage.length > 8192)))
+        return false;
+    if (!attrs || Object.getPrototypeOf(attrs) !== null)
+        return false;
+    if (validatedAttributes.has(attrs))
+        return true;
+    let size = 0;
+    let count = 0;
+    for (const key in attrs) {
+        const value = attrs[key];
+        if (++count > 100 || (typeof value !== 'number' && typeof value !== 'string' && typeof value !== 'boolean'))
+            return false;
+        size += key.length + (typeof value === 'string' ? value.length : 8);
+        if (size > 8192)
+            return false;
+    }
+    if (owned)
+        validatedAttributes.add(Object.freeze(attrs));
+    return true;
+}
 function ensureBaseFields(raw, assignedEventId) {
     const { __lynktraceInternal: _lynkInternal, __pulseInternal: _internal, ...payload } = raw;
     const eventId = assignedEventId
@@ -728,7 +836,7 @@ function isEntitled(event) {
         default: return true;
     }
 }
-function isSampled(event) {
+function isSampled(event, bypassSpanSampling = false) {
     const sampling = SamplingEngine.getInstance();
     if (!sampling)
         return true;
@@ -748,6 +856,8 @@ function isSampled(event) {
         case 'log':
             return sampling.shouldSampleLog(event.eventId ?? `${event.level}:${event.message}`).sampled;
         case 'span':
+            if (bypassSpanSampling)
+                return true;
             return sampling.shouldSampleSpan(`${event.traceId}:${event.spanId}`, routeFromAttributes(event.attributes)).sampled;
         case 'trace':
             return sampling.shouldSampleTrace(event.traceId, event.rootSpan.attributes ? routeFromAttributes(event.rootSpan.attributes) : undefined).sampled;
@@ -808,7 +918,9 @@ function enrichFromContext(event) {
     const ctx = getRequestContext();
     const traceId = 'traceId' in event && event.traceId ? undefined : getTraceId();
     const spanId = 'spanId' in event && event.spanId ? undefined : getSpanId();
-    const enrichment = {};
+    // All callers pass the pipeline's fresh top-level snapshot. Mutating that
+    // private copy avoids another full event spread for every request and span.
+    const enrichment = event;
     if (traceId && !('traceId' in event && event.traceId)) {
         enrichment['traceId'] = traceId;
     }
@@ -841,9 +953,7 @@ function enrichFromContext(event) {
     catch {
         // Session tracking is best-effort
     }
-    if (Object.keys(enrichment).length === 0)
-        return event;
-    return { ...event, ...enrichment };
+    return event;
 }
 function extractTenantId(event) {
     const record = event;

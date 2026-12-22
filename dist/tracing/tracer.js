@@ -19,7 +19,7 @@ import { createRequire } from 'node:module';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION, ATTR_DEPLOYMENT_ENVIRONMENT_NAME, } from '@opentelemetry/semantic-conventions';
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
-import { W3CTraceContextPropagator, CompositePropagator, W3CBaggagePropagator, suppressTracing, } from '@opentelemetry/core';
+import { W3CTraceContextPropagator, CompositePropagator, W3CBaggagePropagator, } from '@opentelemetry/core';
 import { TRACING_DEFAULTS } from '../constants/internal-defaults.js';
 import { LynkTraceSpan, boundSpanAttributes } from './span.js';
 import { getLogger } from '../utils/logger.js';
@@ -44,8 +44,6 @@ let ownsProvider = false;
 let attachedProcessors = [];
 const TRACER_PROVIDER_SYMBOL = Symbol.for('lynktrace.otel.tracer-provider');
 const LEGACY_TRACER_PROVIDER_SYMBOL = Symbol.for('pulse-sdk.otel.tracer-provider');
-const LYNKTRACE_INTERNAL_CONTEXT_KEY = Symbol.for('lynktrace.internal-context');
-const PULSE_INTERNAL_CONTEXT_KEY = Symbol.for('pulse-sdk.internal-context');
 function getExistingGlobalProvider() {
     const tp = otelTrace.getTracerProvider();
     if (!tp)
@@ -106,6 +104,7 @@ function spanLabels(span) {
 }
 function convertSpanEvent(span, ctx) {
     if (!costGovernor.canCreateSpan(ctx.traceId) || !costGovernor.canContinueTrace(ctx.traceId)) {
+        getTraceAggregator().recordTruncatedSpan();
         return null;
     }
     const parentSpanId = span.parentSpanContext?.spanId;
@@ -119,22 +118,24 @@ function convertSpanEvent(span, ctx) {
 // Span aggregation and standalone export share the conversion made at onEnd.
 // The transport already batches by route. A second 512-span queue here used
 // to retain ReadableSpans and flood the pending event limit on flush.
-const suppressedContexts = new WeakMap();
-function exportStandalone(event) {
-    if (!event.isSampled || SamplingEngine.getInstance()?.standaloneSpansDisabled())
+// Reentrancy guard prevents recursive standalone export without cloning the
+// active OTel BaseContext/AsyncContextFrame on every span. Outbound transport
+// fetches suppress tracing per batch inside BatchManager.sendBatch().
+let exportingStandalone = false;
+function exportStandalone(event, isLate = false) {
+    if (exportingStandalone || !event.isSampled)
         return;
-    const ctx = otelContext.active();
-    if (ctx.getValue(LYNKTRACE_INTERNAL_CONTEXT_KEY) || ctx.getValue(PULSE_INTERNAL_CONTEXT_KEY))
+    if (!isLate && SamplingEngine.getInstance()?.standaloneSpansDisabled())
         return;
-    // OTel contexts are immutable. Never reuse a derived context by trace ID,
-    // since sibling spans can have different baggage and request stores.
-    let safe = suppressedContexts.get(ctx);
-    if (!safe) {
-        safe = suppressTracing(ctx.setValue(LYNKTRACE_INTERNAL_CONTEXT_KEY, true)
-            .setValue(PULSE_INTERNAL_CONTEXT_KEY, true));
-        suppressedContexts.set(ctx, safe);
+    exportingStandalone = true;
+    try {
+        if (isLate)
+            getTraceAggregator().recordLateSpanEmitted();
+        processFinishedSpan(event, isLate);
     }
-    otelContext.with(safe, processFinishedSpan, undefined, event);
+    finally {
+        exportingStandalone = false;
+    }
 }
 /**
  * Transform an OTel ReadableSpan into a LynkTrace SDK event.
@@ -289,12 +290,11 @@ class AggregatorSpanProcessor {
             // making it the authoritative local root for this service/process.
             const isRoot = !span.parentSpanContext?.spanId || span.parentSpanContext?.isRemote === true;
             const aggregator = getTraceAggregator();
-            if (traceEvent)
-                aggregator.addSpan(traceEvent, true);
+            const isLate = traceEvent ? aggregator.addSpan(traceEvent, true) === 'late' : false;
             // Always decrement activeSpanCount even if costGovernor blocked the span payload
             aggregator.onSpanEnd(ctx.traceId, ctx.spanId, isRoot);
             if (traceEvent)
-                exportStandalone(traceEvent);
+                exportStandalone(traceEvent, isLate);
         }
         catch (err) {
             getLogger().debug('AggregatorSpanProcessor.onEnd failed', { error: err });

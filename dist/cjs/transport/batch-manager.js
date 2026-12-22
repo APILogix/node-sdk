@@ -18,7 +18,9 @@ var __copyProps = (to, from, except, desc) => {
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var batch_manager_exports = {};
 __export(batch_manager_exports, {
-  BatchManager: () => BatchManager
+  BatchManager: () => BatchManager,
+  ByteRateLimiter: () => ByteRateLimiter,
+  PostRateLimiter: () => PostRateLimiter
 });
 module.exports = __toCommonJS(batch_manager_exports);
 var import_logger = require("../utils/logger.js");
@@ -47,16 +49,107 @@ var import_resource_context = require("../utils/resource-context.js");
 var import_proxy = require("../utils/proxy.js");
 var import_failover = require("./failover.js");
 var import_wire_snapshot = require("./wire-snapshot.js");
+var import_limits = require("../constants/limits.js");
 const WORKER_SERIALIZATION_THRESHOLD_BYTES = 50 * 1024;
+class PostRateLimiter {
+  constructor(maxPostsPerWindow, windowMs = 1e3, now = Date.now) {
+    this.now = now;
+    this.maxPostsPerWindow = Math.max(1, Math.floor(maxPostsPerWindow));
+    this.windowMs = Math.max(1, Math.floor(windowMs));
+  }
+  now;
+  timestamps = [];
+  maxPostsPerWindow;
+  windowMs;
+  /** Backward-compatible getter for 1-second limiters. */
+  get maxPostsPerSecond() {
+    return this.maxPostsPerWindow;
+  }
+  prune(at) {
+    const cutoff = at - this.windowMs;
+    while (this.timestamps.length > 0 && this.timestamps[0] <= cutoff) {
+      this.timestamps.shift();
+    }
+  }
+  canAcquire(at = this.now()) {
+    this.prune(at);
+    return this.timestamps.length < this.maxPostsPerWindow;
+  }
+  tryAcquire(at = this.now()) {
+    this.prune(at);
+    if (this.timestamps.length >= this.maxPostsPerWindow) return false;
+    this.timestamps.push(at);
+    return true;
+  }
+  msUntilAvailable(at = this.now()) {
+    this.prune(at);
+    if (this.timestamps.length < this.maxPostsPerWindow) return 0;
+    return Math.max(1, this.windowMs - (at - this.timestamps[0]));
+  }
+}
+class ByteRateLimiter {
+  constructor(maxBytesPerWindow, windowMs = 1e3, now = Date.now) {
+    this.now = now;
+    this.maxBytesPerWindow = Math.max(1, Math.floor(maxBytesPerWindow));
+    this.windowMs = Math.max(1, Math.floor(windowMs));
+  }
+  now;
+  entries = [];
+  head = 0;
+  runningBytes = 0;
+  maxBytesPerWindow;
+  windowMs;
+  prune(at) {
+    const cutoff = at - this.windowMs;
+    while (this.head < this.entries.length && this.entries[this.head].at <= cutoff) {
+      this.runningBytes -= this.entries[this.head].bytes;
+      this.head++;
+    }
+    if (this.head > 0 && (this.head === this.entries.length || this.head >= 128)) {
+      this.entries.splice(0, this.head);
+      this.head = 0;
+    }
+    if (this.runningBytes < 0) this.runningBytes = 0;
+  }
+  msUntilAvailable(bytes, at = this.now()) {
+    this.prune(at);
+    if (this.runningBytes === 0 || this.runningBytes + bytes <= this.maxBytesPerWindow) return 0;
+    let freed = 0;
+    for (let i = this.head; i < this.entries.length; i++) {
+      freed += this.entries[i].bytes;
+      if (this.runningBytes - freed + bytes <= this.maxBytesPerWindow) {
+        return Math.max(1, this.windowMs - (at - this.entries[i].at));
+      }
+    }
+    return Math.max(1, this.windowMs - (at - this.entries[this.head].at));
+  }
+  record(bytes, at = this.now()) {
+    this.prune(at);
+    const safeBytes = Math.max(0, Math.floor(bytes));
+    this.entries.push({ at, bytes: safeBytes });
+    this.runningBytes += safeBytes;
+  }
+}
+function isFatalErrorEvent(event) {
+  if (event.type !== "error") return false;
+  return event.severity === "fatal" || event.classification?.fatal === true;
+}
 const WARMUP_SUCCESS_THRESHOLD = 5;
 const MAX_BATCH_RETENTION_AGE_MS = 3e5;
 class BatchManager {
   constructor(options) {
     this.options = options;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    const fallbackBytes = Math.max(1, Math.min(options.maxPayloadBytes - 1, Math.floor(options.maxPayloadBytes * 0.9)));
+    this.maxBatchBytes = options.maxBatchBytes !== void 0 ? Math.max(1, Math.min(options.maxPayloadBytes - 1, Math.floor(options.maxBatchBytes))) : fallbackBytes;
+    this.maxDeferredBatchSize = Math.max(
+      options.maxBatchSize,
+      Math.min(import_limits.SAFETY_CEILINGS.batchSize, Math.floor(options.maxDeferredBatchSize ?? import_limits.SAFETY_CEILINGS.batchSize))
+    );
   }
   options;
   timer = null;
+  rateLimitTimer = null;
   activeSends = 0;
   activeSendPromises = /* @__PURE__ */ new Set();
   activeBatches = /* @__PURE__ */ new Set();
@@ -76,9 +169,21 @@ class BatchManager {
   totalRetries = 0;
   totalRequests = 0;
   totalBatchEvents = 0;
+  flushReasons = {
+    size: 0,
+    bytes: 0,
+    timer: 0,
+    shutdown: 0,
+    immediate: 0,
+    other: 0
+  };
   destroyed = false;
   firstQueuedAt = 0;
+  deferredByRateLimit = false;
+  rateLimitDeferrals = 0;
   serializationBatchSizeLimit = Number.POSITIVE_INFINITY;
+  maxBatchBytes;
+  maxDeferredBatchSize;
   fetchImpl;
   enqueue(event) {
     if (this.destroyed) return false;
@@ -103,16 +208,23 @@ class BatchManager {
       maxBatchSize: this.options.maxBatchSize
     });
     if (!this.firstQueuedAt) this.firstQueuedAt = Date.now();
-    if (this.options.queue.size() >= this.getEffectiveMaxBatchSize()) {
-      this.pump();
+    if (this.isImmediateDispatch() || this.options.route === "errors" && isFatalErrorEvent(event)) {
+      this.pump(false, void 0, "immediate");
+    } else if (this.deferredByRateLimit) {
+      this.ensureTimer();
+    } else if (this.options.queue.size() >= this.getEffectiveMaxBatchSize()) {
+      this.pump(false, void 0, "size");
+    } else if (this.options.queue.getBufferedWireBytes() >= this.maxBatchBytes) {
+      this.pump(false, void 0, "bytes");
     } else {
       this.ensureTimer();
     }
     return true;
   }
   /** Drain without event-loop polling; waits only on tracked work promises. */
-  async flush(timeoutMs = 4e3) {
+  async flush(timeoutMs = 4e3, reason = "other") {
     this.clearTimer();
+    this.clearRateLimitTimer();
     const deadline = Date.now() + Math.max(0, timeoutMs);
     let failedRounds = 0;
     let deferBackoffRetries = import_quota_controller.quotaController.isExhausted(this.options.route);
@@ -122,7 +234,7 @@ class BatchManager {
       if (!hasWork) break;
       if (Date.now() >= deadline) break;
       const failuresBeforeRound = this.totalFailed + this.totalDropped;
-      this.pump(true, deadline);
+      this.pump(true, deadline, reason);
       const work = [
         ...this.activeSendPromises,
         ...deferBackoffRetries ? [] : this.pendingRetryPromises
@@ -144,6 +256,7 @@ class BatchManager {
   async shutdown(timeoutMs = 4e3) {
     this.destroyed = true;
     this.clearTimer();
+    this.clearRateLimitTimer();
     this.cancelPendingRetries();
     for (const controller of this.activeAbortControllers) controller.abort();
     const completed = await settleWithin([...this.activeSendPromises], Math.max(1, timeoutMs));
@@ -166,7 +279,10 @@ class BatchManager {
       totalFailed: this.totalFailed,
       totalRetries: this.totalRetries,
       totalRequests: this.totalRequests,
-      avgBatchSize: this.totalRequests > 0 ? this.totalBatchEvents / this.totalRequests : 0
+      avgBatchSize: this.totalRequests > 0 ? this.totalBatchEvents / this.totalRequests : 0,
+      flushReasons: { ...this.flushReasons },
+      queueHighWaterMark: this.options.queue.getHighWaterMark(),
+      rateLimitDeferrals: this.rateLimitDeferrals
     };
   }
   /** Snapshot all unsent work synchronously for the process `exit` hook. */
@@ -196,7 +312,7 @@ class BatchManager {
   schedulePump() {
     this.pump();
   }
-  pump(force = false, deadline) {
+  pump(force = false, deadline, reason = "other") {
     if (this.destroyed && !force) return;
     if (!this.options.healthMonitor.canSend(this.options.route)) {
       this.ensureTimer(true);
@@ -205,13 +321,85 @@ class BatchManager {
     let batchesSent = 0;
     try {
       const concurrency = this.getEffectiveConcurrency();
+      const bypassRateLimit = force && (reason === "shutdown" || reason === "other");
       while (this.activeSends < concurrency && !this.options.queue.isEmpty()) {
-        if (!force && this.options.queue.size() < this.options.minBatchSize && !this.hasMaxWaitElapsed()) {
+        const triggerReason = this.resolveFlushReason(force, reason);
+        if (!triggerReason) {
           this.ensureTimer();
           break;
         }
+        if (!bypassRateLimit) {
+          const isFatalFlush = this.options.route === "errors" && this.options.queue.hasCritical();
+          const now = Date.now();
+          if (isFatalFlush) {
+            if (this.options.fatalRateLimiter && !this.options.fatalRateLimiter.tryAcquire(now)) {
+              this.rateLimitDeferrals++;
+              this.deferredByRateLimit = true;
+              this.ensureRateLimitTimer(this.options.fatalRateLimiter.msUntilAvailable(now));
+              break;
+            }
+          } else {
+            const estBytes = Math.min(this.options.queue.getBufferedWireBytes(), this.maxBatchBytes);
+            const byteWait = this.options.byteRateLimiter ? this.options.byteRateLimiter.msUntilAvailable(estBytes, now) : 0;
+            const routeWait = this.options.postRateLimiter ? this.options.postRateLimiter.msUntilAvailable(now) : 0;
+            const globalWait = this.options.globalRateLimiter ? this.options.globalRateLimiter.msUntilAvailable(now) : 0;
+            const waitMs = Math.max(byteWait, routeWait, globalWait);
+            if (waitMs > 0) {
+              this.rateLimitDeferrals++;
+              this.deferredByRateLimit = true;
+              this.ensureRateLimitTimer(waitMs);
+              break;
+            }
+            const beforeWire2 = this.options.queue.getBufferedWireBytes();
+            const batch2 = this.nextSerializableBatch();
+            if (!batch2) break;
+            const drainedWireBytes = Math.max(0, beforeWire2 - this.options.queue.getBufferedWireBytes());
+            this.options.byteRateLimiter?.record(drainedWireBytes || estBytes, now);
+            this.options.postRateLimiter?.tryAcquire(now);
+            this.options.globalRateLimiter?.tryAcquire(now);
+            if (this.options.queue.size() < this.getEffectiveMaxBatchSize()) {
+              this.deferredByRateLimit = false;
+            }
+            if (this.options.queue.isEmpty()) {
+              this.firstQueuedAt = 0;
+              this.clearTimer();
+            } else {
+              this.firstQueuedAt = Date.now();
+            }
+            this.flushReasons[triggerReason]++;
+            batchesSent++;
+            this.activeSends++;
+            this.batched += batch2.events.length;
+            this.activeBatches.add(batch2.events);
+            const sendPromise2 = this.sendBatch(batch2, deadline);
+            this.activeSendPromises.add(sendPromise2);
+            void sendPromise2.then(
+              () => this.activeSendPromises.delete(sendPromise2),
+              (error) => {
+                this.activeSendPromises.delete(sendPromise2);
+                (0, import_logger.getLogger)().warn("[TransportRouter] Unhandled batch send failure", { route: this.options.route, error });
+              }
+            );
+            continue;
+          }
+        }
+        const beforeWire = this.options.queue.getBufferedWireBytes();
         const batch = this.nextSerializableBatch();
         if (!batch) break;
+        if (!bypassRateLimit && this.options.byteRateLimiter) {
+          const drainedWireBytes = Math.max(0, beforeWire - this.options.queue.getBufferedWireBytes());
+          this.options.byteRateLimiter.record(drainedWireBytes, Date.now());
+        }
+        if (this.options.queue.size() < this.getEffectiveMaxBatchSize()) {
+          this.deferredByRateLimit = false;
+        }
+        if (this.options.queue.isEmpty()) {
+          this.firstQueuedAt = 0;
+          this.clearTimer();
+        } else {
+          this.firstQueuedAt = Date.now();
+        }
+        this.flushReasons[triggerReason]++;
         batchesSent++;
         this.activeSends++;
         this.batched += batch.events.length;
@@ -232,11 +420,27 @@ class BatchManager {
       }
     }
   }
+  isImmediateDispatch() {
+    return Boolean(this.options.immediate && (this.options.maxWaitTimeMs === 0 || this.getEffectiveMaxBatchSize() === 1));
+  }
+  resolveFlushReason(force, reason) {
+    if (force) return reason;
+    if (this.isImmediateDispatch()) return "immediate";
+    if (this.options.route === "errors" && this.options.queue.hasCritical()) return "immediate";
+    if (this.options.queue.size() >= this.getEffectiveMaxBatchSize()) return "size";
+    if (this.options.queue.getBufferedWireBytes() >= this.maxBatchBytes) return "bytes";
+    if (this.hasMaxWaitElapsed()) return "timer";
+    return null;
+  }
   nextSerializableBatch() {
-    const targetSize = this.getEffectiveMaxBatchSize();
-    const batch = this.options.queue.drainForSend(targetSize);
+    const targetSize = this.deferredByRateLimit ? this.getDeferredMaxBatchSize() : this.getEffectiveMaxBatchSize();
+    const batch = this.options.queue.drainForSendByBytes(targetSize, this.maxBatchBytes);
     if (batch.length === 0) return null;
     return { events: batch };
+  }
+  getDeferredMaxBatchSize() {
+    const scaled = Math.floor(this.maxDeferredBatchSize * this.options.healthMonitor.batchScale(this.options.route));
+    return Math.max(this.getEffectiveMaxBatchSize(), Math.min(scaled, this.serializationBatchSizeLimit));
   }
   async sendBatch(batch, deadline) {
     const startedAt = Date.now();
@@ -311,13 +515,14 @@ class BatchManager {
           const payload = { events: safeBatch, route: this.options.route, timestamp: Date.now(), resource };
           const jsonStr = (0, import_safe_json.safeJsonStringify)(payload);
           const rawBuf = Buffer.from(jsonStr, "utf8");
-          const compressed = isGzip ? await (0, import_compression.compressGzip)(rawBuf) : rawBuf;
+          const tooLarge = rawBuf.byteLength > this.options.maxPayloadBytes;
+          const compressed = isGzip && !tooLarge ? await (0, import_compression.compressGzip)(rawBuf) : rawBuf;
           serializeResult = {
             buffer: compressed,
             algorithm: compressionAlgo,
             originalSize: rawBuf.byteLength,
             compressedSize: compressed.byteLength,
-            tooLarge: rawBuf.byteLength > this.options.maxPayloadBytes
+            tooLarge
           };
         }
         if (serializeResult.tooLarge) {
@@ -481,15 +686,18 @@ class BatchManager {
           ...dispatcher ? { dispatcher } : {}
         };
         const { url, fallbackUrl } = this.options.definition;
-        const response = fallbackUrl ? await (0, import_failover.sendWithFallback)(
-          this.fetchImpl,
-          url,
-          fallbackUrl,
-          request,
-          controller.signal,
-          Math.min(this.options.socketTimeoutMs, deadline === void 0 ? Infinity : Math.max(1, deadline - Date.now())),
-          events.length
-        ) : await this.fetchImpl(url, request);
+        const response = await import_api.context.with(
+          (0, import_core.suppressTracing)(import_api.context.active()),
+          () => fallbackUrl ? (0, import_failover.sendWithFallback)(
+            this.fetchImpl,
+            url,
+            fallbackUrl,
+            request,
+            controller.signal,
+            Math.min(this.options.socketTimeoutMs, deadline === void 0 ? Infinity : Math.max(1, deadline - Date.now())),
+            events.length
+          ) : this.fetchImpl(url, request)
+        );
         const latency = Date.now() - startedAt;
         import_quota_controller.quotaController.inspectResponse(response.status, response.headers, this.options.route);
         logTransportConsole("response", {
@@ -848,15 +1056,30 @@ class BatchManager {
     this.timer = setTimeout(() => {
       this.timer = null;
       import_api.context.with((0, import_core.suppressTracing)(import_api.context.active()), () => {
-        this.pump(true);
+        this.pump(true, void 0, "timer");
       });
     }, waitMs);
     this.timer.unref?.();
+  }
+  ensureRateLimitTimer(waitMs) {
+    if (this.rateLimitTimer || this.destroyed) return;
+    this.rateLimitTimer = setTimeout(() => {
+      this.rateLimitTimer = null;
+      import_api.context.with((0, import_core.suppressTracing)(import_api.context.active()), () => {
+        this.pump(false, void 0, "other");
+      });
+    }, Math.max(5, waitMs));
+    this.rateLimitTimer.unref?.();
   }
   clearTimer() {
     if (!this.timer) return;
     clearTimeout(this.timer);
     this.timer = null;
+  }
+  clearRateLimitTimer() {
+    if (!this.rateLimitTimer) return;
+    clearTimeout(this.rateLimitTimer);
+    this.rateLimitTimer = null;
   }
 }
 function getErrorCode(error) {
@@ -937,5 +1160,7 @@ function parseRetryAfterHeader(headerValue) {
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
-  BatchManager
+  BatchManager,
+  ByteRateLimiter,
+  PostRateLimiter
 });

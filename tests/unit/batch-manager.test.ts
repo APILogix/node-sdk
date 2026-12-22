@@ -57,6 +57,23 @@ describe('BatchManager concurrency and shutdown', () => {
     assert.equal(instance.stats().totalSent, 1)
   })
 
+  it('can start a second complete batch behind a cold ACK without exceeding the connection limit', async () => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const { instance } = manager(async () => {
+      await gate
+      return new Response('', { status: 200 })
+    })
+    try {
+      for (let i = 0; i < 4; i++) instance.enqueue(event('cold-' + i))
+      assert.equal(instance.stats().inFlightSends, 2)
+    } finally {
+      release()
+      await instance.flush()
+    }
+    assert.equal(instance.stats().totalSent, 4)
+  })
+
   it('aborts an active fetch and retains the event during shutdown', async () => {
     let started!: () => void
     const fetchStarted = new Promise<void>(resolve => { started = resolve })

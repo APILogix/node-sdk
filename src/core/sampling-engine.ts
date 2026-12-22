@@ -96,7 +96,13 @@ export class SamplingEngine {
 
   /** Only skip standalone export when no route can override the zero rate. */
   standaloneSpansDisabled(): boolean {
-    return this.config.spans === 0 && !Object.values(this.config.routes ?? {}).some(r => (r.spans ?? 0) > 0)
+    if (this.config.spans !== 0) return false
+    const routes = this.config.routes
+    if (!routes) return true
+    for (const route in routes) {
+      if (Object.hasOwn(routes, route) && (routes[route]?.spans ?? 0) > 0) return false
+    }
+    return true
   }
 
   shouldSampleError(eventId: string, route?: string): SamplingDecision {

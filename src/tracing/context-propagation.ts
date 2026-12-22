@@ -158,19 +158,22 @@ export function extractTraceContext(
   const logger = getLogger()
 
   try {
-    let extracted = propagation.extract(otelContext.active(), headers, headerGetter)
+    const current = otelContext.active()
+    let extracted = propagation.extract(current, headers, headerGetter)
     let spanContext = trace.getSpanContext(extracted)
 
-    if (!spanContext || !trace.isSpanContextValid(spanContext)) {
-      const direct = fallbackW3CPropagator.extract(otelContext.active(), headers, headerGetter)
+    let valid = spanContext !== undefined && trace.isSpanContextValid(spanContext)
+    if (!valid) {
+      const direct = fallbackW3CPropagator.extract(current, headers, headerGetter)
       const directSpanContext = trace.getSpanContext(direct)
       if (directSpanContext && trace.isSpanContextValid(directSpanContext)) {
         extracted = direct
         spanContext = directSpanContext
+        valid = true
       }
     }
 
-    if (!spanContext || !trace.isSpanContextValid(spanContext)) {
+    if (!valid) {
       const traceIdCandidate = headerGetter.get(headers, LYNKTRACE_TRACE_ID_HEADER)
         ?? headerGetter.get(headers, PULSE_TRACE_ID_HEADER)
       const spanIdCandidate = headerGetter.get(headers, LYNKTRACE_SPAN_ID_HEADER)

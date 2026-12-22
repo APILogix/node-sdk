@@ -79,13 +79,13 @@ function enqueueEvent(rawEvent) {
 function processTraceDocument(document) {
   return admitEvent(document, document.type === "trace" && import_client.client.initialized).accepted;
 }
-function processFinishedSpan(span) {
+function processFinishedSpan(span, bypassSpanSampling = false) {
   if (import_client.client.initialized && span.type === "span" && Array.isArray(span.events) && !span.events.length && Array.isArray(span.links) && !span.links.length && span.resource && typeof span.resource === "object" && Object.isFrozen(span.resource)) {
-    return admitEvent(span, true, span.resource).accepted;
+    return admitEvent(span, true, span.resource, bypassSpanSampling).accepted;
   }
-  return enqueueEvent(span).accepted;
+  return admitEvent(span, false, void 0, bypassSpanSampling).accepted;
 }
-function admitEvent(rawEvent, normalizedAtCapture, labels) {
+function admitEvent(rawEvent, normalizedAtCapture, labels, bypassSpanSampling = false) {
   if (!rawEvent || typeof rawEvent !== "object") {
     return {
       accepted: false,
@@ -186,7 +186,7 @@ function admitEvent(rawEvent, normalizedAtCapture, labels) {
   pendingPipelines.add(pending);
   const schedule = internalTelemetry && eventType === "span" ? queueMicrotask : setImmediate;
   schedule(() => {
-    processAdmitted(candidateEvent, eventId, normalizedAtCapture && !deferOwned, labels, deferOwned).then(
+    processAdmitted(candidateEvent, eventId, normalizedAtCapture && !deferOwned, labels, deferOwned, bypassSpanSampling).then(
       (result) => {
         pendingPipelines.delete(pending);
         resolveProcessed(result);
@@ -240,7 +240,7 @@ function captureOwned(raw) {
   fields.timestamp = (0, import_time.epochMs)();
   return fields;
 }
-async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, labels, capturedOwned = false) {
+async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, labels, capturedOwned = false, bypassSpanSampling = false) {
   const logger = (0, import_logger.getLogger)();
   try {
     const killswitch = import_killswitch_engine.KillswitchEngine.getInstance();
@@ -278,7 +278,7 @@ async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, l
       logger.debug("Event dropped \u2014 backend entitlement denied", { eventType: event.type });
       return false;
     }
-    if (!isSampled(event)) {
+    if (!isSampled(event, bypassSpanSampling)) {
       logger.debug("Event dropped \u2014 remote sampling decision", { eventType: event.type });
       return false;
     }
@@ -691,7 +691,7 @@ function isEntitled(event) {
       return true;
   }
 }
-function isSampled(event) {
+function isSampled(event, bypassSpanSampling = false) {
   const sampling = import_sampling_engine.SamplingEngine.getInstance();
   if (!sampling) return true;
   switch (event.type) {
@@ -709,6 +709,7 @@ function isSampled(event) {
     case "log":
       return sampling.shouldSampleLog(event.eventId ?? `${event.level}:${event.message}`).sampled;
     case "span":
+      if (bypassSpanSampling) return true;
       return sampling.shouldSampleSpan(`${event.traceId}:${event.spanId}`, routeFromAttributes(event.attributes)).sampled;
     case "trace":
       return sampling.shouldSampleTrace(event.traceId, event.rootSpan.attributes ? routeFromAttributes(event.rootSpan.attributes) : void 0).sampled;

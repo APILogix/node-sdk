@@ -78,8 +78,6 @@ let ownsProvider = false;
 let attachedProcessors = [];
 const TRACER_PROVIDER_SYMBOL = /* @__PURE__ */ Symbol.for("lynktrace.otel.tracer-provider");
 const LEGACY_TRACER_PROVIDER_SYMBOL = /* @__PURE__ */ Symbol.for("pulse-sdk.otel.tracer-provider");
-const LYNKTRACE_INTERNAL_CONTEXT_KEY = /* @__PURE__ */ Symbol.for("lynktrace.internal-context");
-const PULSE_INTERNAL_CONTEXT_KEY = /* @__PURE__ */ Symbol.for("pulse-sdk.internal-context");
 function getExistingGlobalProvider() {
   const tp = import_api.trace.getTracerProvider();
   if (!tp) return null;
@@ -110,6 +108,7 @@ function spanLabels(span) {
 }
 function convertSpanEvent(span, ctx) {
   if (!import_cost_governor.costGovernor.canCreateSpan(ctx.traceId) || !import_cost_governor.costGovernor.canContinueTrace(ctx.traceId)) {
+    (0, import_trace_aggregator.getTraceAggregator)().recordTruncatedSpan();
     return null;
   }
   const parentSpanId = span.parentSpanContext?.spanId;
@@ -125,17 +124,17 @@ function convertSpanEvent(span, ctx) {
   }
   return spanToEvent(span, ctx, start, end);
 }
-const suppressedContexts = /* @__PURE__ */ new WeakMap();
-function exportStandalone(event) {
-  if (!event.isSampled || import_sampling_engine.SamplingEngine.getInstance()?.standaloneSpansDisabled()) return;
-  const ctx = import_api.context.active();
-  if (ctx.getValue(LYNKTRACE_INTERNAL_CONTEXT_KEY) || ctx.getValue(PULSE_INTERNAL_CONTEXT_KEY)) return;
-  let safe = suppressedContexts.get(ctx);
-  if (!safe) {
-    safe = (0, import_core.suppressTracing)(ctx.setValue(LYNKTRACE_INTERNAL_CONTEXT_KEY, true).setValue(PULSE_INTERNAL_CONTEXT_KEY, true));
-    suppressedContexts.set(ctx, safe);
+let exportingStandalone = false;
+function exportStandalone(event, isLate = false) {
+  if (exportingStandalone || !event.isSampled) return;
+  if (!isLate && import_sampling_engine.SamplingEngine.getInstance()?.standaloneSpansDisabled()) return;
+  exportingStandalone = true;
+  try {
+    if (isLate) (0, import_trace_aggregator.getTraceAggregator)().recordLateSpanEmitted();
+    (0, import_event_pipeline.processFinishedSpan)(event, isLate);
+  } finally {
+    exportingStandalone = false;
   }
-  import_api.context.with(safe, import_event_pipeline.processFinishedSpan, void 0, event);
 }
 function spanToEvent(span, ctx, startTimeMs, endTimeMs) {
   const attrs = span.attributes;
@@ -245,9 +244,9 @@ class AggregatorSpanProcessor {
       const traceEvent = convertSpanEvent(span, ctx);
       const isRoot = !span.parentSpanContext?.spanId || span.parentSpanContext?.isRemote === true;
       const aggregator = (0, import_trace_aggregator.getTraceAggregator)();
-      if (traceEvent) aggregator.addSpan(traceEvent, true);
+      const isLate = traceEvent ? aggregator.addSpan(traceEvent, true) === "late" : false;
       aggregator.onSpanEnd(ctx.traceId, ctx.spanId, isRoot);
-      if (traceEvent) exportStandalone(traceEvent);
+      if (traceEvent) exportStandalone(traceEvent, isLate);
     } catch (err) {
       (0, import_logger.getLogger)().debug("AggregatorSpanProcessor.onEnd failed", { error: err });
     }

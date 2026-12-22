@@ -1,11 +1,65 @@
 import { afterEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { context, trace, ROOT_CONTEXT, type Span } from '@opentelemetry/api'
+import { TracingContextManager } from '../../src/tracing/tracer.js'
 import { patchEventEmitter, unpatchEventEmitter } from '../../src/instrumentation/event-emitter-patch.js'
 
 afterEach(() => unpatchEventEmitter())
 
 describe('EventEmitter context patch', () => {
+  it('preserves bound callback arity, receiver, extra arguments and async context', async () => {
+    const manager = new TracingContextManager().enable()
+    const bound = trace.setSpan(ROOT_CONTEXT, {} as Span)
+    const receiver = {}
+    try {
+      const callback = manager.bind(bound, async function (this: object, value: number, ...rest: number[]) {
+        await Promise.resolve()
+        assert.equal(manager.active(), bound)
+        assert.equal(this, receiver)
+        return value + rest[0]!
+      })
+      assert.equal(callback.length, 1)
+      assert.equal(await callback.call(receiver, 2, 3), 5)
+      assert.equal(manager.active(), ROOT_CONTEXT)
+      const fail = manager.bind(bound, () => { throw new Error('from listener') })
+      assert.throws(fail, /from listener/)
+      assert.equal(manager.active(), ROOT_CONTEXT)
+    } finally {
+      manager.disable()
+    }
+  })
+
+  it('respects OTel instance binding while preserving ordinary registration context', () => {
+    const manager = new TracingContextManager().enable()
+    const first = { isRecording: () => true } as Span
+    const second = { isRecording: () => true } as Span
+    const seen: (Span | undefined)[] = []
+    const listener = () => seen.push(trace.getActiveSpan())
+    assert.ok(context.setGlobalContextManager(manager))
+    try {
+      patchEventEmitter()
+      const bound = context.bind(trace.setSpan(ROOT_CONTEXT, first), new EventEmitter())
+      const ordinary = new EventEmitter()
+      context.with(trace.setSpan(ROOT_CONTEXT, second), () => {
+        bound.once('fire', listener)
+        bound.on('remove', listener)
+        ordinary.once('fire', listener)
+      })
+      bound.off('remove', listener)
+      assert.equal(bound.listenerCount('remove'), 0)
+      bound.emit('fire')
+      bound.emit('fire')
+      ordinary.emit('fire')
+      assert.equal(seen.length, 2)
+      assert.equal(seen[0], first)
+      assert.equal(seen[1], second)
+    } finally {
+      context.disable()
+      manager.disable()
+    }
+  })
+
   it('removes wrapped listeners through their original callback', () => {
     patchEventEmitter()
     const emitter = new EventEmitter()

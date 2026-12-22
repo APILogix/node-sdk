@@ -87,7 +87,7 @@ const DEFAULT_FEATURES = Object.freeze({
 const DEFAULT_SAMPLING = Object.freeze({
   traces: 1,
   requests: 1,
-  spans: 1,
+  spans: 0,
   errors: 1,
   messages: 1,
   profiles: 1,
@@ -99,9 +99,9 @@ const DEFAULT_SAMPLING = Object.freeze({
   adaptive: false
 });
 const DEFAULT_TRANSPORT_ROUTES = Object.freeze({
-  traces: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/traces`, batchSize: 500, flushIntervalMs: 5e3, timeoutMs: 5e3, compression: "gzip", priority: "high" }),
-  requests: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/requests`, batchSize: 500, flushIntervalMs: 5e3, timeoutMs: 3e3, compression: "gzip", priority: "high" }),
-  spans: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/spans`, batchSize: 500, flushIntervalMs: 5e3, timeoutMs: 5e3, compression: "gzip", priority: "high" }),
+  traces: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/traces`, batchSize: 2e3, flushIntervalMs: 5e3, timeoutMs: 5e3, compression: "gzip", priority: "high" }),
+  requests: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/requests`, batchSize: 2e3, flushIntervalMs: 5e3, timeoutMs: 3e3, compression: "gzip", priority: "high" }),
+  spans: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/spans`, batchSize: 2e3, flushIntervalMs: 5e3, timeoutMs: 5e3, compression: "gzip", priority: "high" }),
   errors: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/errors`, batchSize: 100, flushIntervalMs: 1e3, timeoutMs: 3e3, compression: "gzip", priority: "critical" }),
   metrics: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/metrics`, batchSize: 1e3, flushIntervalMs: 1e4, timeoutMs: 5e3, compression: "gzip", priority: "normal" }),
   logs: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/logs`, batchSize: 200, flushIntervalMs: 1e4, timeoutMs: 5e3, compression: "gzip", priority: "normal" }),

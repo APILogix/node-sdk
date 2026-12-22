@@ -253,6 +253,27 @@ export function instrumentExpress(
   )
 }
 
+// Keep these callbacks outside the middleware's lexical scope. Asynchronous
+// errors can outlive the response and must still see its final route/status
+// without retaining the socket, request body or response through the store.
+function installRequestAccessors(extra: Record<string, unknown>, req: Request | undefined, res: Response | undefined) {
+  let status: number, method: string, url: string, route: string
+  Object.defineProperties(extra, {
+    getStatusCode: { value: () => res ? res.statusCode : status, configurable: true, writable: true },
+    getMethod: { value: () => req ? req.method : method, configurable: true, writable: true },
+    getUrl: { value: () => req ? req.originalUrl || req.url : url, configurable: true, writable: true },
+    getRoute: { value: () => req ? normalizeRoute(req) : route, configurable: true, writable: true },
+  })
+  return (finalStatus: number, finalMethod: string, finalUrl: string, finalRoute: string) => {
+    status = finalStatus
+    method = finalMethod
+    url = finalUrl
+    route = finalRoute
+    req = undefined
+    res = undefined
+  }
+}
+
 export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
   return function lynktraceExpressMiddleware(req: Request, res: Response, next: NextFunction): void {
     let nextCalled = false
@@ -281,7 +302,7 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
 
       let path = '/'
       try {
-        path = ((req?.path || req?.originalUrl || req?.url || '/').split('?')[0]) || '/'
+        path = requestPath(req)
       } catch {
         path = '/'
       }
@@ -342,14 +363,7 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
       const startTime = Date.now()
 
       const extra: Record<string, unknown> = tenantId ? { tenantId } : {}
-      try {
-        Object.defineProperties(extra, {
-          getStatusCode: { value: () => res?.statusCode, enumerable: false, configurable: true, writable: true },
-          getMethod: { value: () => req?.method, enumerable: false, configurable: true, writable: true },
-          getUrl: { value: () => req?.originalUrl || req?.url, enumerable: false, configurable: true, writable: true },
-          getRoute: { value: () => normalizeRoute(req), enumerable: false, configurable: true, writable: true },
-        })
-      } catch {}
+      const finishAccessors = installRequestAccessors(extra, req, res)
 
       const store = createContextStore(
         requestId,
@@ -421,28 +435,20 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
               const latencyMs = Date.now() - startTime
               const responseSize = typeof res?.getHeader === 'function' ? extractContentLength(res.getHeader('content-length')) : undefined
               const rawBody = (req as Request & { body?: unknown })?.body
-              const rawReqHeaders = req?.headers
-              const rawReqQuery = req?.query
+              const rawReqHeaders = captureHeaders ? req?.headers : undefined
+              const rawReqQuery = captureQuery ? req?.query : undefined
               const route = normalizeRoute(req)
               const method = req?.method ?? 'GET'
               const url = req?.originalUrl || req?.url || '/'
 
-              // Release closures over req and res so V8 can GC IncomingMessage/ServerResponse immediately
-              try {
-                Object.defineProperties(extra, {
-                  getStatusCode: { value: () => statusCode, enumerable: false, configurable: true, writable: true },
-                  getMethod: { value: () => method, enumerable: false, configurable: true, writable: true },
-                  getUrl: { value: () => url, enumerable: false, configurable: true, writable: true },
-                  getRoute: { value: () => route, enumerable: false, configurable: true, writable: true },
-                })
-              } catch {}
+              finishAccessors(statusCode, method, url, route)
 
               const currentActiveSpan = trace.getActiveSpan() ?? activeSpan
 
               if (currentActiveSpan && currentActiveSpan.isRecording?.() !== false) {
                 try {
                   if (typeof (currentActiveSpan as any).updateName === 'function') {
-                    ;(currentActiveSpan as any).updateName(`HTTP ${req?.method ?? 'GET'} ${route}`)
+                    ;(currentActiveSpan as any).updateName(`HTTP ${method} ${route}`)
                   }
                   const enrichmentAttrs: Record<string, string | number | boolean> = {
                     'http.route': route,
@@ -504,7 +510,7 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
                     captureRequest({
                       type: 'request',
                       requestId,
-                      method: req?.method ?? 'GET',
+                      method,
                       url: route,
                       statusCode,
                       latency: latencyMs,
@@ -639,6 +645,12 @@ export const lynktraceExpressErrorHandler = expressErrorHandler
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
+function requestPath(req: Request): string {
+  const path = req?.path || req?.originalUrl || req?.url || '/'
+  const query = path.indexOf('?')
+  return query === -1 ? path : path.slice(0, query) || '/'
+}
+
 function normalizeRoute(req: Request): string {
   try {
     const routePath = routePathToString(req?.route?.path)
@@ -647,7 +659,7 @@ function normalizeRoute(req: Request): string {
       return `${base}${routePath}`
     }
 
-    return (req?.path || req?.originalUrl || req?.url || '').split('?')[0] || '/'
+    return requestPath(req)
   } catch {
     return '/'
   }

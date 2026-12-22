@@ -80,6 +80,10 @@ export function computeExclusiveDuration(parentStartMs, parentEndMs, childInterv
         const clampedStart = Math.max(parentStartMs, child.startTime);
         const clampedEnd = Math.min(parentEndMs, child.endTime);
         if (clampedStart < clampedEnd) {
+            if (childIntervals.length === 1) {
+                const childDuration = clampedEnd - clampedStart;
+                return { inclusiveDuration, exclusiveDuration: Math.max(0, inclusiveDuration - childDuration), childDuration };
+            }
             validIntervals.push({ start: clampedStart, end: clampedEnd });
         }
     }

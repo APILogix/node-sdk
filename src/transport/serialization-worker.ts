@@ -6,7 +6,7 @@ import type { PrivacyConfig } from '../types/config.js'
 import type { SDKEvent } from '../types/event.js'
 import { safeJsonStringify } from '../utils/safe-json.js'
 import { sanitizeResourceAttributes } from '../utils/resource-context.js'
-import { assembleWire } from './wire-snapshot.js'
+import { encodeWire } from './wire-snapshot.js'
 
 let workerScrubber: SecurityScrubber | null = null
 let currentPrivacyConfigJson = ''
@@ -50,8 +50,8 @@ if (parentPort) {
         ? { events: safeEvents, route, timestamp: timestamp ?? Date.now(), ...(resource ? { resource: sanitizeResourceAttributes(resource, workerScrubber) } : {}) }
         : safeEvents
 
-      const jsonStr = message.type === 'prepared' ? assembleWire(message.prepared) : safeJsonStringify(payload)
-      const originalSize = Buffer.byteLength(jsonStr, 'utf8')
+      const encoded = message.type === 'prepared' ? encodeWire(message.prepared) : safeJsonStringify(payload)
+      const originalSize = Buffer.byteLength(encoded)
 
       if (typeof maxPayloadBytes === 'number' && maxPayloadBytes > 0 && originalSize > maxPayloadBytes) {
         try {
@@ -60,7 +60,7 @@ if (parentPort) {
         return
       }
 
-      let buffer = Buffer.from(jsonStr, 'utf8')
+      let buffer: Buffer = typeof encoded === 'string' ? Buffer.from(encoded, 'utf8') : encoded
 
       let algorithm = 'none'
       let compressedSize = originalSize
@@ -75,7 +75,8 @@ if (parentPort) {
         compressedSize = buffer.length
       }
 
-      const ab = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength)
+      // Copy exactly the encoded range, never transfer a shared Buffer slab.
+      const ab = Uint8Array.from(buffer).buffer
       try {
         parentPort!.postMessage(
           { id, buffer: Buffer.from(ab), algorithm, originalSize, compressedSize },

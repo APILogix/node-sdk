@@ -16,6 +16,48 @@ describe('TraceAggregator State Machine & Reliability Contract', () => {
     resetTraceAggregator()
   })
 
+  it('discards a normal unsampled trace before materializing tree nodes', () => {
+    const aggregator = new TraceAggregator({ slowTraceThresholdMs: 500 })
+    let reads = 0
+    aggregator.addSpan({
+      traceId: 'unsampled', spanId: 'root', isSampled: false,
+      startTime: 100, endTime: 101, duration: 1,
+      get attributes() { reads++; return {} },
+    })
+    aggregator.flushAll()
+    assert.equal(aggregator.isFinalized('unsampled'), true)
+    assert.equal(reads, 0)
+  })
+
+  it('preserves the original deadline when a new child interrupts quiescence', async () => {
+    const aggregator = new TraceAggregator({ gracePeriodMs: 30, maxFinalizationDelayMs: 80 })
+    aggregator.onSpanStart('reopen', 'root')
+    aggregator.onSpanEnd('reopen', 'root', true)
+    assert.equal(aggregator.getTraceState('reopen'), 'QUIESCING')
+    aggregator.onSpanStart('reopen', 'late')
+    assert.equal(aggregator.getTraceState('reopen'), 'ROOT_ENDED')
+    await new Promise(resolve => setTimeout(resolve, 110))
+    assert.ok(aggregator.isFinalized('reopen'))
+    assert.equal(aggregator.pendingCount, 0)
+  })
+
+  it('does not postpone an already due callback when a late child arrives', () => {
+    const aggregator = new TraceAggregator()
+    aggregator.onSpanStart('due', 'root')
+    aggregator.onSpanEnd('due', 'root', true)
+    // Simulate a busy loop that has not yet run the expired timeout.
+    const pending = (aggregator as unknown as {
+      pending: Map<string, { finalizationDeadline: number; finalizationTimer: NodeJS.Timeout }>
+    }).pending.get('due')!
+    const timer = pending.finalizationTimer
+    pending.finalizationDeadline = performance.now() - 1
+    aggregator.onSpanStart('due', 'child')
+    aggregator.onSpanEnd('due', 'child')
+    assert.equal(pending.finalizationTimer, timer)
+    aggregator.flushAll()
+    assert.equal(aggregator.pendingCount, 0)
+  })
+
   it('1. State machine transitions through OPEN -> ROOT_ENDED -> QUIESCING -> FINALIZED', async () => {
     const aggregator = new TraceAggregator({
       gracePeriodMs: 30,

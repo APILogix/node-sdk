@@ -7,6 +7,7 @@ export declare function snapshotEventForExit(event: SDKEvent): SDKEvent;
 export declare function restoreEvent(event: SDKEvent): SDKEvent;
 export declare function rememberScrubbed(event: SDKEvent, policy: SecurityScrubber): void;
 export declare function snapshotBytes(event: SDKEvent): number;
+export declare function snapshotJsonLength(event: SDKEvent): number;
 export interface WireParts {
     parts: string[];
     envelope: string;

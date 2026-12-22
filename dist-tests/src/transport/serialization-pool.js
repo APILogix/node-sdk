@@ -171,10 +171,12 @@ export class SerializationPool {
     }
     // No waiting queue for the low-latency path. If a worker is starting,
     // saturated or unavailable the caller can assemble the same bytes locally.
-    async tryPrepared(prepared, compression, maxPayloadBytes) {
+    async tryPrepared(prepared, compression, maxPayloadBytes, allowStartup = false) {
         if (this.destroyed || this.poolSize <= 0 || prepared.chars > 1024 * 1024)
             return;
-        if (!this.started)
+        // Prepared payloads already bypass object cloning. Use the existing pool
+        // opportunistically unless the operator explicitly configured offloading.
+        if (!this.started && allowStartup)
             this.startWorkers();
         if (!this.readyWorkers.size || this.pendingRequests.size >= 2 * this.readyWorkers.size)
             return;

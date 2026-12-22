@@ -27,7 +27,8 @@ __export(wire_snapshot_exports, {
   rememberScrubbed: () => rememberScrubbed,
   restoreEvent: () => restoreEvent,
   snapshotBytes: () => snapshotBytes,
-  snapshotEventForExit: () => snapshotEventForExit
+  snapshotEventForExit: () => snapshotEventForExit,
+  snapshotJsonLength: () => snapshotJsonLength
 });
 module.exports = __toCommonJS(wire_snapshot_exports);
 const snapshots = /* @__PURE__ */ new WeakMap();
@@ -80,6 +81,9 @@ function rememberScrubbed(event, policy) {
 function snapshotBytes(event) {
   return (snapshots.get(event)?.json.length ?? 0) * 2;
 }
+function snapshotJsonLength(event) {
+  return snapshots.get(event)?.json.length ?? 0;
+}
 function prepareScrubbedBatch(events, policy, route, resource) {
   const parts = [];
   let chars = 0;
@@ -110,5 +114,6 @@ function encodeScrubbedBatch(events, policy, route, resource) {
   rememberScrubbed,
   restoreEvent,
   snapshotBytes,
-  snapshotEventForExit
+  snapshotEventForExit,
+  snapshotJsonLength
 });

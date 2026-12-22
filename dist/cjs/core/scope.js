@@ -279,59 +279,90 @@ function withScope(fn) {
 function applyScopeToEvent(event, owned = false) {
   const ctx = (0, import_context.getRequestContext)();
   const scope = getActiveScope();
+  const scopeEmpty = scope.isEmpty();
   const enriched = owned ? event : { ...event };
-  if (owned && !ctx?.userId && scope.isEmpty() && (!ctx?.tags || Object.keys(ctx.tags).length === 0) && (!ctx?.extra || Object.keys(ctx.extra).length === 0)) return enriched;
-  if (ctx?.userId && !enriched["user"]) {
-    enriched["user"] = { id: ctx.userId };
-  } else if (scope.getUser() && !enriched["user"]) {
-    enriched["user"] = scope.getUser();
-  }
-  const mergedTags = { ...scope.getTags() };
-  let mergedTagCount = Object.keys(mergedTags).length;
-  if (ctx?.tags) {
-    let contextTagCount = 0;
-    for (const key in ctx.tags) {
-      if (!Object.prototype.hasOwnProperty.call(ctx.tags, key)) continue;
-      if (contextTagCount++ >= MAX_SCOPE_KEYS) break;
-      const value = ctx.tags[key];
-      const exists = Object.prototype.hasOwnProperty.call(mergedTags, key);
-      if (typeof value === "string" && isSafeKey(key) && (exists || mergedTagCount < MAX_SCOPE_KEYS)) {
-        mergedTags[key] = value.slice(0, MAX_SCOPE_TAG_LENGTH);
-        if (!exists) mergedTagCount++;
+  if (scopeEmpty && !ctx?.userId && !ctx?.tags && !ctx?.extra) return enriched;
+  if (!enriched["user"]) {
+    if (ctx?.userId) {
+      enriched["user"] = { id: ctx.userId };
+    } else if (!scopeEmpty) {
+      const scopeUser = scope.getUser();
+      if (scopeUser) {
+        enriched["user"] = scopeUser;
       }
     }
   }
-  if (Object.keys(mergedTags).length > 0) {
-    enriched["tags"] = mergedTags;
-  }
-  const mergedExtra = {};
-  let scopeExtraCount = 0;
-  const scopeExtras = scope.getExtras();
-  for (const key in scopeExtras) {
-    if (!Object.prototype.hasOwnProperty.call(scopeExtras, key)) continue;
-    if (scopeExtraCount++ >= MAX_SCOPE_EXTRAS) break;
-    const value = scopeExtras[key];
-    if (typeof value !== "function" && typeof value !== "symbol") {
-      mergedExtra[key] = value;
+  let mergedTags;
+  let mergedTagCount = 0;
+  if (!scopeEmpty) {
+    const scopeTags = scope.getTags();
+    for (const key in scopeTags) {
+      if (!Object.prototype.hasOwnProperty.call(scopeTags, key)) continue;
+      if (mergedTags === void 0) mergedTags = {};
+      mergedTags[key] = scopeTags[key];
+      mergedTagCount++;
     }
   }
-  if (ctx?.extra) {
-    let contextExtraCount = 0;
-    for (const key in ctx.extra) {
-      if (!Object.prototype.hasOwnProperty.call(ctx.extra, key)) continue;
-      if (contextExtraCount++ >= MAX_SCOPE_EXTRAS) break;
-      const value = ctx.extra[key];
+  const ctxTags = ctx?.tags;
+  if (ctxTags) {
+    let contextTagCount = 0;
+    for (const key in ctxTags) {
+      if (!Object.prototype.hasOwnProperty.call(ctxTags, key)) continue;
+      if (contextTagCount++ >= MAX_SCOPE_KEYS) break;
+      const value = ctxTags[key];
+      if (typeof value === "string" && isSafeKey(key)) {
+        const exists = mergedTags !== void 0 && Object.prototype.hasOwnProperty.call(mergedTags, key);
+        if (exists || mergedTagCount < MAX_SCOPE_KEYS) {
+          if (mergedTags === void 0) mergedTags = {};
+          mergedTags[key] = value.length > MAX_SCOPE_TAG_LENGTH ? value.slice(0, MAX_SCOPE_TAG_LENGTH) : value;
+          if (!exists) mergedTagCount++;
+        }
+      }
+    }
+  }
+  if (mergedTags !== void 0) {
+    enriched["tags"] = mergedTags;
+  }
+  let mergedExtra;
+  if (!scopeEmpty) {
+    let scopeExtraCount = 0;
+    const scopeExtras = scope.getExtras();
+    for (const key in scopeExtras) {
+      if (!Object.prototype.hasOwnProperty.call(scopeExtras, key)) continue;
+      if (scopeExtraCount++ >= MAX_SCOPE_EXTRAS) break;
+      const value = scopeExtras[key];
       if (typeof value !== "function" && typeof value !== "symbol") {
+        if (mergedExtra === void 0) mergedExtra = {};
         mergedExtra[key] = value;
       }
     }
   }
-  if (Object.keys(mergedExtra).length > 0) {
+  const ctxExtra = ctx?.extra;
+  if (ctxExtra) {
+    let contextExtraCount = 0;
+    for (const key in ctxExtra) {
+      if (!Object.prototype.hasOwnProperty.call(ctxExtra, key)) continue;
+      if (contextExtraCount++ >= MAX_SCOPE_EXTRAS) break;
+      const value = ctxExtra[key];
+      if (typeof value !== "function" && typeof value !== "symbol") {
+        if (mergedExtra === void 0) mergedExtra = {};
+        mergedExtra[key] = value;
+      }
+    }
+  }
+  if (mergedExtra !== void 0) {
     enriched["extra"] = mergedExtra;
   }
-  const contexts = scope.getContext();
-  if (contexts && Object.keys(contexts).length > 0) {
-    enriched["contexts"] = contexts;
+  if (!scopeEmpty) {
+    const contexts = scope.getContext();
+    if (contexts) {
+      for (const key in contexts) {
+        if (Object.prototype.hasOwnProperty.call(contexts, key)) {
+          enriched["contexts"] = contexts;
+          break;
+        }
+      }
+    }
   }
   return enriched;
 }

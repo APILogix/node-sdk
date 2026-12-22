@@ -61,6 +61,9 @@ export function rememberScrubbed(event, policy) {
 export function snapshotBytes(event) {
     return (snapshots.get(event)?.json.length ?? 0) * 2;
 }
+export function snapshotJsonLength(event) {
+    return snapshots.get(event)?.json.length ?? 0;
+}
 export function prepareScrubbedBatch(events, policy, route, resource) {
     const parts = [];
     let chars = 0;

@@ -16,7 +16,9 @@ export class RingBuffer<T> {
       throw new RangeError(`RingBuffer capacity must be a positive integer, got ${capacity}`)
     }
     this.capacity = capacity
-    this.buffer = new Array<T | undefined>(capacity).fill(undefined)
+    // Most per-request breadcrumb buffers stay empty. Writes before the
+    // first wrap are contiguous, so grow only as entries arrive.
+    this.buffer = []
   }
 
   /** Push an item. If at capacity, the oldest item is evicted. */
@@ -55,7 +57,7 @@ export class RingBuffer<T> {
 
   /** Clear all items from the buffer. */
   clear(): void {
-    this.buffer.fill(undefined)
+    this.buffer.length = 0
     this.head = 0
     this.count = 0
   }

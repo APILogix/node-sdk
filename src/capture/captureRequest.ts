@@ -22,6 +22,12 @@ export function captureRequest(event: RequestEvent): void {
   const logger = getLogger()
 
   try {
+    // The middleware usually has all three IDs. captureEvent still makes
+    // the bounded snapshot before any asynchronous processing.
+    if (event.type === 'request' && event.requestId && event.traceId && event.spanId) {
+      captureEvent(event)
+      return
+    }
     const activeSpan = trace.getActiveSpan()
     const ctx = getRequestContext()
     const traceId = event.traceId ?? activeSpan?.spanContext().traceId ?? ctx?.traceId ?? getTraceId()

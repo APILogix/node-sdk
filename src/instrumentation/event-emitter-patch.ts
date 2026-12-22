@@ -33,6 +33,9 @@ let originalPrependListener: ListenerMethod | null = null
 let originalPrependOnceListener: ListenerMethod | null = null
 
 const contextListenerCache = new WeakMap<Context, WeakMap<EventListener, RemovableListener>>()
+// OTel binds the listener itself on these instances, including once()'s
+// internal on() call. Wrapping again also interferes with listener removal.
+export const otelBoundEmitters = new WeakSet<EventEmitter>()
 
 function isSpanEnded(span: unknown): boolean {
   if (!span || typeof span !== 'object') return true
@@ -75,16 +78,16 @@ export function patchEventEmitter(): void {
   originalPrependOnceListener = EventEmitter.prototype.prependOnceListener
 
   const bind = (emitter: EventEmitter, listener: EventListener): EventListener => {
-    if (typeof listener !== 'function' || isGlobalOrSystemEmitter(emitter)) {
-      return listener
-    }
-
-    const activeSpan = trace.getActiveSpan()
-    if (!activeSpan || isSpanEnded(activeSpan)) {
+    if (typeof listener !== 'function' || otelBoundEmitters.has(emitter)) {
       return listener
     }
 
     const activeCtx = otelContext.active()
+    const activeSpan = trace.getSpan(activeCtx)
+    if (!activeSpan || isSpanEnded(activeSpan) || isGlobalOrSystemEmitter(emitter)) {
+      return listener
+    }
+
     let perContextCache = contextListenerCache.get(activeCtx)
     if (perContextCache) {
       const cached = perContextCache.get(listener)
@@ -118,16 +121,17 @@ export function patchEventEmitter(): void {
     listener: EventListener,
     prepend: boolean,
   ): EventEmitter => {
-    if (typeof listener !== 'function' || isGlobalOrSystemEmitter(emitter)) {
+    if (typeof listener !== 'function' || otelBoundEmitters.has(emitter)) {
       return (prepend ? originalPrependOnceListener! : originalOnce!).call(emitter, event, listener)
     }
 
-    const activeSpan = trace.getActiveSpan()
-    if (!activeSpan || isSpanEnded(activeSpan)) {
+    const activeCtx = otelContext.active()
+    const activeSpan = trace.getSpan(activeCtx)
+    if (!activeSpan || isSpanEnded(activeSpan) || isGlobalOrSystemEmitter(emitter)) {
       return (prepend ? originalPrependOnceListener! : originalOnce!).call(emitter, event, listener)
     }
 
-    let bound: Context | undefined = otelContext.active()
+    let bound: Context | undefined = activeCtx
     let spanRef: unknown = activeSpan
 
     const wrapper: RemovableListener = function contextBoundOnceListener(this: EventEmitter, ...args: any[]): unknown {

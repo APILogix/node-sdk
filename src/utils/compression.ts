@@ -11,7 +11,10 @@ export type CompressionAlgorithm = 'gzip' | 'brotli' | 'none'
  * Uses Z_BEST_SPEED for minimal latency in hot paths.
  */
 export async function compressGzip(data: Buffer): Promise<Buffer> {
-  return gzipAsync(data, { level: constants.Z_BEST_SPEED }) as Promise<Buffer>
+  // Each output chunk requires another libuv completion. Allow a typical
+  // telemetry batch to finish in one pass even when the loop is busy.
+  const chunkSize = Math.max(16_384, Math.min(262_144, Math.ceil(data.length / 4)))
+  return gzipAsync(data, { level: constants.Z_BEST_SPEED, chunkSize }) as Promise<Buffer>
 }
 
 /**

@@ -121,6 +121,7 @@ async function startMockBackend() {
                     sampling: {
                         ...BAKED_IN_REMOTE_CONFIG.sampling,
                         traces: 1,
+                        spans: 1,
                         requests: 1,
                         errors: 1,
                         profiles: 1,

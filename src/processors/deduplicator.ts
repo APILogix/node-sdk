@@ -23,32 +23,45 @@ const CLEANUP_INTERVAL_MS = 300_000 // 5 minutes
 
 class LRUCache<K, V> {
   private cache = new Map<K, V>()
+  // A live cursor avoids rescanning deleted slots on consecutive evictions.
+  // Release it on other mutations so a hit-only workload can't pin obsolete
+  // backing tables through an idle iterator.
+  private oldest?: IterableIterator<K> | undefined
+  private evict(): void {
+    this.oldest ??= this.cache.keys()
+    const key = this.oldest.next()
+    if (!key.done) this.cache.delete(key.value)
+    if (!this.cache.size) this.oldest = undefined
+  }
   constructor(private capacity: number) {}
   setCapacity(capacity: number) {
-    this.capacity = capacity
-    while (this.cache.size > this.capacity) {
-      this.cache.delete(this.cache.keys().next().value!)
-    }
+    this.capacity = Math.max(0, capacity)
+    while (this.cache.size > this.capacity) this.evict()
+    this.oldest = undefined
   }
   get(key: K): V | undefined {
-    if (!this.cache.has(key)) return undefined
-    const val = this.cache.get(key)!
-    this.cache.delete(key)
+    const val = this.cache.get(key)
+    if (val === undefined) return undefined
+    this.delete(key)
     this.cache.set(key, val)
     return val
   }
   set(key: K, value: V): void {
+    if (this.capacity === 0) return
     if (this.cache.has(key)) {
-      this.cache.delete(key)
+      this.delete(key)
     } else if (this.cache.size >= this.capacity) {
-      this.cache.delete(this.cache.keys().next().value!)
+      this.evict()
     }
     this.cache.set(key, value)
   }
   has(key: K): boolean { return this.cache.has(key) }
-  delete(key: K): boolean { return this.cache.delete(key) }
+  delete(key: K): boolean {
+    this.oldest = undefined
+    return this.cache.delete(key)
+  }
   get size(): number { return this.cache.size }
-  clear(): void { this.cache.clear() }
+  clear(): void { this.cache.clear(); this.oldest = undefined }
   entries(): IterableIterator<[K, V]> { return this.cache.entries() }
   values(): IterableIterator<V> { return this.cache.values() }
 }

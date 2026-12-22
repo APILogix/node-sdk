@@ -192,7 +192,8 @@ export class ConnectionManager {
       bodyTimeout: this.options.socketTimeoutMs,
       keepAliveTimeout: this.options.idleConnectionTimeoutMs,
       keepAliveMaxTimeout: this.options.idleConnectionTimeoutMs,
-      keepAliveTimeoutThreshold: 0,
+      // Leave undici's safety margin intact. Reuse up to the server's
+      // advertised expiry races the peer closing the idle connection.
     })
     this.dispatchers.set(route, { dispatcher, createdAt: now, pools })
     // Expired pools accept no more work; already-dispatched requests can finish.

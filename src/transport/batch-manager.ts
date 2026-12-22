@@ -26,7 +26,7 @@ import { invokeAsyncHook } from '../utils/observe-async-result.js'
 import { sanitizeResourceAttributes } from '../utils/resource-context.js'
 import { getProxyDispatcher } from '../utils/proxy.js'
 import { sendWithFallback } from './failover.js'
-import { assembleWire, prepareScrubbedBatch, restoreEvent } from './wire-snapshot.js'
+import { encodeWire, prepareScrubbedBatch, restoreEvent } from './wire-snapshot.js'
 import { SAFETY_CEILINGS } from '../constants/limits.js'
 
 const WORKER_SERIALIZATION_THRESHOLD_BYTES = 50 * 1024 // 50KB
@@ -576,7 +576,7 @@ export class BatchManager {
         if (processed) {
           serializeResult = processed
         } else if (prepared) {
-          const encoded = Buffer.from(assembleWire(prepared))
+          const encoded = encodeWire(prepared)
           const tooLarge = encoded.byteLength > this.options.maxPayloadBytes
           const buffer = isGzip && !tooLarge ? await compressGzip(encoded) : encoded
           serializeResult = {
@@ -1167,9 +1167,13 @@ export class BatchManager {
   private effectiveConcurrency(): number {
     const limit = this.options.connectionManager.maxForRoute(this.options.route)
     const scaled = Math.floor(limit * this.options.healthMonitor.concurrencyScale(this.options.route))
+    // A slow first ACK must not serialize a burst behind one cold socket.
+    // Ramp up only for a backlog of complete batches and respect both the
+    // health-scaled route limit and the global connection semaphore.
     const warmed = this.totalRequests >= WARMUP_SUCCESS_THRESHOLD
       ? scaled
-      : Math.min(scaled, this.totalRequests + 1)
+      : Math.min(scaled, this.totalRequests + 1 +
+          Math.min(3, Math.floor(this.options.queue.size() / this.getEffectiveMaxBatchSize())))
     return Math.max(1, warmed)
   }
 

@@ -28,7 +28,7 @@ import { captureException } from '../capture/captureException.js';
 import { captureRequest } from '../capture/captureRequest.js';
 import { trace, context, SpanKind, SpanStatusCode } from '@opentelemetry/api';
 import { client } from '../core/client.js';
-import { createContextStore, withContext, getRequestContext, getTraceId, getSpanId, } from '../core/context.js';
+import { createContextStore, withContext, getRequestContext, } from '../core/context.js';
 import { FeatureController } from '../core/feature-controller.js';
 import { KillswitchEngine } from '../core/killswitch-engine.js';
 import { SDK_NAME, SDK_VERSION } from '../constants/version.js';
@@ -413,6 +413,13 @@ export function lynktraceMiddleware(options = {}) {
                                     try {
                                         const bodySnapshot = captureBodySnapshot(rawBody, captureBody);
                                         // Emit the discrete request event to the canonical requests route.
+                                        const ids = trace.getActiveSpan()?.spanContext();
+                                        const fallback = ((!ids?.traceId && !store.traceId) || (!ids?.spanId && !store.spanId))
+                                            ? activeSpan?.spanContext() : undefined;
+                                        if (ids?.traceId && !store.traceId)
+                                            store.traceId = ids.traceId;
+                                        if (ids?.spanId && !store.spanId)
+                                            store.spanId = ids.spanId;
                                         captureRequest({
                                             type: 'request',
                                             requestId,
@@ -421,8 +428,8 @@ export function lynktraceMiddleware(options = {}) {
                                             statusCode,
                                             latency: latencyMs,
                                             timestamp: startTime,
-                                            traceId: getTraceId() ?? store.traceId ?? activeSpan?.spanContext()?.traceId,
-                                            spanId: getSpanId() ?? store.spanId ?? activeSpan?.spanContext()?.spanId,
+                                            traceId: ids?.traceId || store.traceId || fallback?.traceId,
+                                            spanId: ids?.spanId || store.spanId || fallback?.spanId,
                                             ...(userId ? { userId } : {}),
                                             ...(tenantId ? { tenantId } : {}),
                                             ...(sessionId ? { sessionId } : {}),
@@ -481,7 +488,8 @@ export function lynktraceMiddleware(options = {}) {
                     safeNext();
                 }
             };
-            if (activeSpan) {
+            const current = context.active();
+            if (activeSpan && ((parentContext && parentContext !== current) || trace.getSpan(current) !== activeSpan)) {
                 try {
                     context.with(trace.setSpan(parentContext ?? context.active(), activeSpan), runInScope);
                 }

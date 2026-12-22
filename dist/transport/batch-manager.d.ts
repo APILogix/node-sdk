@@ -4,6 +4,35 @@ import { TransportEventQueue, type QueueDropInfo } from './transport-event-queue
 import { ConnectionManager } from './connection-manager.js';
 import { HealthMonitor } from './health-monitor.js';
 import type { EnterpriseRoute, RouteDefinition } from './route-registry.js';
+export type FlushReason = 'size' | 'bytes' | 'timer' | 'shutdown' | 'immediate' | 'other';
+export type FlushReasonCounts = Record<FlushReason, number>;
+/** Sliding-window POST rate limiter (supports custom window durations for per-route, global, and fatal caps). */
+export declare class PostRateLimiter {
+    private readonly now;
+    private readonly timestamps;
+    readonly maxPostsPerWindow: number;
+    readonly windowMs: number;
+    constructor(maxPostsPerWindow: number, windowMs?: number, now?: () => number);
+    /** Backward-compatible getter for 1-second limiters. */
+    get maxPostsPerSecond(): number;
+    private prune;
+    canAcquire(at?: number): boolean;
+    tryAcquire(at?: number): boolean;
+    msUntilAvailable(at?: number): number;
+}
+/** Sliding-window uncompressed byte rate limiter shared across routes on a TransportRouter. */
+export declare class ByteRateLimiter {
+    private readonly now;
+    private readonly entries;
+    private head;
+    private runningBytes;
+    readonly maxBytesPerWindow: number;
+    readonly windowMs: number;
+    constructor(maxBytesPerWindow: number, windowMs?: number, now?: () => number);
+    private prune;
+    msUntilAvailable(bytes: number, at?: number): number;
+    record(bytes: number, at?: number): void;
+}
 export interface BatchManagerOptions {
     readonly route: EnterpriseRoute;
     readonly definition: RouteDefinition;
@@ -12,9 +41,20 @@ export interface BatchManagerOptions {
     readonly connectionManager: ConnectionManager;
     readonly healthMonitor: HealthMonitor;
     readonly maxBatchSize: number;
-    readonly minBatchSize: number;
+    /** @deprecated No longer triggers flushes; retained for option compatibility. */
+    readonly minBatchSize?: number;
     readonly maxWaitTimeMs: number;
     readonly maxPayloadBytes: number;
+    /** Byte threshold strictly below maxPayloadBytes that triggers/caps a batch. */
+    readonly maxBatchBytes?: number;
+    /** True only for explicit immediate routes (errors, crons). */
+    readonly immediate?: boolean;
+    readonly postRateLimiter?: PostRateLimiter;
+    readonly globalRateLimiter?: PostRateLimiter;
+    readonly byteRateLimiter?: ByteRateLimiter;
+    readonly fatalRateLimiter?: PostRateLimiter;
+    /** Maximum batch event count when deferred by rate limiting (defaults to SAFETY_CEILINGS.batchSize = 5,000). */
+    readonly maxDeferredBatchSize?: number;
     readonly socketTimeoutMs: number;
     /** Compression algorithm used. Defaults to 'none' for crons, 'gzip' for all other telemetry routes. */
     readonly compression?: 'gzip' | 'none' | undefined;
@@ -34,10 +74,14 @@ export interface BatchManagerStats {
     readonly totalRetries: number;
     readonly totalRequests: number;
     readonly avgBatchSize: number;
+    readonly flushReasons: Readonly<FlushReasonCounts>;
+    readonly queueHighWaterMark: number;
+    readonly rateLimitDeferrals: number;
 }
 export declare class BatchManager {
     private readonly options;
     private timer;
+    private rateLimitTimer;
     private activeSends;
     private readonly activeSendPromises;
     private readonly activeBatches;
@@ -57,14 +101,19 @@ export declare class BatchManager {
     private totalRetries;
     private totalRequests;
     private totalBatchEvents;
+    private readonly flushReasons;
     private destroyed;
     private firstQueuedAt;
+    private deferredByRateLimit;
+    private rateLimitDeferrals;
     private serializationBatchSizeLimit;
+    private readonly maxBatchBytes;
+    private readonly maxDeferredBatchSize;
     private readonly fetchImpl;
     constructor(options: BatchManagerOptions);
     enqueue(event: SDKEvent): boolean;
     /** Drain without event-loop polling; waits only on tracked work promises. */
-    flush(timeoutMs?: number): Promise<void>;
+    flush(timeoutMs?: number, reason?: FlushReason): Promise<void>;
     /**
      * Stop new work, cancel delayed retries, abort active requests, and return
      * any batches that could not be quiesced within the bounded wait.
@@ -78,7 +127,10 @@ export declare class BatchManager {
     /** Trigger a non-forced pump for externally requeued items (e.g. during transport reconfiguration). */
     schedulePump(): void;
     private pump;
+    private isImmediateDispatch;
+    private resolveFlushReason;
     private nextSerializableBatch;
+    private getDeferredMaxBatchSize;
     private sendBatch;
     private retryOrRetain;
     private cancelPendingRetries;
@@ -93,5 +145,7 @@ export declare class BatchManager {
     private getEffectiveMaxWaitMs;
     private effectiveMaxWaitMs;
     private ensureTimer;
+    private ensureRateLimitTimer;
     private clearTimer;
+    private clearRateLimitTimer;
 }

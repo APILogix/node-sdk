@@ -16,6 +16,40 @@ const request = {
 
 afterEach(() => closePipelineWorker())
 
+it('settles every admitted worker result once across sustained bursts', async () => {
+  const policy = SecurityScrubber.createIsolated(config.privacy)
+  const start = pipelineStats()
+  const jobs = []
+  for (let i = 0; i < 960; i++) {
+    const event = { ...request, eventId: String(i) } as SDKEvent
+    jobs.push(dispatchPipeline({ event }, metadata, policy))
+  }
+  const results = await Promise.all(jobs)
+  for (const [index, json] of results.entries()) {
+    assert.ok(json)
+    assert.equal(JSON.parse(json).eventId, String(index))
+    assert.equal(json.includes('private'), false)
+  }
+  assert.equal(pipelineStats().completed - start.completed, jobs.length)
+  assert.equal(pipelineStats().pending, 0)
+})
+
+it('preserves order, UTF-8, escaped delimiters and privacy across large worker replies', async () => {
+  const policy = SecurityScrubber.createIsolated(config.privacy)
+  const events = Array.from({ length: 64 }, (_, index) => ({
+    ...request, eventId: String(index), body: { city: 'जयपुर\n🚀'.repeat(180), password: 'private' },
+  } as SDKEvent))
+  const results = await Promise.all(events.map(event => dispatchPipeline({ event }, metadata, policy)))
+  let size = 0
+  for (const [i, result] of results.entries()) {
+    assert.ok(result)
+    size += result.length
+    assert.equal(result.includes('private'), false)
+    assert.equal(result, JSON.stringify(policy.scrub(normalizeEvent(events[i]!, metadata))))
+  }
+  assert.ok(size >= 65536)
+})
+
 it('reuses stable settings and rotates privacy and metadata without leaking old labels', async () => {
   const policy = SecurityScrubber.createIsolated(config.privacy)
   const fixed = Object.freeze({ ...metadata })

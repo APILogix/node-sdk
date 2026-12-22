@@ -7,6 +7,7 @@ import type { SDKEvent, EventMetadata } from '../types/event.js';
 export declare function getNormalizationStats(): {
     normalizations: number;
     snapshots: number;
+    truncatedTraceNodes: number;
 };
 /** Normalize an SDK-owned OTel span without duplicating its scalar dictionary.
  * The provider labels travel separately and are merged under the current policy.
