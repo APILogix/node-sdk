@@ -1,7 +1,22 @@
 import { describe, it, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { LoadShedder } from '../../src/transport/load-shedder.js'
-import { AdaptivePressureMonitor } from '../../src/utils/adaptive-pressure.js'
+import http from 'node:http'
+import { trace } from '@opentelemetry/api'
+import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
+import { LoadShedder, loadShedder } from '../../src/transport/load-shedder.js'
+import { AdaptivePressureMonitor, adaptivePressure } from '../../src/utils/adaptive-pressure.js'
+import { ConfigManager } from '../../src/core/config-manager.js'
+import { SamplingEngine } from '../../src/core/sampling-engine.js'
+import { FeatureController } from '../../src/core/feature-controller.js'
+import { KillswitchEngine } from '../../src/core/killswitch-engine.js'
+import { EntitlementGate } from '../../src/core/entitlement-gate.js'
+import { LimitsEngine } from '../../src/core/limits-engine.js'
+import { SecurityScrubber } from '../../src/processors/security-scrubber.js'
+import { TransportRouter } from '../../src/transport/transport-router.js'
+import { initTracer, shutdownTracer } from '../../src/tracing/tracer.js'
+import { resetTraceAggregator } from '../../src/tracing/trace-aggregator.js'
+import { resetEventPipeline, drainPendingEventProcessing } from '../../src/core/event-pipeline.js'
+import { client } from '../../src/core/client.js'
 
 describe('Item K (#15): early pre-allocation load shedding under pressure', () => {
   afterEach(() => {
@@ -71,5 +86,111 @@ describe('Item K (#15): early pre-allocation load shedding under pressure', () =
     }
     monitor.poll()
     assert.equal(monitor.getState(), 'CRITICAL')
+  })
+
+  it('keeps host HTTP requests unaffected (200 OK) while AggregatorSpanProcessor sheds spans early under synthetic CRITICAL pressure', async () => {
+    const prevGetState = adaptivePressure.getState.bind(adaptivePressure)
+    let sentTraces = 0
+    const cfg = {
+      ...TEST_REMOTE_CONFIG,
+      features: { ...TEST_REMOTE_CONFIG.features, tracing: true, requestCapture: false, errors: false, metrics: false },
+      sampling: { ...TEST_REMOTE_CONFIG.sampling, traces: 1, requests: 0, spans: 1, routes: {} },
+    }
+    const server = http.createServer((_req, res) => {
+      const span = trace.getTracer('item-k-http').startSpan('http-work')
+      span.end()
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{"ok":true}')
+    })
+
+    try {
+      await shutdownTracer()
+      resetTraceAggregator()
+      resetEventPipeline()
+      loadShedder.reset()
+      ConfigManager.reset()
+      SamplingEngine.reset()
+      FeatureController.reset()
+      KillswitchEngine.reset()
+      EntitlementGate.reset()
+      LimitsEngine.reset()
+      SecurityScrubber.reset()
+      await TransportRouter.reset()
+      client.clearConfig()
+      if (client.getState() === 'initialized' || client.getState() === 'initializing') {
+        client.setState('stopping')
+        client.setState('stopped')
+      }
+      if (client.getState() !== 'created') client.setState('created')
+
+      ConfigManager.getInstance().initialize({} as never, cfg)
+      KillswitchEngine.initialize(cfg.killswitches)
+      SamplingEngine.initialize(cfg.sampling)
+      FeatureController.initialize(cfg.features)
+      LimitsEngine.initialize(cfg.limits)
+      SecurityScrubber.initialize(cfg.privacy)
+      EntitlementGate.initialize(cfg.entitlements)
+      const router = await TransportRouter.initialize(
+        cfg.transport,
+        'test-key-123456',
+        async (url) => {
+          if (String(url).includes('/traces')) sentTraces++
+          return new Response('{"success":true}', { status: 200 })
+        },
+        cfg.limits,
+      )
+      initTracer(cfg)
+      client.setState('initializing')
+      client.markInitialized()
+
+      adaptivePressure.getState = () => 'CRITICAL'
+
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+      const addr = server.address() as { port: number }
+      const totalRequests = 60
+      let okCount = 0
+      for (let i = 0; i < totalRequests; i++) {
+        const status = await new Promise<number>((resolve, reject) => {
+          const req = http.get({ host: '127.0.0.1', port: addr.port, path: `/probe-${i}` }, (res) => {
+            res.resume()
+            res.once('end', () => resolve(res.statusCode ?? 0))
+          })
+          req.on('error', reject)
+        })
+        if (status === 200) okCount++
+      }
+      await drainPendingEventProcessing()
+      await router.flushAll()
+
+      assert.equal(okCount, totalRequests, 'all host HTTP requests must return 200 OK under synthetic CRITICAL pressure')
+      const stats = loadShedder.getStats()
+      assert.ok(stats.totalShed > 0, `expected early span shedding under CRITICAL pressure, got totalShed=${stats.totalShed}`)
+      assert.equal(stats.droppedByPriority.p2_request, stats.totalShed)
+      assert.ok(stats.groupsShed > 0, 'expected groupsShed counter to increment')
+      assert.ok(stats.totalShed < totalRequests, 'deterministic keep sample must still allow some spans through')
+      assert.ok(sentTraces >= 0)
+    } finally {
+      adaptivePressure.getState = prevGetState
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      await drainPendingEventProcessing()
+      await shutdownTracer()
+      resetTraceAggregator()
+      resetEventPipeline()
+      loadShedder.reset()
+      await TransportRouter.reset()
+      SamplingEngine.reset()
+      FeatureController.reset()
+      KillswitchEngine.reset()
+      EntitlementGate.reset()
+      LimitsEngine.reset()
+      SecurityScrubber.reset()
+      ConfigManager.reset()
+      client.clearConfig()
+      if (client.getState() === 'initialized' || client.getState() === 'initializing') {
+        client.setState('stopping')
+        client.setState('stopped')
+      }
+      if (client.getState() !== 'created') client.setState('created')
+    }
   })
 })
