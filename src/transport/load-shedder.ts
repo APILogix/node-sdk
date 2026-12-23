@@ -204,6 +204,41 @@ export class LoadShedder {
   }
 
   /**
+   * Fast pre-allocation bailout for finished spans under CRITICAL pressure.
+   * Avoids running `spanToEvent()`, `generateId()`, and `postMessage()` for
+   * non-error spans belonging to traces outside the deterministic keep sample.
+   * Returns true if the span should be dropped immediately.
+   */
+  shouldShedEarlySpan(traceId: string, isErrorSpan = false): boolean {
+    if (isErrorSpan) {
+      if (traceId) this.groupTracker.markError(traceId, false)
+      return false
+    }
+    const state = normalizePressureState(this.getPressureState())
+    if (state !== 'CRITICAL') return false
+    if (traceId && this.groupTracker.hasError(traceId)) return false
+    if (traceId && shouldKeepDeterministicGroupSample(traceId, CRITICAL_P2_GROUP_KEEP_RATE)) {
+      return false
+    }
+    this.droppedCounts.p2_request++
+    this.totalShed++
+    if (traceId && !this.seenGroups.has(traceId)) {
+      this.seenGroups.set(traceId, false)
+      this.groupsShed++
+      this.pruneSeenGroups()
+    }
+    if (this.totalShed % 100 === 1) {
+      getLogger().warn('Load shedder active — dropping telemetry early', {
+        priority: 'p2_request',
+        pressureLevel: this.getPressureLevel(),
+        pressureState: state,
+        totalShed: this.totalShed,
+      })
+    }
+    return true
+  }
+
+  /**
    * Determine if an event should be shed based on current system pressure
    * and correlation group semantics.
    * Returns true if the event should be DROPPED.
@@ -358,6 +393,12 @@ function hashToUnitInterval(value: string): number {
     hash ^= value.charCodeAt(index)
     hash = Math.imul(hash, 0x01000193)
   }
+  // fmix32 avalanche so sequential IDs sharing a prefix distribute evenly instead of clustering.
+  hash ^= hash >>> 16
+  hash = Math.imul(hash, 0x85ebca6b)
+  hash ^= hash >>> 13
+  hash = Math.imul(hash, 0xc2b2ae35)
+  hash ^= hash >>> 16
   return (hash >>> 0) / 0x100000000
 }
 

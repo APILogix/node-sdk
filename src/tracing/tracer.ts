@@ -63,6 +63,7 @@ import {
     withContext,
 } from '../core/context.js'
 import { costGovernor } from '../utils/cost-governor.js'
+import { loadShedder } from '../transport/load-shedder.js'
 import type { ResourceAttributes } from '../utils/resource-detector.js'
 import { sanitizeResourceAttributes } from '../utils/resource-context.js'
 import { ConfigManager } from '../core/config-manager.js'
@@ -394,12 +395,19 @@ class AggregatorSpanProcessor implements SpanProcessor {
             const ctx = span.spanContext()
             if (!ctx?.traceId || !ctx?.spanId) return
 
-            const traceEvent = convertSpanEvent(span, ctx)
             // A server span continuing an upstream traceparent has a remote parent,
             // making it the authoritative local root for this service/process.
             const isRoot = !span.parentSpanContext?.spanId || span.parentSpanContext?.isRemote === true
-
+            const isErrorSpan = span.status?.code === 2
             const aggregator = getTraceAggregator()
+
+            // Fail open before spanToEvent / generateId / pipeline allocation under CRITICAL pressure.
+            if (loadShedder.shouldShedEarlySpan(ctx.traceId, isErrorSpan)) {
+                aggregator.onSpanEnd(ctx.traceId, ctx.spanId, isRoot)
+                return
+            }
+
+            const traceEvent = convertSpanEvent(span, ctx)
             const isLate = traceEvent ? aggregator.addSpan(traceEvent, true) === 'late' : false
             // Always decrement activeSpanCount even if costGovernor blocked the span payload
             aggregator.onSpanEnd(ctx.traceId, ctx.spanId, isRoot)

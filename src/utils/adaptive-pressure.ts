@@ -419,9 +419,8 @@ function scoreMemory(effectiveUtil: number, level: PressureLevel): number {
 
 function scoreLag(lagMs: number): number {
   if (lagMs < 50) return 0
-  if (lagMs < 150) return 20
-  if (lagMs < 350) return 40
-  if (lagMs < 750) return 65
+  if (lagMs < 100) return 20
+  if (lagMs < 150) return 60
   return 85
 }
 
