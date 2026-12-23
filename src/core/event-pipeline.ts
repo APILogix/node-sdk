@@ -1067,8 +1067,12 @@ function isSampled(event: SDKEvent, bypassSpanSampling = false): boolean {
   if (!sampling) return true
 
   switch (event.type) {
-    case 'request':
-      return sampling.shouldSampleRequest(event.requestId, event.route ?? event.url).sampled
+    case 'request': {
+      const sampleKey = event.traceId && event.traceId !== '00000000000000000000000000000000'
+        ? event.traceId
+        : event.requestId
+      return sampling.shouldSampleRequest(sampleKey, event.route ?? event.url).sampled
+    }
     case 'error':
       // Fatal crashes must NEVER be dropped by sampling
       if (event.severity === 'fatal' || event.mechanism === 'uncaughtException') {

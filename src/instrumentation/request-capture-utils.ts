@@ -17,12 +17,14 @@
  * (b) consistent shape for what we do capture.
  */
 
+import { isSpanContextValid, trace } from '@opentelemetry/api'
 import { ConfigManager } from '../core/config-manager.js'
 import { FeatureController } from '../core/feature-controller.js'
 import { KillswitchEngine } from '../core/killswitch-engine.js'
 import { SamplingEngine } from '../core/sampling-engine.js'
 import { EntitlementGate } from '../core/entitlement-gate.js'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
+import { extractTraceContext } from '../tracing/context-propagation.js'
 import { sha256 } from '../utils/hash.js'
 import { getLogger } from '../utils/logger.js'
 import { safeJsonStringify } from '../utils/safe-json.js'
@@ -86,6 +88,22 @@ export interface CaptureGateDecision {
  *
  * Tenant admission remains atomic in the canonical event pipeline.
  */
+export function resolveTraceIdForSampling(
+  headers: Record<string, string | string[] | undefined>,
+  activeSpan?: { spanContext(): { traceId: string; spanId: string; traceFlags: number } },
+): string | undefined {
+  const spanCtx = activeSpan?.spanContext?.()
+  if (spanCtx && isSpanContextValid(spanCtx)) return spanCtx.traceId
+  try {
+    const extracted = extractTraceContext(headers)
+    const extCtx = extracted ? trace.getSpanContext(extracted) : undefined
+    if (extCtx && isSpanContextValid(extCtx)) return extCtx.traceId
+  } catch {
+    // Fail-open: callers fall back to requestId.
+  }
+  return undefined
+}
+
 export function evaluateCaptureGate(input: CaptureGateInput): CaptureGateDecision {
   const method = (input.method || '').toUpperCase()
 

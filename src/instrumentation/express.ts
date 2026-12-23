@@ -49,6 +49,7 @@ import {
   headerString,
   matchesIgnoredPath,
   resolveClientIp,
+  resolveTraceIdForSampling,
   scrubHeaders,
   scrubQuery,
 } from './request-capture-utils.js'
@@ -336,10 +337,16 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
         sampledRate: 0,
       }
       try {
+        // Prefer the shared W3C/OTel traceId so request and trace head-sampling
+        // make the same deterministic decision (lazy so rate=0/1 skips lookups).
+        const resolveSampleKey = (): string => {
+          const span = trace.getActiveSpan() ?? (req as any)?.__lynktraceServerSpan ?? (req as any)?.__pulseServerSpan
+          return resolveTraceIdForSampling(headers, span) ?? resolveRequestId()
+        }
         decision = evaluateCaptureGate({
           path,
           method: req?.method ?? 'GET',
-          sampleKey: headerRequestId ?? resolveRequestId,
+          sampleKey: resolveSampleKey,
           localIgnorePaths: options.ignorePaths,
           localIgnoreMethods: options.ignoreMethods,
         })
