@@ -50,9 +50,7 @@
         "dist/**/*",
         "RESOURCE_CONTEXT.md",
         "SDK_REFERENCE.md",
-        "SDK_NODE_BUG_STATUS.md",
-        "!README.html",
-        "!readme.json"
+        "SDK_NODE_BUG_STATUS.md"
     ],
     "keywords": [],
     "author": "",
