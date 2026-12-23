@@ -553,6 +553,7 @@ function resolveInstrumentationOptions(): ResolvedInstrumentation {
 const BOOTSTRAP_TARGETS = {
   express: ['express'],
   fastify: ['fastify'],
+  axios: ['axios'],
   graphql: ['graphql'],
   prisma: ['@prisma/client'],
   mongodb: ['mongodb'],
@@ -981,8 +982,8 @@ export function registerAutoInstrumentations(): void {
       }
     }
 
-    // 4. Setup Axios if enabled (async module setup not done in bootstrap)
-    if (resolved.axios && !registry.axios) {
+    // 4. Setup Axios if enabled and resolvable (async module setup not done in bootstrap)
+    if (resolved.axios && !registry.axios && isTargetPackagePresent(BOOTSTRAP_TARGETS.axios)) {
       const axiosInstrumentation = getAxiosMod().createAxiosInstrumentation(true, {
         captureRequestData: resolved.captureConfig.body,
         captureResponseData: resolved.captureConfig.response,
@@ -1118,7 +1119,7 @@ export function registerAutoInstrumentations(): void {
     safeRegister('bullmq', () => getBullmqMod().createBullMQInstrumentation(true, resolved.bullmqConfig, resolved.captureConfig))
   }
 
-  if (resolved.axios) {
+  if (resolved.axios && isTargetPackagePresent(BOOTSTRAP_TARGETS.axios)) {
     try {
       const axiosInstrumentation = getAxiosMod().createAxiosInstrumentation(true, {
         captureRequestData: resolved.captureConfig.body,
