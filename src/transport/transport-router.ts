@@ -32,6 +32,14 @@ export interface ResolvedRouteTransportConfig {
   readonly clampReasons: readonly string[]
 }
 
+export interface ClampedRouteDiagnostic {
+  readonly requestedBatchSize: number
+  readonly resolvedBatchSize: number
+  readonly requestedFlushIntervalMs: number
+  readonly resolvedFlushIntervalMs: number
+  readonly reasons: readonly string[]
+}
+
 export interface TransportRouterOptions {
   readonly maxPostsPerSecond?: number
   readonly maxPostsPerRoutePerSecond?: number
@@ -147,6 +155,7 @@ export function clampRouteConfig(
 export class TransportRouter {
   private static instance: TransportRouter | null = null
   private static readonly clampWarnedKeys = new Set<string>()
+  private static readonly clampDebugLoggedKeys = new Set<string>()
   private static lastResolvedConfigLogKey: string | null = null
 
   private registry: RouteRegistry
@@ -394,6 +403,7 @@ export class TransportRouter {
     rateLimitDeferrals: Readonly<Record<EnterpriseRoute, number>>
     flushReasons: Readonly<Record<EnterpriseRoute, FlushReasonCounts>>
     resolvedRoutes: Readonly<Record<EnterpriseRoute, ResolvedRouteTransportConfig>>
+    clampedRoutes: Readonly<Partial<Record<EnterpriseRoute, ClampedRouteDiagnostic>>>
     maxBytesPerSecond: number
     maxPostsPerSecond: number
     maxPostsPerRoutePerSecond: number
@@ -426,6 +436,19 @@ export class TransportRouter {
       if (stats?.flushReasons) flushReasons[route] = { ...stats.flushReasons }
     }
 
+    const clampedRoutes: Partial<Record<EnterpriseRoute, ClampedRouteDiagnostic>> = {}
+    for (const [route, cfg] of Object.entries(this.resolvedRoutes) as Array<[EnterpriseRoute, ResolvedRouteTransportConfig]>) {
+      if (cfg.rawBatchSize !== cfg.batchSize || cfg.rawFlushIntervalMs !== cfg.flushIntervalMs) {
+        clampedRoutes[route] = {
+          requestedBatchSize: cfg.rawBatchSize,
+          resolvedBatchSize: cfg.batchSize,
+          requestedFlushIntervalMs: cfg.rawFlushIntervalMs,
+          resolvedFlushIntervalMs: cfg.flushIntervalMs,
+          reasons: [...cfg.clampReasons],
+        }
+      }
+    }
+
     return {
       inFlightSends,
       queuedEvents,
@@ -436,6 +459,7 @@ export class TransportRouter {
       rateLimitDeferrals,
       flushReasons,
       resolvedRoutes: { ...this.resolvedRoutes },
+      clampedRoutes,
       maxBytesPerSecond: this.byteRateLimiter.maxBytesPerWindow,
       maxPostsPerSecond: this.maxPostsPerRoutePerSecond,
       maxPostsPerRoutePerSecond: this.maxPostsPerRoutePerSecond,
@@ -568,6 +592,20 @@ export class TransportRouter {
             flushIntervalMs: resolved.flushIntervalMs,
             maxBatchBytes: resolved.maxBatchBytes,
             maxPayloadBytes: resolved.maxPayloadBytes,
+            reasons: resolved.clampReasons,
+          })
+        }
+      }
+      if (resolved.rawBatchSize !== resolved.batchSize || resolved.rawFlushIntervalMs !== resolved.flushIntervalMs) {
+        const debugKey = `${route}:${resolved.rawBatchSize}:${resolved.batchSize}:${resolved.rawFlushIntervalMs}:${resolved.flushIntervalMs}`
+        if (!TransportRouter.clampDebugLoggedKeys.has(debugKey)) {
+          TransportRouter.clampDebugLoggedKeys.add(debugKey)
+          getLogger().debug('[TransportRouter] Requested vs resolved transport batch/flush settings differ', {
+            route,
+            requestedBatchSize: resolved.rawBatchSize,
+            resolvedBatchSize: resolved.batchSize,
+            requestedFlushIntervalMs: resolved.rawFlushIntervalMs,
+            resolvedFlushIntervalMs: resolved.flushIntervalMs,
             reasons: resolved.clampReasons,
           })
         }
