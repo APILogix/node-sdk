@@ -18,9 +18,53 @@ for (let i = 0; i < 256; i++) {
 const POOL_SIZE = 4096
 const pool = new Uint8Array(POOL_SIZE)
 let poolOffset = POOL_SIZE
+let entropyFillerOverride: ((target: Uint8Array<ArrayBuffer>) => void) | null = null
+
+/**
+ * Fill `target` with entropy using Node's `crypto.randomFillSync`, falling back
+ * to Web Crypto (`globalThis.crypto.getRandomValues`) and finally a fail-open
+ * `Math.random()` fill for non-cryptographic observability IDs so a CSPRNG
+ * fault never crashes the host application.
+ */
+export function fillEntropyWithFallback(
+  target: Uint8Array<ArrayBuffer>,
+  primary: (buf: Uint8Array<ArrayBuffer>) => unknown = randomFillSync,
+  webCrypto: ((buf: Uint8Array<ArrayBuffer>) => unknown) | undefined =
+    typeof globalThis !== 'undefined' && typeof globalThis.crypto?.getRandomValues === 'function'
+      ? (buf) => globalThis.crypto.getRandomValues(buf)
+      : undefined,
+): 'node-crypto' | 'web-crypto' | 'math-random' {
+  try {
+    primary(target)
+    return 'node-crypto'
+  } catch {
+    if (webCrypto) {
+      try {
+        webCrypto(target)
+        return 'web-crypto'
+      } catch {
+        // Fall through to fail-open non-cryptographic fallback
+      }
+    }
+    for (let i = 0; i < target.length; i++) {
+      target[i] = (Math.random() * 256) | 0
+    }
+    return 'math-random'
+  }
+}
+
+/** @internal Test hook to force crypto fallback paths or deterministic entropy. */
+export function _setEntropyFillerForTesting(fn: ((target: Uint8Array<ArrayBuffer>) => void) | null): void {
+  entropyFillerOverride = fn
+  poolOffset = POOL_SIZE
+}
 
 function refillPool(): void {
-  randomFillSync(pool)
+  if (entropyFillerOverride) {
+    entropyFillerOverride(pool)
+  } else {
+    fillEntropyWithFallback(pool)
+  }
   poolOffset = 0
 }
 
@@ -54,6 +98,9 @@ export function generateId(): string {
   }
 
   let now = Date.now()
+  if (!Number.isFinite(now) || now < 0) {
+    now = 0
+  }
 
   if (now > lastTimestamp) {
     lastTimestamp = now
