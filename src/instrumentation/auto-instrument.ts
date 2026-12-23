@@ -1063,14 +1063,14 @@ export function registerAutoInstrumentations(): void {
     safeRegister('http', () => createHttpInstrumentationInstance(resolved.http, resolved.https))
   }
 
-  if (resolved.express) {
+  if (resolved.express && isTargetPackagePresent(BOOTSTRAP_TARGETS.express)) {
     safeRegister('express', () => {
       const ExpressInstrumentation = getExpressInstrumentation()
       return new ExpressInstrumentation()
     })
   }
 
-  if (resolved.fastify) {
+  if (resolved.fastify && isTargetPackagePresent(BOOTSTRAP_TARGETS.fastify)) {
     safeRegister('fastify', () => {
       const FastifyOtelInstrumentation = getFastifyOtelInstrumentation()
       return new FastifyOtelInstrumentation({
@@ -1084,29 +1084,37 @@ export function registerAutoInstrumentations(): void {
     safeRegister('undici', () => createUndiciInstrumentationInstance())
   }
 
-  if (resolved.graphql) {
+  if (resolved.graphql && isTargetPackagePresent(BOOTSTRAP_TARGETS.graphql)) {
     safeRegister('graphql', () => getGraphqlMod().createGraphQLInstrumentation(resolved.graphqlConfig, resolved.graphqlConfig))
   }
 
-  if (resolved.prisma) {
+  if (resolved.prisma && isTargetPackagePresent(BOOTSTRAP_TARGETS.prisma)) {
     safeRegister('prisma', () => getPrismaMod().createPrismaInstrumentation(resolved.prismaConfig, resolved.prismaConfig))
   }
 
   if (resolved.mongodb) {
-    safeRegister('mongodb', () => getMongodbMod().createMongoDBInstrumentation(
-      true,
-      { enhancedDatabaseReporting: resolved.captureConfig.body, requireParentSpan: false },
-      resolved.captureConfig
-    ))
-    safeRegister('mongoose', () => getMongooseMod().createMongooseInstrumentation(true, resolved.captureConfig))
+    if (isTargetPackagePresent(BOOTSTRAP_TARGETS.mongodb)) {
+      safeRegister('mongodb', () => getMongodbMod().createMongoDBInstrumentation(
+        true,
+        { enhancedDatabaseReporting: resolved.captureConfig.body, requireParentSpan: false },
+        resolved.captureConfig
+      ))
+    }
+    if (isTargetPackagePresent(BOOTSTRAP_TARGETS.mongoose, 'mongoose')) {
+      safeRegister('mongoose', () => getMongooseMod().createMongooseInstrumentation(true, resolved.captureConfig))
+    }
   }
 
   if (resolved.redis) {
-    safeRegister('redis', () => getRedisMod().createRedisInstrumentation(true, resolved.redisConfig, resolved.captureConfig))
-    safeRegister('ioredis', () => getRedisMod().createIORedisInstrumentation(true, resolved.redisConfig, resolved.captureConfig))
+    if (isTargetPackagePresent(BOOTSTRAP_TARGETS.redis)) {
+      safeRegister('redis', () => getRedisMod().createRedisInstrumentation(true, resolved.redisConfig, resolved.captureConfig))
+    }
+    if (isTargetPackagePresent(BOOTSTRAP_TARGETS.ioredis)) {
+      safeRegister('ioredis', () => getRedisMod().createIORedisInstrumentation(true, resolved.redisConfig, resolved.captureConfig))
+    }
   }
 
-  if (resolved.bullmq) {
+  if (resolved.bullmq && isTargetPackagePresent(BOOTSTRAP_TARGETS.bullmq)) {
     safeRegister('bullmq', () => getBullmqMod().createBullMQInstrumentation(true, resolved.bullmqConfig, resolved.captureConfig))
   }
 
@@ -1128,7 +1136,7 @@ export function registerAutoInstrumentations(): void {
     }
   }
 
-  if (resolved.pg) {
+  if (resolved.pg && isTargetPackagePresent(BOOTSTRAP_TARGETS.pg)) {
     safeRegister('pg', () => getPgMod().createPgInstrumentation(
       true,
       { captureQueries: resolved.pgConfig.captureQueries, captureParams: resolved.pgConfig.captureParams, requireParentSpan: false },
@@ -1136,7 +1144,7 @@ export function registerAutoInstrumentations(): void {
     ))
   }
 
-  if (resolved.mysql2) {
+  if (resolved.mysql2 && isTargetPackagePresent(BOOTSTRAP_TARGETS.mysql2)) {
     safeRegister('mysql2', () => getMysqlMod().createMySQLInstrumentation(
       true,
       { captureQueries: resolved.mysql2Config.captureQueries },
@@ -1144,7 +1152,7 @@ export function registerAutoInstrumentations(): void {
     ))
   }
 
-  if (resolved.nodemailer) {
+  if (resolved.nodemailer && isTargetPackagePresent(BOOTSTRAP_TARGETS.nodemailer)) {
     safeRegister('nodemailer', () => getNodemailerMod().createNodemailerInstrumentation(
       true,
       {},
@@ -1152,52 +1160,54 @@ export function registerAutoInstrumentations(): void {
     ))
   }
 
-  if (resolved.dynamodb) {
+  if (resolved.dynamodb && isTargetPackagePresent(BOOTSTRAP_TARGETS.dynamodb)) {
     safeRegister('dynamodb', () => getDynamodbMod().createDynamoDBInstrumentation(true, resolved.dynamodbConfig, resolved.captureConfig))
   }
-  if (resolved.cassandra) {
+  if (resolved.cassandra && isTargetPackagePresent(BOOTSTRAP_TARGETS.cassandra)) {
     safeRegister('cassandra', () => getCassandraMod().createCassandraInstrumentation(true, resolved.cassandraConfig, resolved.captureConfig))
   }
-  if (resolved.elasticsearch) {
+  if (resolved.elasticsearch && isTargetPackagePresent(BOOTSTRAP_TARGETS.elasticsearch)) {
     safeRegister('elasticsearch', () => getElasticsearchMod().createElasticsearchInstrumentation(true, resolved.elasticsearchConfig, resolved.captureConfig))
   }
-  if (resolved.mssql) {
+  if (resolved.mssql && isTargetPackagePresent(BOOTSTRAP_TARGETS.mssql)) {
     safeRegister('mssql', () => getMssqlMod().createMSSQLInstrumentation(true, resolved.mssqlConfig, resolved.captureConfig))
   }
-  if (resolved.sqlite) {
+  if (resolved.sqlite && isTargetPackagePresent(BOOTSTRAP_TARGETS.sqlite)) {
     safeRegister('sqlite', () => getSqliteMod().createSQLiteInstrumentation(true, resolved.sqliteConfig, resolved.captureConfig))
   }
-  if (resolved.typeorm) {
+  if (resolved.typeorm && isTargetPackagePresent(BOOTSTRAP_TARGETS.typeorm)) {
     safeRegister('typeorm', () => getTypeormMod().createTypeORMInstrumentation(true, resolved.typeormConfig, resolved.captureConfig))
   }
-  if (resolved.drizzle) {
+  if (resolved.drizzle && isTargetPackagePresent(BOOTSTRAP_TARGETS.drizzle)) {
     safeRegister('drizzle', () => getDrizzleMod().createDrizzleInstrumentation(true, resolved.drizzleConfig, resolved.captureConfig))
   }
-  if (resolved.mikroorm) {
+  if (resolved.mikroorm && isTargetPackagePresent(BOOTSTRAP_TARGETS.mikroorm)) {
     safeRegister('mikroorm', () => getMikroOrmMod().createMikroORMInstrumentation(true))
   }
-  if (resolved.sequelize) {
+  if (resolved.sequelize && isTargetPackagePresent(BOOTSTRAP_TARGETS.sequelize)) {
     safeRegister('sequelize', () => getSequelizeMod().createSequelizeInstrumentation(true))
   }
-  if (resolved.knex) {
+  if (resolved.knex && isTargetPackagePresent(BOOTSTRAP_TARGETS.knex)) {
     safeRegister('knex', () => getKnexMod().createKnexInstrumentation(true))
   }
-  if (resolved.kafkajs) {
+  if (resolved.kafkajs && isTargetPackagePresent(BOOTSTRAP_TARGETS.kafkajs)) {
     safeRegister('kafkajs', () => getKafkaMod().createKafkaInstrumentation(true, resolved.kafkaConfig, resolved.captureConfig))
   }
-  if (resolved.amqplib) {
+  if (resolved.amqplib && isTargetPackagePresent(BOOTSTRAP_TARGETS.amqplib)) {
     safeRegister('amqplib', () => getAmqplibMod().createAMQPInstrumentation(true, resolved.amqpConfig, resolved.captureConfig))
   }
   if (resolved.sqs || resolved.sns) {
-    safeRegister('sqs_sns', () => getSqsSnsMod().createSqsSnsInstrumentation(resolved.sqs, resolved.sns))
+    if (isTargetPackagePresent(BOOTSTRAP_TARGETS.sqs_sns)) {
+      safeRegister('sqs_sns', () => getSqsSnsMod().createSqsSnsInstrumentation(resolved.sqs, resolved.sns))
+    }
   }
-  if (resolved.pubsub) {
+  if (resolved.pubsub && isTargetPackagePresent(BOOTSTRAP_TARGETS.pubsub)) {
     safeRegister('pubsub', () => getPubsubMod().createPubSubInstrumentation(true))
   }
-  if (resolved.grpc) {
+  if (resolved.grpc && isTargetPackagePresent(BOOTSTRAP_TARGETS.grpc)) {
     safeRegister('grpc', () => getGrpcMod().createGrpcInstrumentation(true))
   }
-  if (resolved.nestjs) {
+  if (resolved.nestjs && isTargetPackagePresent(BOOTSTRAP_TARGETS.nestjs)) {
     safeRegister('nestjs', () => getNestjsMod().createNestJSInstrumentation(true))
   }
   if (resolved.dns) {
