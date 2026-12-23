@@ -39,7 +39,6 @@ export interface ContextStore {
 }
 
 const CONTEXT_STORE_KEY = createContextKey('lynktrace-sdk-context-store')
-const LEGACY_CONTEXT_STORE_KEY = createContextKey('pulse-sdk-context-store')
 const contextStorage = new AsyncLocalStorage<ContextStore>()
 
 export const LYNKTRACE_CONTEXT_ATTRIBUTES = {
@@ -66,8 +65,7 @@ export function getRequestContext(): ContextStore | undefined {
 }
 
 export function getRequestContextFromOtelContext(ctx = otelContext.active()): ContextStore | undefined {
-  return (ctx.getValue(CONTEXT_STORE_KEY) as ContextStore | undefined)
-    ?? (ctx.getValue(LEGACY_CONTEXT_STORE_KEY) as ContextStore | undefined)
+  return ctx.getValue(CONTEXT_STORE_KEY) as ContextStore | undefined
 }
 
 /**
@@ -250,14 +248,11 @@ export function createContextStore(
  */
 export function withContext<T>(store: ContextStore, fn: () => T): T {
   const current = otelContext.active()
-  if (contextStorage.getStore() === store && current.getValue(CONTEXT_STORE_KEY) === store &&
-    current.getValue(LEGACY_CONTEXT_STORE_KEY) === store) {
+  if (contextStorage.getStore() === store && current.getValue(CONTEXT_STORE_KEY) === store) {
     attachRequestContextToActiveSpan(store)
     return fn()
   }
-  const ctx = current
-    .setValue(CONTEXT_STORE_KEY, store)
-    .setValue(LEGACY_CONTEXT_STORE_KEY, store)
+  const ctx = current.setValue(CONTEXT_STORE_KEY, store)
   return contextStorage.run(store, () => otelContext.with(ctx, () => {
     attachRequestContextToActiveSpan(store)
     return fn()

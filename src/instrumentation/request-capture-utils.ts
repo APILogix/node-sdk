@@ -17,12 +17,14 @@
  * (b) consistent shape for what we do capture.
  */
 
+import { isSpanContextValid, trace } from '@opentelemetry/api'
 import { ConfigManager } from '../core/config-manager.js'
 import { FeatureController } from '../core/feature-controller.js'
 import { KillswitchEngine } from '../core/killswitch-engine.js'
 import { SamplingEngine } from '../core/sampling-engine.js'
 import { EntitlementGate } from '../core/entitlement-gate.js'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
+import { extractTraceContext } from '../tracing/context-propagation.js'
 import { sha256 } from '../utils/hash.js'
 import { getLogger } from '../utils/logger.js'
 import { safeJsonStringify } from '../utils/safe-json.js'
@@ -41,7 +43,7 @@ export interface CaptureGateInput {
    * sampled/dropped outcome. Typically the request id resolved from
    * headers or generated upstream.
    */
-  readonly sampleKey?: string | undefined
+  readonly sampleKey?: string | (() => string) | undefined
   /** Framework-level ignore list (string prefix or regex). */
   readonly localIgnorePaths?: readonly (string | RegExp)[] | undefined
   /** Framework-level ignored methods (strings, case-insensitive). */
@@ -86,6 +88,22 @@ export interface CaptureGateDecision {
  *
  * Tenant admission remains atomic in the canonical event pipeline.
  */
+export function resolveTraceIdForSampling(
+  headers: Record<string, string | string[] | undefined>,
+  activeSpan?: { spanContext(): { traceId: string; spanId: string; traceFlags: number } },
+): string | undefined {
+  const spanCtx = activeSpan?.spanContext?.()
+  if (spanCtx && isSpanContextValid(spanCtx)) return spanCtx.traceId
+  try {
+    const extracted = extractTraceContext(headers)
+    const extCtx = extracted ? trace.getSpanContext(extracted) : undefined
+    if (extCtx && isSpanContextValid(extCtx)) return extCtx.traceId
+  } catch {
+    // Fail-open: callers fall back to requestId.
+  }
+  return undefined
+}
+
 export function evaluateCaptureGate(input: CaptureGateInput): CaptureGateDecision {
   const method = (input.method || '').toUpperCase()
 
@@ -139,10 +157,19 @@ export function evaluateCaptureGate(input: CaptureGateInput): CaptureGateDecisio
   // 6. Backend route sampling uses longest-prefix matching.
   const samplingEngine = SamplingEngine.getInstance()
   let sampledRate = 1
-  if (samplingEngine && input.sampleKey) {
-    const decision = samplingEngine.shouldSampleRequest(input.sampleKey, input.path)
-    sampledRate = decision.rate
-    if (!decision.sampled) return denied(`sampling_${decision.reason}`)
+  if (samplingEngine && input.sampleKey !== undefined) {
+    const rate = samplingEngine.getRequestSampleRate(input.path)
+    if (rate <= 0) return denied('sampling_always_drop')
+    if (rate >= 1 && !samplingEngine.isAdaptive()) {
+      sampledRate = 1
+    } else {
+      const sampleKey = typeof input.sampleKey === 'function' ? input.sampleKey() : input.sampleKey
+      if (sampleKey) {
+        const decision = samplingEngine.shouldSampleRequest(sampleKey, input.path)
+        sampledRate = decision.rate
+        if (!decision.sampled) return denied(`sampling_${decision.reason}`)
+      }
+    }
   }
 
   return {
@@ -296,6 +323,9 @@ export function headerString(value: string | string[] | undefined): string | und
  * proxy). With no trusted proxies configured (the default), the socket
  * address is authoritative and forwarding headers are ignored.
  */
+const IP_HASH_CACHE_MAX = 1024
+const ipHashCache = new Map<string, string>()
+
 export function resolveClientIp(
   headers: Record<string, string | string[] | undefined>,
   socketRemoteAddress?: string | undefined,
@@ -305,7 +335,17 @@ export function resolveClientIp(
 ): string | undefined {
   const rawIp = preferredIp ?? resolveRawClientIp(headers, socketRemoteAddress, trustedProxies)
   if (!rawIp) return undefined
-  if (maskIp ?? true) return sha256(rawIp).slice(0, 16)
+  if (maskIp ?? true) {
+    const cached = ipHashCache.get(rawIp)
+    if (cached !== undefined) return cached
+    const hashed = sha256(rawIp).slice(0, 16)
+    if (ipHashCache.size >= IP_HASH_CACHE_MAX) {
+      const oldest = ipHashCache.keys().next().value
+      if (oldest !== undefined) ipHashCache.delete(oldest)
+    }
+    ipHashCache.set(rawIp, hashed)
+    return hashed
+  }
   return rawIp
 }
 

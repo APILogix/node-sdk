@@ -24,6 +24,9 @@ const TRUNCATED = '[Truncated]'
 const MAX_SCRUB_NODES_PER_EVENT = 2_000
 const MAX_SCRUB_COLLECTION_ITEMS = 500
 const MAX_SCRUB_TOTAL_STRING_CHARS = 512 * 1024
+const NON_SECRET_TOKEN_INDICATORS = new Set([
+  'count', 'total', 'usage', 'prompt', 'completion', 'consumed', 'balance', 'remaining',
+])
 const COMMON_TOKEN_WORDS = new Set([
   'expired', 'invalid', 'missing', 'revoked', 'required', 'rejected',
   'failed', 'not', 'found', 'cannot', 'could', 'should', 'would',
@@ -111,7 +114,10 @@ export class SecurityScrubber {
   private normalizedFields: Set<string>
   private maxDepth: number = 10
   private readonly keySensitivityCache = new Map<string, boolean>()
+  private readonly cleanStrings = new Set<string>()
   private static readonly MAX_CACHE_SIZE = 2000
+  private static readonly MAX_CLEAN_STRING_CACHE = 1024
+  private static readonly MAX_CLEAN_STRING_LEN = 128
 
   // PII patterns
   private static readonly EMAIL_PATTERN = /(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g
@@ -300,6 +306,11 @@ export class SecurityScrubber {
     const key = rawKey.toLowerCase()
     // Explicitly exclude error.code and status codes from secret scrubbing
     if (key === 'code' || key === 'errorcode' || key === 'error_code' || key === 'error.code' || key === 'statuscode' || key === 'status_code') {
+      if (this.keySensitivityCache.size >= SecurityScrubber.MAX_CACHE_SIZE) {
+        const oldestKey = this.keySensitivityCache.keys().next().value
+        if (oldestKey !== undefined) this.keySensitivityCache.delete(oldestKey)
+      }
+      this.keySensitivityCache.set(rawKey, false)
       return false
     }
 
@@ -324,8 +335,7 @@ export class SecurityScrubber {
             .split(/[^a-z0-9]+/)
             .filter(Boolean)
 
-          const nonSecretTokenIndicators = new Set(['count', 'total', 'usage', 'prompt', 'completion', 'consumed', 'balance', 'remaining'])
-          const hasCountIndicator = wordTokens.some(w => nonSecretTokenIndicators.has(w))
+          const hasCountIndicator = wordTokens.some(w => NON_SECRET_TOKEN_INDICATORS.has(w))
 
           for (const w of wordTokens) {
             if (this.sensitiveFields.has(w) || this.sensitiveHeaders.has(w)) {
@@ -381,11 +391,18 @@ export class SecurityScrubber {
         let str = truncated ? safeSlice(value, allowedChars) : value
         budget.remainingStringChars -= str.length
 
+        // Proven-clean short strings never retain PII/secrets and bypass all regex/parser scans.
+        if (!truncated && str.length <= SecurityScrubber.MAX_CLEAN_STRING_LEN && this.cleanStrings.has(str)) {
+          return str
+        }
+
+        let isJsonCandidate = false
         if (this.scrubbingConfig.enabled && str.length >= 2 && str.length <= 64 * 1024) {
           const c0 = str.charCodeAt(0)
           const cEnd = str.charCodeAt(str.length - 1)
           if ((c0 === 123 && cEnd === 125 && str.includes(':')) ||
               (c0 === 91 && cEnd === 93 && (str.includes(',') || str.includes('"') || DIGIT_TEST.test(str)))) {
+            isJsonCandidate = true
             try {
               const parsed = JSON.parse(str)
               if (typeof parsed === 'object' && parsed !== null) {
@@ -397,30 +414,74 @@ export class SecurityScrubber {
           }
         }
 
-        if (this.piiConfig.enabled) {
-          str = this.scrubPiiInString(str)
+        // Single ASCII pre-scan gates both PII regexes and secret/token regexes with zero false negatives.
+        let digitCount = 0
+        let colonCount = 0
+        let hasAt = false
+        let hasDot = false
+        let hasBracket = false
+        let hasB = false
+        let hasE = false
+        let hasUnderscore = false
+        let hasA = false
+        let hasSecretLead = false
+        let hasEqOrColon = false
+        let hasSpace = false
+        for (let i = 0; i < str.length; i++) {
+          const ch = str.charCodeAt(i)
+          if (ch >= 48 && ch <= 57) {
+            if (digitCount < 13) digitCount++
+          } else if (ch === 58) {
+            if (colonCount < 2) colonCount++
+            hasEqOrColon = true
+          } else if (ch === 61) {
+            hasEqOrColon = true
+          } else if (ch === 32 || ch === 9 || ch === 10 || ch === 11 || ch === 12 || ch === 13 || ch > 127) {
+            hasSpace = true
+          } else if (ch === 64) {
+            hasAt = true
+          } else if (ch === 46) {
+            hasDot = true
+          } else if (ch === 91) {
+            hasBracket = true
+          } else if (ch === 66 || ch === 98) {
+            hasB = true
+          } else if (ch === 101) {
+            hasE = true
+          } else if (ch === 95) {
+            hasUnderscore = true
+          } else if (ch === 65) {
+            hasA = true
+            hasSecretLead = true
+          } else if (ch === 97 || ch === 83 || ch === 115 || ch === 80 || ch === 112 || ch === 84 || ch === 116) {
+            hasSecretLead = true
+          }
+        }
+
+        if (this.piiConfig.enabled && (digitCount >= 4 || hasAt || colonCount >= 2)) {
+          str = this.scrubPiiWithHints(str, digitCount, colonCount, hasAt, hasDot, hasBracket)
         }
         if (this.scrubbingConfig.enabled && str.length >= 3) {
-          if (BEARER_TEST.test(str)) {
+          if (hasB && BEARER_TEST.test(str)) {
             str = str.replace(/Bearer\s+[A-Za-z0-9_\-\.]+/gi, 'Bearer [Redacted]')
             str = str.replace(
               /\b(bearer[-_]token|token[-_]bearer|bearer)[-_][A-Za-z0-9_\-\.]+\b/gi,
               '[Redacted]',
             )
           }
-          if (BASIC_TEST.test(str)) {
+          if (hasB && BASIC_TEST.test(str)) {
             str = str.replace(/Basic\s+[A-Za-z0-9+/=]{10,}/gi, 'Basic [Redacted]')
           }
-          if (str.includes('eyJ')) {
+          if (hasE && str.includes('eyJ')) {
             str = replaceJwtTokens(str)
           }
-          if (str.includes('_live_')) {
+          if (hasUnderscore && str.includes('_live_')) {
             str = str.replace(/\b(sk_live_[0-9a-zA-Z]{24,}|pk_live_[0-9a-zA-Z]{24,}|rk_live_[0-9a-zA-Z]{24,})\b/g, '[Redacted]')
           }
-          if (str.includes('AKIA')) {
+          if (hasA && str.includes('AKIA')) {
             str = str.replace(/\b(AKIA[0-9A-Z]{16})\b/g, '[Redacted]')
           }
-          if (SECRET_WORD_TEST.test(str)) {
+          if (hasSecretLead && (hasEqOrColon || hasSpace) && SECRET_WORD_TEST.test(str)) {
             str = str.replace(
               /\b(api[-_]?key|api[-_]?secret|access[-_]?token|refresh[-_]?token|client[-_]?secret|password|secret|token|authorization|x-api-key|x-auth-token)\s*([:=])\s*([^\s&,;"']+)/gi,
               '$1$2[Redacted]',
@@ -435,6 +496,13 @@ export class SecurityScrubber {
               },
             )
           }
+        }
+        if (!truncated && !isJsonCandidate && str === value && str.length <= SecurityScrubber.MAX_CLEAN_STRING_LEN) {
+          if (this.cleanStrings.size >= SecurityScrubber.MAX_CLEAN_STRING_CACHE) {
+            const oldest = this.cleanStrings.values().next().value
+            if (oldest !== undefined) this.cleanStrings.delete(oldest)
+          }
+          this.cleanStrings.add(str)
         }
         return truncated ? `${str}…[truncated]` : str
       }
@@ -535,6 +603,7 @@ export class SecurityScrubber {
     this.normalizedHeaders = new Set([...this.sensitiveHeaders].map(h => h.replace(/[-_]/g, '')))
     this.normalizedFields = new Set([...this.sensitiveFields].map(f => f.replace(/[-_]/g, '')))
     this.keySensitivityCache.clear()
+    this.cleanStrings.clear()
     getLogger().info('[SecurityScrubber] Config updated')
   }
 
@@ -709,7 +778,17 @@ export class SecurityScrubber {
     }
 
     if (digitCount < 4 && !hasAt && colonCount < 2) return str
+    return this.scrubPiiWithHints(str, digitCount, colonCount, hasAt, hasDot, hasBracket)
+  }
 
+  private scrubPiiWithHints(
+    str: string,
+    digitCount: number,
+    colonCount: number,
+    hasAt: boolean,
+    hasDot: boolean,
+    hasBracket: boolean,
+  ): string {
     let result = str
 
     if (digitCount > 0) {
@@ -768,6 +847,7 @@ export class SecurityScrubber {
   destroy(): void {
     this.destroyed = true
     this.keySensitivityCache.clear()
+    this.cleanStrings.clear()
     SecurityScrubber.instance = null
   }
 

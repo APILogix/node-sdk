@@ -54,7 +54,7 @@ import { LynkTraceSpan, boundSpanAttributes, type SpanOptions, type SpanLink, ty
 import { getLogger } from '../utils/logger.js'
 import { generateId } from '../utils/uuid.js'
 import type { RemoteConfigResponse } from '../types/config.js'
-import { processFinishedSpan, drainPendingEventProcessing, rememberSpanAttributes } from '../core/event-pipeline.js'
+import { processFinishedSpan, drainPendingEventProcessing, getPipelineHeadroom, rememberSpanAttributes } from '../core/event-pipeline.js'
 import {
     getRequestContext,
     LYNKTRACE_CONTEXT_ATTRIBUTES,
@@ -181,7 +181,7 @@ function convertSpanEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['span
     const parentSpanId = span.parentSpanContext?.spanId
     const start = hrTimeToMs(span.startTime)
     const end = hrTimeToMs(span.endTime)
-    if (parentSpanId) {
+    if (parentSpanId && !getTraceAggregator().isFinalized(ctx.traceId)) {
         spanDurationTracker.recordChildInterval(
             ctx.traceId,
             parentSpanId,
@@ -272,7 +272,9 @@ function spanToEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['spanConte
     let count = 0
     let scalarSize = 0
     let longest = 0
-    for (const key of Object.keys(attrs)) {
+    const isNullProtoAttrs = Object.getPrototypeOf(attrs) === null
+    for (const key in attrs) {
+        if (!isNullProtoAttrs && !Object.prototype.hasOwnProperty.call(attrs, key)) continue
         let value = attrs[key]
         if (value === undefined) continue
         if (!capture.headers && (key.startsWith('http.request.header.') || key.startsWith('http.response.header.'))) continue
@@ -1531,7 +1533,7 @@ export async function shutdownTracer(): Promise<void> {
             await localProvider.forceFlush()
         }
         try {
-            getTraceAggregator().flushAll()
+            await flushPendingTracesInChunks()
         } catch {}
     } catch (err) {
         logger.error('Failed to flush tracer during shutdown', { error: err })
@@ -1572,15 +1574,29 @@ export async function shutdownTracer(): Promise<void> {
 /**
  * Force-flush pending spans without shutting down.
  */
+async function flushPendingTracesInChunks(): Promise<void> {
+    const aggregator = getTraceAggregator()
+    while (aggregator.pendingCount > 0) {
+        let headroom = getPipelineHeadroom()
+        if (headroom <= 0) {
+            await drainPendingEventProcessing()
+            headroom = getPipelineHeadroom()
+        }
+        const chunk = Math.min(500, Math.max(1, headroom))
+        if (aggregator.flushBatch(chunk) === 0) break
+        await drainPendingEventProcessing()
+    }
+}
+
 export async function flushTracer(): Promise<void> {
     if (!provider) return
     try {
         try {
-            getTraceAggregator().flushAll()
+            await flushPendingTracesInChunks()
         } catch {}
         await provider.forceFlush()
         try {
-            getTraceAggregator().flushAll()
+            await flushPendingTracesInChunks()
         } catch {}
         await drainPendingEventProcessing()
     } catch (err) {

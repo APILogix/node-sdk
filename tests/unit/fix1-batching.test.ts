@@ -249,7 +249,12 @@ describe('Fix 1: Batching, clamps, rate limiter, and CostGovernor warn window', 
     assert.equal(debug.resolvedRoutes.traces.batchSize, 100)
     assert.equal(debug.resolvedRoutes.traces.flushIntervalMs, MIN_FLUSH_INTERVAL_MS)
     assert.equal(debug.resolvedRoutes.traces.clamped, true)
-    assert.ok(debug.resolvedRoutes.traces.maxBatchBytes >= MIN_MAX_BATCH_BYTES, 'maxBatchBytes floor must be >= 1 MiB')
+    assert.equal(
+      debug.resolvedRoutes.traces.maxBatchBytes,
+      Math.min(MIN_MAX_BATCH_BYTES, Math.floor(TEST_REMOTE_CONFIG.limits.maxPayloadSize * 0.9)),
+      'maxBatchBytes must stay capped at 90% of server-declared maxPayloadSize (up to 1 MiB floor)',
+    )
+    assert.equal(debug.resolvedRoutes.traces.maxPayloadBytes, TEST_REMOTE_CONFIG.limits.maxPayloadSize)
     assert.ok(debug.resolvedRoutes.traces.maxBatchBytes < debug.resolvedRoutes.traces.maxPayloadBytes)
     assert.equal(debug.resolvedRoutes.crons.flushIntervalMs, 0, 'immediate route crons keeps 0ms')
     assert.equal(debug.resolvedRoutes.crons.immediate, true)

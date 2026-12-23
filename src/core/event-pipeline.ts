@@ -168,9 +168,10 @@ function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, la
   const rawEventType = rawRecord['type']
   const eventType = typeof rawEventType === 'string' ? rawEventType.slice(0, 256) : 'unknown'
   const rawEventId = (rawEvent as Record<string, unknown>)['eventId']
-  const eventId = (typeof rawEventId === 'string' && rawEventId.length > 0 && rawEventId.length <= 256)
+  let eventId = (typeof rawEventId === 'string' && rawEventId.length > 0 && rawEventId.length <= 256)
     ? rawEventId
-    : generateId()
+    : undefined
+  const ensureEventId = (): string => (eventId ??= generateId())
   const internalTelemetry = isInternalTelemetryEvent(rawEvent)
   const isFatalCrash = rawRecord['type'] === 'error' && (
     rawRecord['severity'] === 'fatal' ||
@@ -189,27 +190,29 @@ function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, la
   // Gate 1: Reject events during shutdown (fatal crash telemetry is exempt)
   if (isSDKShuttingDown() && !internalTelemetry && !isFatalCrash) {
     logger.debug('Event rejected — telemetry is shutting down', { eventType })
-    return rejectedReceipt(eventId, 'sdk_shutting_down')
+    return rejectedReceipt(ensureEventId(), 'sdk_shutting_down')
   }
 
   // Gate 1.1: Reject new events once the pipeline has begun draining (fatal crash telemetry is exempt)
   if (pipelineDraining && !internalTelemetry && !isFatalCrash) {
-    return rejectedReceipt(eventId, 'pipeline_draining')
+    return rejectedReceipt(ensureEventId(), 'pipeline_draining')
   }
 
   // Gate 1.4: SDK disabled due to invalid configuration
   if (client.getState() === 'disabled') {
-    return rejectedReceipt(eventId, 'sdk_disabled')
+    return rejectedReceipt(ensureEventId(), 'sdk_disabled')
   }
 
   // Gate 1.5: Global killswitch — SDK disabled via remote config
   const killswitchEngine = KillswitchEngine.getInstance()
   if (killswitchEngine?.isSDKDisabled()) {
-    return rejectedReceipt(eventId, 'sdk_disabled_by_killswitch')
+    return rejectedReceipt(ensureEventId(), 'sdk_disabled_by_killswitch')
   }
 
   // Reject saturated work before traversing caller-owned event payloads.
-  if (client.initialized && pendingPipelines.size >= MAX_PENDING_PIPELINES + pipelineStats().pending) {
+  // pendingPipelines already includes jobs waiting on the worker, so do not
+  // expand the ceiling by pipelineStats().pending.
+  if (client.initialized && pendingPipelines.size >= MAX_PENDING_PIPELINES) {
     pendingPipelineDrops++
     if (pendingPipelineDrops === 1 || pendingPipelineDrops % 1000 === 0) {
       logger.warn('Event rejected — pipeline overloaded', {
@@ -218,8 +221,10 @@ function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, la
         totalDrops: pendingPipelineDrops,
       })
     }
-    return rejectedReceipt(eventId, 'pipeline_overloaded')
+    return rejectedReceipt(ensureEventId(), 'pipeline_overloaded')
   }
+
+  const resolvedEventId = ensureEventId()
 
   // Synchronously resolve context IDs (traceId, spanId, requestId) so correlation groups are accurate
   const ctx = getRequestContext()
@@ -235,10 +240,10 @@ function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, la
   // Fast shallow candidate for early gate decisions (quota + load shedder)
   // Avoids expensive deep-cloning of payloads that will be shed or dropped.
   const shallowCandidate: Record<string, unknown> = normalizedAtCapture &&
-    rawRecord.eventId === eventId && rawRecord.traceId === traceId &&
+    rawRecord.eventId === resolvedEventId && rawRecord.traceId === traceId &&
     rawRecord.spanId === spanId && rawRecord.requestId === requestId ? rawRecord : {
     ...(rawRecord as Record<string, unknown>),
-    eventId,
+    eventId: resolvedEventId,
     ...(traceId ? { traceId } : {}),
     ...(spanId ? { spanId } : {}),
     ...(requestId ? { requestId } : {}),
@@ -249,13 +254,13 @@ function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, la
   // Gate 1.8: Quota Controller check
   if (!quotaController.shouldAdmit(priority)) {
     logger.debug('Event rejected — quota exhausted', { eventType, priority })
-    return rejectedReceipt(eventId, 'quota_exhausted')
+    return rejectedReceipt(resolvedEventId, 'quota_exhausted')
   }
 
   // Gate 2: Load shedding under adaptive pressure with correlation groups
   if (loadShedder.shouldShed(shallowCandidate, priority)) {
     logger.debug('Event shed by load shedder', { eventType, priority })
-    return rejectedReceipt(eventId, 'load_shed')
+    return rejectedReceipt(resolvedEventId, 'load_shed')
   }
 
   // Deep snapshot caller-owned payloads ONLY after passing shed & quota gates
@@ -265,14 +270,14 @@ function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, la
     labels ? normalizeOwnedSpan(rawRecord, client.metadata) : normalizedAtCapture
     ? normalizeEvent(rawEvent as SDKEvent, client.metadata)
     : snapshotEvent(rawEvent as SDKEvent)) as unknown as Record<string, unknown>
-  candidateEvent.eventId = eventId
+  candidateEvent.eventId = resolvedEventId
   if (traceId) candidateEvent.traceId = traceId
   if (spanId) candidateEvent.spanId = spanId
   if (requestId) candidateEvent.requestId = requestId
 
   // Gate 4: Pre-init buffering — buffer without async processing
   if (!client.initialized) {
-    const event = ensureBaseFields(candidateEvent as unknown as SDKEvent, eventId)
+    const event = ensureBaseFields(candidateEvent as unknown as SDKEvent, resolvedEventId)
     if (!eventQueue.add(event as Event)) {
       preInitDrops++
       if (preInitDrops === 1 || preInitDrops % 1000 === 0) {
@@ -282,13 +287,13 @@ function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, la
           totalDropped: preInitDrops,
         })
       }
-      return rejectedReceipt(eventId, 'pre_init_queue_full')
+      return rejectedReceipt(resolvedEventId, 'pre_init_queue_full')
     }
     logger.debug('Event buffered pre-init', {
       eventType: event.type,
       eventId: event.eventId,
     })
-    return acceptedSyncReceipt(eventId)
+    return acceptedSyncReceipt(resolvedEventId)
   }
 
   // Accept: defer processing via setImmediate.
@@ -306,7 +311,7 @@ function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, la
     !('__lynktraceInternal' in candidateEvent || '__pulseInternal' in candidateEvent)
   const schedule = internalTelemetry && eventType === 'span' ? queueMicrotask : setImmediate
   schedule(() => {
-    processAdmitted(candidateEvent as unknown as SDKEvent, eventId, normalizedAtCapture && !deferOwned, labels, deferOwned || completeRequest, bypassSpanSampling, priority).then(
+    processAdmitted(candidateEvent as unknown as SDKEvent, resolvedEventId, normalizedAtCapture && !deferOwned, labels, deferOwned || completeRequest, bypassSpanSampling, priority).then(
       result => {
         pendingPipelines.delete(pending)
         resolveProcessed(result)
@@ -319,7 +324,7 @@ function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, la
     )
   })
 
-  return acceptedReceipt(eventId, pending)
+  return acceptedReceipt(resolvedEventId, pending)
 }
 
 /**
@@ -330,6 +335,11 @@ function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, la
  */
 export function processEvent(rawEvent: SDKEvent | Event): boolean {
   return enqueueEvent(rawEvent).accepted
+}
+
+/** Remaining slots before MAX_PENDING_PIPELINES rejects incoming events. */
+export function getPipelineHeadroom(): number {
+  return Math.max(0, MAX_PENDING_PIPELINES - pendingPipelines.size)
 }
 
 /**
@@ -567,7 +577,16 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
 
     // Step 7.5: Sanitize & scrub PII before plugin/user processors observe the event
     let activeScrubber = SecurityScrubber.getInstance()
-    if (deferred && activeScrubber && canDispatch() && !('extra' in event || 'contexts' in event) &&
+    const inlineFast = Boolean(
+      deferred && activeScrubber && !('extra' in event || 'contexts' in event) &&
+      (labels || !('resource' in event)) &&
+      (
+        (capturedOwned && !!labels && event.type === 'span' && smallSpanScope(event)) ||
+        (event.type === 'request' && isSimpleRequest(event)) ||
+        (event.type === 'trace' && capturedOwned && boundedTrace((event as { rootSpan?: unknown }).rootSpan))
+      )
+    )
+    if (deferred && !inlineFast && activeScrubber && canDispatch() && !('extra' in event || 'contexts' in event) &&
         (labels || !('resource' in event))) {
       const revision = activeScrubber.policyRevision
       const metadata = client.metadata
@@ -593,7 +612,9 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
     }
     if (deferred && !normalizedAtCapture) {
       const prevLevel = event.type === 'log' ? (event as { level?: unknown }).level : undefined
-      event = normalizeEvent(event, client.metadata)
+      event = capturedOwned && labels && event.type === 'span'
+        ? normalizeOwnedSpan(event as unknown as Record<string, unknown>, client.metadata)
+        : normalizeEvent(event, client.metadata)
       if (event.type === 'log' && (event as { level?: unknown }).level !== prevLevel) {
         priorityInvalidated = true
       }
@@ -918,6 +939,22 @@ function canDispatch(): boolean {
 
 // Middleware normally adds a framework tag. Count bounded scalar tags in
 // the small-span allowance without admitting arbitrary user context.
+function isSimpleRequest(event: SDKEvent): boolean {
+  const rec = event as unknown as Record<string, unknown>
+  if (rec['body'] !== undefined) return false
+  const headers = rec['headers']
+  if (headers !== undefined) {
+    if (typeof headers !== 'object' || headers === null) return false
+    for (const _k in headers as Record<string, unknown>) return false
+  }
+  const query = rec['query']
+  if (query !== undefined) {
+    if (typeof query !== 'object' || query === null) return false
+    for (const _k in query as Record<string, unknown>) return false
+  }
+  return true
+}
+
 function smallSpanScope(event: SDKEvent): boolean {
   if ('user' in event) return false
   if (!('tags' in event) || !event.tags) return true
@@ -949,18 +986,26 @@ function boundedTrace(root: unknown): boolean {
 
 // Only cache dictionaries from the SDK-owned standalone span. The aggregate
 // can reuse the same check by identity, never by a caller-controlled span ID.
-const validatedAttributes = new WeakMap<object, { count: number; longest: number }>()
+// Avoid allocating `{ count, longest }` per span by packing both into one Smi:
+// low 20 bits = longest value length (<= 1,048,575), high bits = attribute count.
+const LONGEST_MASK = 0xfffff
+const COUNT_SHIFT = 1048576
+const validatedAttributes = new WeakMap<object, number>()
 
 // Called while copying the SDK's scalar OTel attributes. Identity is private
 // and the dictionary cannot change between admission and deferred processing.
 export function rememberSpanAttributes(attrs: object, count: number, longest: number): void {
-  validatedAttributes.set(Object.freeze(attrs), { count, longest })
+  if (count < 0 || longest < 0 || longest > LONGEST_MASK) return
+  validatedAttributes.set(Object.freeze(attrs), count * COUNT_SHIFT + longest)
 }
 
 function fitsCurrentLimits(attrs: unknown, engine: LimitsEngine): boolean {
   if (!attrs || typeof attrs !== 'object') return false
-  const bounds = validatedAttributes.get(attrs)
-  return !!bounds && engine.fitsSpanAttributes(bounds.count, bounds.longest)
+  const packed = validatedAttributes.get(attrs)
+  if (packed === undefined) return false
+  const longest = packed & LONGEST_MASK
+  const count = (packed - longest) / COUNT_SHIFT
+  return engine.fitsSpanAttributes(count, longest)
 }
 
 function boundedSpan(span: Record<string, unknown>, owned = false): boolean {
@@ -1022,8 +1067,12 @@ function isSampled(event: SDKEvent, bypassSpanSampling = false): boolean {
   if (!sampling) return true
 
   switch (event.type) {
-    case 'request':
-      return sampling.shouldSampleRequest(event.requestId, event.route ?? event.url).sampled
+    case 'request': {
+      const sampleKey = event.traceId && event.traceId !== '00000000000000000000000000000000'
+        ? event.traceId
+        : event.requestId
+      return sampling.shouldSampleRequest(sampleKey, event.route ?? event.url).sampled
+    }
     case 'error':
       // Fatal crashes must NEVER be dropped by sampling
       if (event.severity === 'fatal' || event.mechanism === 'uncaughtException') {

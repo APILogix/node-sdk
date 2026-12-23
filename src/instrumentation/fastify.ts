@@ -36,6 +36,7 @@ import {
   headerString,
   matchesIgnoredPath,
   resolveClientIp,
+  resolveTraceIdForSampling,
   scrubHeaders,
   scrubQuery,
 } from './request-capture-utils.js'
@@ -131,10 +132,13 @@ export function lynktraceFastifyPlugin(
         ?? generateId()
       const tenantId = headerString(headers['x-tenant-id'])
 
+      const resolveSampleKey = (): string =>
+        resolveTraceIdForSampling(headers, trace.getActiveSpan()) ?? requestId
+
       const decision = evaluateCaptureGate({
         path,
         method: request.method,
-        sampleKey: requestId,
+        sampleKey: resolveSampleKey,
         localIgnorePaths: options.ignorePaths,
         localIgnoreMethods: options.ignoreMethods,
       })

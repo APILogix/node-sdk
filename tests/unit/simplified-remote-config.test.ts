@@ -305,10 +305,10 @@ describe('Simplified Remote Configuration (v3.2.0)', () => {
     assert.ok(registry.express, 'Express instrumentation should be active')
     assert.ok(registry.pg, 'Postgres instrumentation should be active')
     assert.ok(registry.redis, 'Redis instrumentation should be active')
-    assert.ok(registry.bullmq, 'BullMQ instrumentation should be active')
-    assert.ok(registry.mysql2, 'MySQL2 instrumentation should be active')
-    assert.ok(registry.mongodb, 'MongoDB instrumentation should be active')
-    assert.ok(registry.prisma, 'Prisma instrumentation should be active')
+    assert.equal(registry.bullmq, undefined, 'uninstalled bullmq must remain skipped when absent')
+    assert.equal(registry.mysql2, undefined, 'uninstalled mysql2 must remain skipped when absent')
+    assert.equal(registry.mongodb, undefined, 'uninstalled mongodb must remain skipped when absent')
+    assert.equal(registry.prisma, undefined, 'uninstalled prisma must remain skipped when absent')
   })
 
   it('deactivates all instrumentations when instrumentation: false', () => {

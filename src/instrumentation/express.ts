@@ -49,6 +49,7 @@ import {
   headerString,
   matchesIgnoredPath,
   resolveClientIp,
+  resolveTraceIdForSampling,
   scrubHeaders,
   scrubQuery,
 } from './request-capture-utils.js'
@@ -153,7 +154,7 @@ export function ensureExpressLayersInstrumented(
         try {
           activeSpan = trace.getActiveSpan()
         } catch {}
-        if (!activeSpan) {
+        if (!activeSpan || activeSpan.isRecording?.() === false || KillswitchEngine.getInstance()?.isKilled('disableTracing')) {
           return originalHandle.call(this, req, res, next)
         }
 
@@ -316,10 +317,11 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
 
       // Resolve request identity *before* the gate so the sampling engine
       // can use a stable id to make a deterministic decision.
-      const headers = (req?.headers as Record<string, string | string[] | undefined>) || {}
-      const requestId = headerString(headers['x-request-id'])
+      const headers = (req?.headers as Record<string, string | string[] | undefined>) || EMPTY_HEADERS
+      let generatedRequestId: string | undefined
+      const headerRequestId = headerString(headers['x-request-id'])
         ?? headerString(headers['x-correlation-id'])
-        ?? generateId()
+      const resolveRequestId = (): string => headerRequestId ?? (generatedRequestId ??= generateId())
       // Tenant id is needed by the gate; resolve it first so admission control
       // can reject before any allocation.
       const tenantId = headerString(headers['x-tenant-id'])
@@ -335,10 +337,16 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
         sampledRate: 0,
       }
       try {
+        // Prefer the shared W3C/OTel traceId so request and trace head-sampling
+        // make the same deterministic decision (lazy so rate=0/1 skips lookups).
+        const resolveSampleKey = (): string => {
+          const span = trace.getActiveSpan() ?? (req as any)?.__lynktraceServerSpan ?? (req as any)?.__pulseServerSpan
+          return resolveTraceIdForSampling(headers, span) ?? resolveRequestId()
+        }
         decision = evaluateCaptureGate({
           path,
           method: req?.method ?? 'GET',
-          sampleKey: requestId,
+          sampleKey: resolveSampleKey,
           localIgnorePaths: options.ignorePaths,
           localIgnoreMethods: options.ignoreMethods,
         })
@@ -351,6 +359,7 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
         safeNext()
         return
       }
+      const requestId = resolveRequestId()
 
       // Resolve the rest of the request identity. These values are cheap so
       // we resolve them after the gate to avoid wasting work on dropped
@@ -392,9 +401,11 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
       } catch {}
 
       let parentContext: any = undefined
-      try {
-        parentContext = extractTraceContext(headers)
-      } catch {}
+      if (!activeSpan && isTracingActive) {
+        try {
+          parentContext = extractTraceContext(headers)
+        } catch {}
+      }
 
       // Create server span if no active span exists (e.g. direct middleware invocation, synthetic tests, or custom server)
       if (!activeSpan && isTracingActive) {
@@ -695,12 +706,12 @@ function extractContentLength(value: number | string | string[] | undefined): nu
 }
 
 
+const EMPTY_HEADERS: Readonly<Record<string, string | string[] | undefined>> = Object.freeze({})
+
 function scrubHeadersSafe(headers?: Request['headers'] | Record<string, unknown>): Record<string, unknown> {
   if (!headers || typeof headers !== 'object') return {}
   try {
-    const clone: Record<string, unknown> = {}
-    for (const [key, value] of Object.entries(headers)) clone[key] = value
-    return scrubHeaders(clone) ?? {}
+    return scrubHeaders(headers as Record<string, unknown>) ?? {}
   } catch {
     return {}
   }

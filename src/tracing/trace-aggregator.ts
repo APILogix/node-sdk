@@ -38,13 +38,15 @@
  */
 
 import { getLogger } from '../utils/logger.js'
-import { processEvent, processTraceDocument } from '../core/event-pipeline.js'
+import { getPipelineHeadroom, processEvent, processTraceDocument } from '../core/event-pipeline.js'
 import { SamplingEngine } from '../core/sampling-engine.js'
 import type { EventMetadata } from '../types/event.js'
 import { spanDurationTracker } from './span-duration.js'
 import { generateId } from '../utils/uuid.js'
 
 const MAX_TOTAL_BUFFERED_SPANS = 10_000
+const WHEEL_TICK_MS = 10
+const DEFAULT_MAX_FINALIZATIONS_PER_TICK = 32
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -110,8 +112,8 @@ interface PendingTrace {
   rootSpan: Record<string, unknown> | null
   /** When this trace entry was first created (for timeout eviction). */
   createdAt: number
-  /** Fires at the earlier of the grace period and the original hard deadline. */
-  finalizationTimer: ReturnType<typeof setTimeout> | null
+  /** Scheduled finalization timestamp (performance.now ms) in the shared timer wheel. */
+  finalizationDueAt: number | null
   /** Callbacks waiting for in-flight child spans to complete before ending root span. */
   childCompletionListeners?: Array<() => void>
 }
@@ -151,6 +153,11 @@ export interface TraceAggregatorConfig {
    * Default: 1000 (1 second)
    */
   readonly slowTraceThresholdMs?: number
+  /**
+   * Maximum number of due traces finalized per timer-wheel tick before yielding via setImmediate.
+   * Default: 32
+   */
+  readonly maxFinalizationsPerTick?: number
 }
 
 // ─── TraceAggregator ────────────────────────────────────────────────────────
@@ -171,6 +178,12 @@ export class TraceAggregator {
   private readonly gracePeriodMs: number
   private readonly maxFinalizationDelayMs: number
   private readonly slowTraceThresholdMs: number
+  private readonly maxFinalizationsPerTick: number
+  private readonly wheelBucketMs: number
+  private readonly scheduled = new Map<string, number>()
+  private wheelTimer: ReturnType<typeof setTimeout> | null = null
+  private wheelDueAt = Infinity
+  private drainImmediate: ReturnType<typeof setImmediate> | null = null
   private sweepTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(config: TraceAggregatorConfig = {}) {
@@ -180,6 +193,8 @@ export class TraceAggregator {
     this.gracePeriodMs = config.gracePeriodMs ?? 100
     this.maxFinalizationDelayMs = config.maxFinalizationDelayMs ?? 250
     this.slowTraceThresholdMs = config.slowTraceThresholdMs ?? 1000
+    this.maxFinalizationsPerTick = Math.max(1, config.maxFinalizationsPerTick ?? DEFAULT_MAX_FINALIZATIONS_PER_TICK)
+    this.wheelBucketMs = this.gracePeriodMs > 0 ? Math.max(1, Math.min(WHEEL_TICK_MS, this.gracePeriodMs)) : 1
   }
 
   /**
@@ -200,6 +215,19 @@ export class TraceAggregator {
     if (this.sweepTimer) {
       clearInterval(this.sweepTimer)
       this.sweepTimer = null
+    }
+    this.clearWheelTimers()
+  }
+
+  private clearWheelTimers(): void {
+    if (this.wheelTimer) {
+      clearTimeout(this.wheelTimer)
+      this.wheelTimer = null
+    }
+    this.wheelDueAt = Infinity
+    if (this.drainImmediate) {
+      clearImmediate(this.drainImmediate)
+      this.drainImmediate = null
     }
   }
 
@@ -250,22 +278,90 @@ export class TraceAggregator {
 
   private scheduleFinalization(trace: PendingTrace): void {
     const idle = trace.activeSpanCount <= 0
-    if (!idle && trace.state === 'ROOT_ENDED' && trace.finalizationTimer) return
+    if (!idle && trace.state === 'ROOT_ENDED' && trace.finalizationDueAt !== null) return
     const now = performance.now()
     trace.finalizationDeadline ??= now + this.maxFinalizationDelayMs
     const remaining = trace.finalizationDeadline - now
     trace.state = idle ? 'QUIESCING' : 'ROOT_ENDED'
-    // Once due, preserve the pending callback. Replacing it with another
-    // minimum-delay timer on every late span could starve finalization.
-    if (trace.finalizationTimer && remaining <= 0) return
+    // Once due, preserve the pending entry. Replacing it with another
+    // minimum-delay deadline on every late span could starve finalization.
+    if (trace.finalizationDueAt !== null && remaining <= 0) return
     // A new child cancels the quiet period, never the original deadline.
-    if (trace.finalizationTimer) clearTimeout(trace.finalizationTimer)
     const delay = idle ? Math.min(this.gracePeriodMs, remaining) : remaining
-    trace.finalizationTimer = setTimeout(this.finalize, Math.max(1, Math.ceil(delay)), trace.traceId)
-    trace.finalizationTimer.unref?.()
+    const dueAt = now + Math.max(1, Math.ceil(delay))
+    trace.finalizationDueAt = dueAt
+    this.scheduled.set(trace.traceId, dueAt)
+    this.armWheelTimer(dueAt, now)
   }
 
-  private readonly finalize = (traceId: string) => this.flushTrace(traceId)
+  private armWheelTimer(dueAt: number, now: number): void {
+    if (this.drainImmediate) return
+    const coalescedDueAt = Math.ceil(dueAt / this.wheelBucketMs) * this.wheelBucketMs
+    if (this.wheelTimer && coalescedDueAt >= this.wheelDueAt) return
+    if (this.wheelTimer) clearTimeout(this.wheelTimer)
+    this.wheelDueAt = coalescedDueAt
+    const waitMs = Math.max(1, Math.ceil(coalescedDueAt - now))
+    this.wheelTimer = setTimeout(this.onWheelTick, waitMs)
+    this.wheelTimer.unref?.()
+  }
+
+  private readonly onWheelTick = (): void => {
+    this.wheelTimer = null
+    this.wheelDueAt = Infinity
+    this.drainDueTraces()
+  }
+
+  private readonly onWheelDrain = (): void => {
+    this.drainImmediate = null
+    this.drainDueTraces()
+  }
+
+  private drainDueTraces(): void {
+    if (this.scheduled.size === 0) return
+    const now = performance.now()
+    const due: string[] = []
+    let hitCap = false
+    let minFutureDue = Infinity
+    // Keep normal ticks bounded at maxFinalizationsPerTick. Under severe
+    // backlog (>= 25% of maxPendingTraces), scale up while leaving 50% of
+    // remaining event-pipeline headroom for live request/span ingress.
+    const backlogThreshold = Math.max(this.maxFinalizationsPerTick * 4, Math.floor(this.maxPendingTraces / 4))
+    let effectiveCap = this.maxFinalizationsPerTick
+    if (this.scheduled.size >= backlogThreshold) {
+      const targetCap = Math.max(this.maxFinalizationsPerTick, Math.min(256, Math.ceil(this.scheduled.size / 2)))
+      const minDrain = Math.min(8, this.maxFinalizationsPerTick)
+      const headroomCap = Math.floor(getPipelineHeadroom() * 0.5)
+      effectiveCap = Math.min(targetCap, Math.max(minDrain, headroomCap))
+    }
+
+    for (const [traceId, dueAt] of this.scheduled) {
+      if (dueAt <= now) {
+        if (due.length >= effectiveCap) {
+          hitCap = true
+          break
+        }
+        due.push(traceId)
+      } else if (dueAt < minFutureDue) {
+        minFutureDue = dueAt
+      }
+    }
+
+    for (const traceId of due) {
+      this.flushTrace(traceId)
+    }
+
+    if (this.scheduled.size === 0) return
+    if (hitCap) {
+      if (!this.drainImmediate) {
+        this.drainImmediate = setImmediate(this.onWheelDrain)
+        this.drainImmediate.unref?.()
+      }
+      return
+    }
+    if (minFutureDue !== Infinity) {
+      this.armWheelTimer(minFutureDue, performance.now())
+    }
+  }
 
   /**
    * Invoked synchronously via SpanProcessor.onEnd() when a span completes execution.
@@ -440,6 +536,26 @@ export class TraceAggregator {
   }
 
   /**
+   * Flush up to `maxTraces` pending traces synchronously, returning how many were flushed.
+   * Async callers (e.g. flushTracer) drain between chunks so large backlogs do not
+   * overflow the event pipeline's MAX_PENDING_PIPELINES admission cap.
+   */
+  flushBatch(maxTraces: number): number {
+    const limit = Math.max(1, Math.floor(maxTraces))
+    let flushed = 0
+    const traceIds: string[] = []
+    for (const traceId of this.pending.keys()) {
+      traceIds.push(traceId)
+      if (traceIds.length >= limit) break
+    }
+    for (const traceId of traceIds) {
+      this.flushTrace(traceId)
+      flushed++
+    }
+    return flushed
+  }
+
+  /**
    * Flush all pending traces (for shutdown or test tear-down).
    * Emits whatever is buffered, marking incomplete traces as partial.
    */
@@ -502,7 +618,7 @@ export class TraceAggregator {
       spans: new Map(),
       rootSpan: null,
       createdAt: Date.now(),
-      finalizationTimer: null,
+      finalizationDueAt: null,
     }
     this.pending.set(traceId, created)
     return created
@@ -515,7 +631,9 @@ export class TraceAggregator {
     const trace = this.pending.get(traceId)
     if (!trace) return
 
-    if (trace.finalizationTimer) clearTimeout(trace.finalizationTimer)
+    this.scheduled.delete(traceId)
+    trace.finalizationDueAt = null
+    if (this.scheduled.size === 0) this.clearWheelTimers()
     if (trace.childCompletionListeners && trace.childCompletionListeners.length > 0) {
       const listeners = trace.childCompletionListeners.splice(0)
       for (const listener of listeners) {

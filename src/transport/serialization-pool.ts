@@ -201,7 +201,7 @@ export class SerializationPool {
     // Prepared payloads already bypass object cloning. Use the existing pool
     // opportunistically unless the operator explicitly configured offloading.
     if (!this.started && allowStartup) this.startWorkers()
-    if (!this.readyWorkers.size || this.pendingRequests.size >= 2 * this.readyWorkers.size) return
+    if (!this.readyWorkers.size || this.pendingRequests.size >= 4 * this.readyWorkers.size) return
     const worker = [...this.readyWorkers][this.roundRobinIndex++ % this.readyWorkers.size]!
     try {
       return await this.submit(worker, { type: 'prepared', prepared, compression, maxPayloadBytes })

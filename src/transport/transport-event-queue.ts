@@ -41,28 +41,44 @@ interface SequencedEvent {
 export const MAX_BUFFERED_BYTES_PER_ROUTE = 16 * 1024 * 1024
 const MAX_SINGLE_EVENT_BUFFER_BYTES = 1024 * 1024
 const EVENT_SIZE_ESTIMATE_NODE_LIMIT = 2_000
+const INITIAL_RING_CAP = 64
 
-/** O(1) circular ring buffer with zero element shifting. */
+/** O(1) amortized circular ring buffer that grows lazily up to maxCap. */
 class InternalRing {
   private buf: (SequencedEvent | undefined)[]
   private head = 0
   private len = 0
+  private cap: number
 
-  constructor(private readonly cap: number) {
-    this.buf = new Array<SequencedEvent | undefined>(cap)
+  constructor(private readonly maxCap: number) {
+    this.cap = Math.min(INITIAL_RING_CAP, Math.max(1, maxCap))
+    this.buf = new Array<SequencedEvent | undefined>(this.cap)
   }
 
   get length(): number {
     return this.len
   }
 
+  private grow(): void {
+    const nextCap = Math.min(this.maxCap, this.cap * 2)
+    const nextBuf = new Array<SequencedEvent | undefined>(nextCap)
+    for (let i = 0; i < this.len; i++) {
+      nextBuf[i] = this.buf[(this.head + i) % this.cap]
+    }
+    this.buf = nextBuf
+    this.head = 0
+    this.cap = nextCap
+  }
+
   pushBack(item: SequencedEvent): void {
+    if (this.len === this.cap && this.cap < this.maxCap) this.grow()
     const tail = (this.head + this.len) % this.cap
     this.buf[tail] = item
     this.len++
   }
 
   pushFront(item: SequencedEvent): void {
+    if (this.len === this.cap && this.cap < this.maxCap) this.grow()
     this.head = (this.head - 1 + this.cap) % this.cap
     this.buf[this.head] = item
     this.len++
@@ -82,6 +98,7 @@ class InternalRing {
   }
 
   clear(): void {
+    this.cap = Math.min(INITIAL_RING_CAP, Math.max(1, this.maxCap))
     this.buf = new Array<SequencedEvent | undefined>(this.cap)
     this.head = 0
     this.len = 0

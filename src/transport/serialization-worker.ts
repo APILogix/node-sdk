@@ -36,21 +36,26 @@ if (parentPort) {
 
     const { id, events, route, timestamp, privacyConfig, compression, maxPayloadBytes, resource } = message
     try {
-      let safeEvents = events
-      if (Array.isArray(events)) {
-        const scrubber = getOrCreateScrubber(privacyConfig)
-        if (scrubber) {
-          safeEvents = scrubber.scrubBatch(events as SDKEvent[])
-        } else {
-          safeEvents = (events as SDKEvent[]).map(e => sanitizeEvent(e))
+      let encoded: string | Buffer
+      if (message.type === 'prepared') {
+        encoded = encodeWire(message.prepared)
+      } else {
+        let safeEvents = events
+        if (Array.isArray(events)) {
+          const scrubber = getOrCreateScrubber(privacyConfig)
+          if (scrubber) {
+            safeEvents = scrubber.scrubBatch(events as SDKEvent[])
+          } else {
+            safeEvents = (events as SDKEvent[]).map(e => sanitizeEvent(e))
+          }
         }
+
+        const payload = route
+          ? { events: safeEvents, route, timestamp: timestamp ?? Date.now(), ...(resource ? { resource: sanitizeResourceAttributes(resource, workerScrubber) } : {}) }
+          : safeEvents
+
+        encoded = safeJsonStringify(payload)
       }
-
-      const payload = route
-        ? { events: safeEvents, route, timestamp: timestamp ?? Date.now(), ...(resource ? { resource: sanitizeResourceAttributes(resource, workerScrubber) } : {}) }
-        : safeEvents
-
-      const encoded = message.type === 'prepared' ? encodeWire(message.prepared) : safeJsonStringify(payload)
       const originalSize = Buffer.byteLength(encoded)
 
       if (typeof maxPayloadBytes === 'number' && maxPayloadBytes > 0 && originalSize > maxPayloadBytes) {
@@ -75,8 +80,10 @@ if (parentPort) {
         compressedSize = buffer.length
       }
 
-      // Copy exactly the encoded range, never transfer a shared Buffer slab.
-      const ab = Uint8Array.from(buffer).buffer
+      // Transfer unpooled ArrayBuffers directly; copy pooled slices or SharedArrayBuffers.
+      const ab = buffer.buffer instanceof ArrayBuffer && buffer.byteOffset === 0 && buffer.byteLength === buffer.buffer.byteLength
+        ? buffer.buffer
+        : Uint8Array.from(buffer).buffer
       try {
         parentPort!.postMessage(
           { id, buffer: Buffer.from(ab), algorithm, originalSize, compressedSize },

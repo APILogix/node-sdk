@@ -84,7 +84,7 @@ describe('Fix 2: SDK-owned instrumentation re-init guard', () => {
     const upgraded = (globalThis as any)[REGISTRY_SYM]
     assert.ok(upgraded?.http, 'hot-reload upgrade must keep http active')
     assert.equal(upgraded.redis?.isEnabled?.(), false, 'disabled redis must be disabled in-place on upgrade')
-    assert.equal(upgraded.bullmq?.isEnabled?.(), false, 'disabled bullmq must be disabled in-place on upgrade')
+    assert.equal(upgraded.bullmq, undefined, 'uninstalled bullmq must remain skipped during bootstrap upgrade')
 
     resetAutoInstrumentations()
     ConfigManager.reset()

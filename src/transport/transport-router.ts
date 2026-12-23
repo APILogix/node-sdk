@@ -87,7 +87,8 @@ function emptyFlushReasons(): FlushReasonCounts {
   return { size: 0, bytes: 0, timer: 0, shutdown: 0, immediate: 0, other: 0 }
 }
 
-function clampRouteConfig(
+/** @internal Exported for unit tests verifying plan-quota batch byte clamping. */
+export function clampRouteConfig(
   route: EnterpriseRoute,
   batchSize: number,
   flushIntervalMs: number,
@@ -117,12 +118,18 @@ function clampRouteConfig(
   }
 
   const floorBytes = Math.min(SAFETY_CEILINGS.maxPayloadSize - 1, MIN_MAX_BATCH_BYTES)
-  const scaledBytes = Math.floor(maxPayloadBytes * 0.9)
-  const maxBatchBytes = Math.min(SAFETY_CEILINGS.maxPayloadSize - 1, Math.max(floorBytes, scaledBytes))
-  if (maxPayloadBytes <= maxBatchBytes) {
+  const hasValidMaxPayload = Number.isFinite(maxPayloadBytes) && maxPayloadBytes > 0
+  const scaledBytes = hasValidMaxPayload ? Math.floor(maxPayloadBytes * 0.9) : 0
+  const cappedToPlan = hasValidMaxPayload && scaledBytes < floorBytes
+  const maxBatchBytes = cappedToPlan
+    ? Math.max(1, Math.min(floorBytes, scaledBytes))
+    : Math.min(SAFETY_CEILINGS.maxPayloadSize - 1, Math.max(floorBytes, scaledBytes))
+  if (!cappedToPlan && (!hasValidMaxPayload || maxPayloadBytes <= maxBatchBytes)) {
     clampReasons.push('maxBatchBytes_raised_to_floor')
   }
-  const effectiveMaxPayloadBytes = Math.min(SAFETY_CEILINGS.maxPayloadSize, Math.max(maxPayloadBytes, maxBatchBytes + 1))
+  const effectiveMaxPayloadBytes = cappedToPlan
+    ? Math.min(SAFETY_CEILINGS.maxPayloadSize, Math.max(1, maxPayloadBytes))
+    : Math.min(SAFETY_CEILINGS.maxPayloadSize, Math.max(maxPayloadBytes, maxBatchBytes + 1))
   return {
     route,
     batchSize: resolvedBatchSize,
@@ -163,7 +170,7 @@ export class TransportRouter {
   private constructor(
     private transportConfig: TransportRemoteConfig,
     private readonly apiKey: string,
-    private readonly fetchImpl: typeof fetch,
+    private readonly fetchImpl: typeof fetch | undefined,
     limitsConfig: LimitsConfig,
     options?: TransportRouterOptions,
   ) {
@@ -214,7 +221,7 @@ export class TransportRouter {
       TransportRouter.instance = null
     }
     SerializationPool.initialize(1)
-    const router = new TransportRouter(config, apiKey, fetchImpl ?? fetch, limitsConfig, options)
+    const router = new TransportRouter(config, apiKey, fetchImpl, limitsConfig, options)
     router.sendBatch(residual)
     TransportRouter.instance = router
     return router
@@ -618,7 +625,7 @@ export class TransportRouter {
         keepAlive: config.keepAlive,
         retry: config.retry,
         onDrop: info => this.recordDrop(info),
-        fetchImpl: this.fetchImpl,
+        ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
       })
       queues.set(route, queue)
       batchManagers.set(route, manager)
