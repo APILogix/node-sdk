@@ -47,7 +47,6 @@ const VALID_ROUTE_NAMES = /* @__PURE__ */ new Set([
   "errors",
   "metrics",
   "logs",
-  "profiles",
   "events",
   "crons"
 ]);
@@ -120,11 +119,6 @@ const sdkInitOptionsSchema = import_zod.z.object({
   exitOnUncaughtException: import_zod.z.boolean().optional(),
   crashTimeoutMs: import_zod.z.number().int().min(100).max(3e4).optional(),
   onFatalError: import_zod.z.custom((value) => typeof value === "function").optional(),
-  sourceMaps: import_zod.z.object({
-    paths: import_zod.z.array(import_zod.z.string()).readonly().optional(),
-    allowRemote: import_zod.z.boolean().optional(),
-    embedSourceContent: import_zod.z.boolean().optional()
-  }).strict().optional(),
   offlineQueue: import_zod.z.union([
     import_zod.z.boolean(),
     import_zod.z.object({

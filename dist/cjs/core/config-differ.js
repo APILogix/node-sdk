@@ -34,16 +34,15 @@ function diffConfigs(oldConfig, newConfig) {
   const safeOld = oldConfig ?? {};
   const safeNew = newConfig ?? {};
   const sdkChanged = !deepEqual(safeOld["sdk"], safeNew["sdk"]);
-  const featuresChanged = !deepEqual(safeOld["features"], safeNew["features"]);
-  const killswitchesChanged = !deepEqual(safeOld["killswitches"], safeNew["killswitches"]);
-  const samplingChanged = !deepEqual(safeOld["sampling"], safeNew["sampling"]);
-  const transportChanged = !deepEqual(safeOld["transport"], safeNew["transport"]);
+  const featuresChanged = !deepEqualIgnoringKey(safeOld["features"], safeNew["features"], "profiling");
+  const killswitchesChanged = !deepEqualIgnoringKey(safeOld["killswitches"], safeNew["killswitches"], "disableProfiling");
+  const samplingChanged = !samplingEqual(safeOld["sampling"], safeNew["sampling"]);
+  const transportChanged = !transportEqual(safeOld["transport"], safeNew["transport"]);
   const privacyChanged = !deepEqual(safeOld["privacy"], safeNew["privacy"]);
   const limitsChanged = !deepEqual(safeOld["limits"], safeNew["limits"]);
   const instrumentationChanged = !deepEqual(safeOld["instrumentation"], safeNew["instrumentation"]);
-  const entitlementsChanged = !deepEqual(safeOld["entitlements"], safeNew["entitlements"]);
+  const entitlementsChanged = !deepEqualIgnoringKey(safeOld["entitlements"], safeNew["entitlements"], "profiling");
   const offlineQueueChanged = safeOld["offlineQueue"] !== void 0 || safeNew["offlineQueue"] !== void 0 ? !deepEqual(safeOld["offlineQueue"], safeNew["offlineQueue"]) : false;
-  const profilingSectionChanged = safeOld["profiling"] !== void 0 || safeNew["profiling"] !== void 0 ? !deepEqual(safeOld["profiling"], safeNew["profiling"]) : false;
   const errorsSectionChanged = safeOld["errors"] !== void 0 || safeNew["errors"] !== void 0 ? !deepEqual(safeOld["errors"], safeNew["errors"]) : false;
   const tracingSectionChanged = safeOld["tracing"] !== void 0 || safeNew["tracing"] !== void 0 ? !deepEqual(safeOld["tracing"], safeNew["tracing"]) : false;
   const metricsSectionChanged = safeOld["metrics"] !== void 0 || safeNew["metrics"] !== void 0 ? !deepEqual(safeOld["metrics"], safeNew["metrics"]) : false;
@@ -59,19 +58,12 @@ function diffConfigs(oldConfig, newConfig) {
   if (instrumentationChanged) collectChanges("instrumentation", safeOld["instrumentation"], safeNew["instrumentation"], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys);
   if (entitlementsChanged) collectChanges("entitlements", safeOld["entitlements"], safeNew["entitlements"], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys);
   if (offlineQueueChanged) collectChanges("offlineQueue", safeOld["offlineQueue"], safeNew["offlineQueue"], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys);
-  if (profilingSectionChanged) collectChanges("profiling", safeOld["profiling"], safeNew["profiling"], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys);
   if (errorsSectionChanged) collectChanges("errors", safeOld["errors"], safeNew["errors"], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys);
   if (tracingSectionChanged) collectChanges("tracing", safeOld["tracing"], safeNew["tracing"], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys);
   if (metricsSectionChanged) collectChanges("metrics", safeOld["metrics"], safeNew["metrics"], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys);
   if (logsSectionChanged) collectChanges("logs", safeOld["logs"], safeNew["logs"], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys);
   if (cronsSectionChanged) collectChanges("crons", safeOld["crons"], safeNew["crons"], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys);
   const hasChanges = changes.size > 0;
-  const profilingChanged = profilingSectionChanged || hasAnyKey(changes, [
-    "features.profiling",
-    "killswitches.disableProfiling",
-    "entitlements.profiling",
-    "sampling.profiles"
-  ]) || hasKeyPrefix(changes, "sampling.routes", "profiles");
   const tracingChanged = tracingSectionChanged || hasAnyKey(changes, [
     "features.tracing",
     "killswitches.disableTracing",
@@ -118,7 +110,6 @@ function diffConfigs(oldConfig, newConfig) {
     instrumentationChanged,
     entitlementsChanged,
     offlineQueueChanged,
-    profilingChanged,
     tracingChanged,
     metricsChanged,
     loggingChanged,
@@ -148,7 +139,6 @@ function createEmptyDiff() {
     instrumentationChanged: false,
     entitlementsChanged: false,
     offlineQueueChanged: false,
-    profilingChanged: false,
     tracingChanged: false,
     metricsChanged: false,
     loggingChanged: false,
@@ -189,6 +179,7 @@ function collectChanges(prefix, oldVal, newVal, changes, fieldChanges, addedKeys
     } else {
       for (const key of keys) {
         const subPath = prefix ? `${prefix}.${key}` : key;
+        if (isIgnoredProfilingPath(subPath)) continue;
         collectChanges(subPath, void 0, newObj2[key], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys);
       }
     }
@@ -204,6 +195,7 @@ function collectChanges(prefix, oldVal, newVal, changes, fieldChanges, addedKeys
     } else {
       for (const key of keys) {
         const subPath = prefix ? `${prefix}.${key}` : key;
+        if (isIgnoredProfilingPath(subPath)) continue;
         collectChanges(subPath, oldObj2[key], void 0, changes, fieldChanges, addedKeys, removedKeys, modifiedKeys);
       }
     }
@@ -225,6 +217,7 @@ function collectChanges(prefix, oldVal, newVal, changes, fieldChanges, addedKeys
   const allKeys = /* @__PURE__ */ new Set([...Object.keys(oldObj), ...Object.keys(newObj)]);
   for (const key of allKeys) {
     const subPath = prefix ? `${prefix}.${key}` : key;
+    if (isIgnoredProfilingPath(subPath)) continue;
     const hasOld = Object.prototype.hasOwnProperty.call(oldObj, key);
     const hasNew = Object.prototype.hasOwnProperty.call(newObj, key);
     if (hasOld && !hasNew) {
@@ -261,6 +254,101 @@ function hasKeyPrefix(changes, prefix, suffix) {
     }
   }
   return false;
+}
+function isPlainRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function isIgnoredProfilingPath(path) {
+  if (path === "features.profiling" || path === "killswitches.disableProfiling" || path === "entitlements.profiling" || path === "sampling.profiles" || path === "transport.routes.profiles" || path === "transport.connections.maxConnectionsPerRoute.profiles") {
+    return true;
+  }
+  return path.startsWith("sampling.routes.") && path.endsWith(".profiles");
+}
+function deepEqualIgnoringKey(a, b, ignoredKey) {
+  if (a === b) return true;
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return deepEqual(a, b);
+  let countA = 0;
+  for (const key in a) {
+    if (!Object.prototype.hasOwnProperty.call(a, key) || key === ignoredKey) continue;
+    countA++;
+    if (!Object.prototype.hasOwnProperty.call(b, key) || !deepEqual(a[key], b[key])) return false;
+  }
+  let countB = 0;
+  for (const key in b) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || key === ignoredKey) continue;
+    countB++;
+  }
+  return countA === countB;
+}
+function samplingRoutesEqual(a, b) {
+  if (a === b) return true;
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return deepEqual(a, b);
+  let countA = 0;
+  for (const prefix in a) {
+    if (!Object.prototype.hasOwnProperty.call(a, prefix)) continue;
+    countA++;
+    if (!Object.prototype.hasOwnProperty.call(b, prefix) || !deepEqualIgnoringKey(a[prefix], b[prefix], "profiles")) return false;
+  }
+  let countB = 0;
+  for (const prefix in b) {
+    if (!Object.prototype.hasOwnProperty.call(b, prefix)) continue;
+    countB++;
+  }
+  return countA === countB;
+}
+function samplingEqual(a, b) {
+  if (a === b) return true;
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return deepEqual(a, b);
+  let countA = 0;
+  for (const key in a) {
+    if (!Object.prototype.hasOwnProperty.call(a, key) || key === "profiles") continue;
+    countA++;
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+    const eq = key === "routes" ? samplingRoutesEqual(a[key], b[key]) : deepEqual(a[key], b[key]);
+    if (!eq) return false;
+  }
+  let countB = 0;
+  for (const key in b) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || key === "profiles") continue;
+    countB++;
+  }
+  return countA === countB;
+}
+function transportConnectionsEqual(a, b) {
+  if (a === b) return true;
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return deepEqual(a, b);
+  let countA = 0;
+  for (const key in a) {
+    if (!Object.prototype.hasOwnProperty.call(a, key)) continue;
+    countA++;
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+    const eq = key === "maxConnectionsPerRoute" ? deepEqualIgnoringKey(a[key], b[key], "profiles") : deepEqual(a[key], b[key]);
+    if (!eq) return false;
+  }
+  let countB = 0;
+  for (const key in b) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) continue;
+    countB++;
+  }
+  return countA === countB;
+}
+function transportEqual(a, b) {
+  if (a === b) return true;
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return deepEqual(a, b);
+  let countA = 0;
+  for (const key in a) {
+    if (!Object.prototype.hasOwnProperty.call(a, key)) continue;
+    countA++;
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+    const eq = key === "routes" ? deepEqualIgnoringKey(a[key], b[key], "profiles") : key === "connections" ? transportConnectionsEqual(a[key], b[key]) : deepEqual(a[key], b[key]);
+    if (!eq) return false;
+  }
+  let countB = 0;
+  for (const key in b) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) continue;
+    countB++;
+  }
+  return countA === countB;
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {

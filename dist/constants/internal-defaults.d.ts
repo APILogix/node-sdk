@@ -40,23 +40,6 @@ export declare const LOGGING_DEFAULTS: Readonly<{
     readonly maxLogSize: number;
 }>;
 /**
- * Profiling defaults. The remote-config `features.profiling` boolean and
- * `killswitches.disableProfiling` are still authoritative for whether
- * profiling runs at all.
- */
-export declare const PROFILING_DEFAULTS: Readonly<{
-    readonly cpu: true;
-    readonly heap: true;
-    /** Hard upper bound on a single profile duration. */
-    readonly maxDurationMs: 30000;
-    /** Continuous wall-clock profiling defaults */
-    readonly continuous: false;
-    readonly continuousIntervalMs: 60000;
-    readonly continuousSampleRateHz: 99;
-    readonly sampleIntervalMicroseconds: 10100;
-    readonly coolingIntervalMs: 0;
-}>;
-/**
  * Tracing internals. Anything that's not in the wire schema lives here.
  *
  * Note: `ignoredRoutes` / `ignoredMethods` are intentionally **not** in

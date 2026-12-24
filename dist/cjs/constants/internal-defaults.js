@@ -20,7 +20,6 @@ var internal_defaults_exports = {};
 __export(internal_defaults_exports, {
   ERROR_DEFAULTS: () => ERROR_DEFAULTS,
   LOGGING_DEFAULTS: () => LOGGING_DEFAULTS,
-  PROFILING_DEFAULTS: () => PROFILING_DEFAULTS,
   TRACING_DEFAULTS: () => TRACING_DEFAULTS
 });
 module.exports = __toCommonJS(internal_defaults_exports);
@@ -45,18 +44,6 @@ const LOGGING_DEFAULTS = Object.freeze({
   /** Truncate log messages above this many bytes. */
   maxLogSize: 32 * 1024
 });
-const PROFILING_DEFAULTS = Object.freeze({
-  cpu: true,
-  heap: true,
-  /** Hard upper bound on a single profile duration. */
-  maxDurationMs: 3e4,
-  /** Continuous wall-clock profiling defaults */
-  continuous: false,
-  continuousIntervalMs: 6e4,
-  continuousSampleRateHz: 99,
-  sampleIntervalMicroseconds: 10100,
-  coolingIntervalMs: 0
-});
 const TRACING_DEFAULTS = Object.freeze({
   /**
    * Hard upper bound on spans within a single trace. Independent of
@@ -79,6 +66,5 @@ const TRACING_DEFAULTS = Object.freeze({
 0 && (module.exports = {
   ERROR_DEFAULTS,
   LOGGING_DEFAULTS,
-  PROFILING_DEFAULTS,
   TRACING_DEFAULTS
 });

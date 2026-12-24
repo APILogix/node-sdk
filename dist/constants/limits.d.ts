@@ -46,8 +46,6 @@ export declare const SAFETY_CEILINGS: Readonly<{
     readonly minPersistPerMinute: 1;
     readonly maxBudgetExceededLogIntervalMs: number;
     readonly minBudgetExceededLogIntervalMs: 1000;
-    readonly profileMaxDurationMs: 120000;
-    readonly minProfileDurationMs: 1000;
     readonly maxLogSize: 1048576;
     readonly minLogSize: 256;
     readonly stackTraceLimit: 200;

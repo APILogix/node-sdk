@@ -48,7 +48,6 @@ __export(index_exports, {
   classifyError: () => import_error_classifier.classifyError,
   clearScope: () => import_scope2.clearScope,
   computeExclusiveDuration: () => import_span_duration.computeExclusiveDuration,
-  cpuMonitor: () => import_cpu_monitor.cpuMonitor,
   createAxiosInstrumentation: () => createAxiosInstrumentation,
   createBullMQInstrumentation: () => createBullMQInstrumentation,
   createContextStore: () => import_context2.createContextStore,
@@ -87,7 +86,6 @@ __export(index_exports, {
   getScopeData: () => import_scope2.getScopeData,
   getSpanId: () => import_context2.getSpanId,
   getTraceId: () => import_context2.getTraceId,
-  gpuMonitor: () => import_gpu_monitor.gpuMonitor,
   incrementCounter: () => import_captureMetric3.incrementCounter,
   init: () => import_init.init,
   injectTraceContext: () => import_context_propagation.injectTraceContext,
@@ -128,11 +126,7 @@ __export(index_exports, {
   spanDurationTracker: () => import_span_duration.spanDurationTracker,
   startBackgroundSpan: () => import_tracer2.startBackgroundSpan,
   startDbSpan: () => import_db_span2.startDbSpan,
-  startHeapProfile: () => import_captureProfile2.startHeapProfile,
-  startProfile: () => import_captureProfile2.startProfile,
   startSpan: () => import_tracer2.startSpan,
-  stopHeapProfile: () => import_captureProfile2.stopHeapProfile,
-  stopProfile: () => import_captureProfile2.stopProfile,
   trace: () => import_tracer2.trace,
   uninstallHttpLifecycleGuard: () => import_http_lifecycle_guard.uninstallHttpLifecycleGuard,
   unpatchEventEmitter: () => import_event_emitter_patch.unpatchEventEmitter,
@@ -159,7 +153,6 @@ var import_captureMessage = require("./capture/captureMessage.js");
 var import_captureEvent = require("./capture/captureEvent.js");
 var import_captureMetric = require("./capture/captureMetric.js");
 var import_captureLog = require("./capture/captureLog.js");
-var import_captureProfile = require("./capture/captureProfile.js");
 var import_context = require("./core/context.js");
 var import_scope = require("./core/scope.js");
 var import_tracer = require("./tracing/tracer.js");
@@ -180,10 +173,7 @@ var import_captureMessage2 = require("./capture/captureMessage.js");
 var import_captureEvent2 = require("./capture/captureEvent.js");
 var import_captureCronCheckIn = require("./capture/captureCronCheckIn.js");
 var import_captureLog2 = require("./capture/captureLog.js");
-var import_captureProfile2 = require("./capture/captureProfile.js");
-var import_cpu_monitor = require("./utils/cpu-monitor.js");
 var import_storage_detector = require("./utils/storage-detector.js");
-var import_gpu_monitor = require("./utils/gpu-monitor.js");
 var import_uuid = require("./utils/uuid.js");
 var import_captureMetric3 = require("./capture/captureMetric.js");
 var import_context2 = require("./core/context.js");
@@ -213,7 +203,6 @@ var import_backpressure = require("./utils/backpressure.js");
 var import_client = require("./core/client.js");
 var import_deduplicator = require("./processors/deduplicator.js");
 var import_persistent_storage = require("./storage/persistent-storage.js");
-var import_source_map_resolver = require("./processors/source-map-resolver.js");
 var import_registry = require("./metrics/registry.js");
 var import_adaptive_pressure = require("./utils/adaptive-pressure.js");
 var import_quota_controller = require("./core/quota-controller.js");
@@ -254,7 +243,6 @@ function getHealth() {
   const sessionHealth = sessionMgr?.getSessionHealth();
   const dedupStats = import_deduplicator.errorDeduplicator.getStats();
   const persistenceStats = import_persistent_storage.persistentStorage.getStats();
-  const sourceMapStats = import_source_map_resolver.sourceMapResolver.getStats();
   const metricsStats = import_registry.metricsRegistry.getStats();
   const transportHealth = import_transport_router.TransportRouter.getInstance()?.getHealth();
   const pressureSnapshot = import_adaptive_pressure.adaptivePressure.getSnapshot();
@@ -314,10 +302,6 @@ function getHealth() {
       lastReplayAt: persistenceStats.lastReplayAt,
       totalReplayed: persistenceStats.totalReplayed
     },
-    sourceMaps: {
-      cacheSize: sourceMapStats.cacheSize,
-      hitRate: sourceMapStats.hitRate
-    },
     metrics: {
       histogramCount: metricsStats.otelStats?.histogramCount ?? 0,
       counterCount: metricsStats.otelStats?.counterCount ?? 0,
@@ -343,10 +327,6 @@ const LynkTrace = {
   setGauge: import_captureMetric2.setGauge,
   recordHistogram: import_captureMetric2.recordHistogram,
   addUpDownCounter: import_captureMetric2.addUpDownCounter,
-  startProfile: import_captureProfile.startProfile,
-  stopProfile: import_captureProfile.stopProfile,
-  startHeapProfile: import_captureProfile.startHeapProfile,
-  stopHeapProfile: import_captureProfile.stopHeapProfile,
   addBreadcrumb: import_context.addBreadcrumb,
   setUser: import_scope.setUser,
   setTag: import_scope.setTag,
@@ -404,7 +384,6 @@ var index_default = LynkTrace;
   classifyError,
   clearScope,
   computeExclusiveDuration,
-  cpuMonitor,
   createAxiosInstrumentation,
   createBullMQInstrumentation,
   createContextStore,
@@ -442,7 +421,6 @@ var index_default = LynkTrace;
   getScopeData,
   getSpanId,
   getTraceId,
-  gpuMonitor,
   incrementCounter,
   init,
   injectTraceContext,
@@ -483,11 +461,7 @@ var index_default = LynkTrace;
   spanDurationTracker,
   startBackgroundSpan,
   startDbSpan,
-  startHeapProfile,
-  startProfile,
   startSpan,
-  stopHeapProfile,
-  stopProfile,
   trace,
   uninstallHttpLifecycleGuard,
   unpatchEventEmitter,

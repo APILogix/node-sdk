@@ -16,7 +16,6 @@ const EVENT_TYPE_TO_ROUTE = Object.freeze({
     request: 'requests',
     metric: 'metrics',
     log: 'logs',
-    profile: 'profiles',
     cron_checkin: 'crons',
 });
 export class RouteRegistry {
@@ -29,7 +28,6 @@ export class RouteRegistry {
             spans: createDefinition('spans', config),
             metrics: createDefinition('metrics', config),
             logs: createDefinition('logs', config),
-            profiles: createDefinition('profiles', config),
             crons: createDefinition('crons', config),
             requests: createDefinition('requests', config),
         });
@@ -49,7 +47,7 @@ export class RouteRegistry {
         return this.routes();
     }
     routes() {
-        return ['errors', 'events', 'traces', 'spans', 'metrics', 'logs', 'profiles', 'crons', 'requests'];
+        return ['errors', 'events', 'traces', 'spans', 'metrics', 'logs', 'crons', 'requests'];
     }
 }
 function createDefinition(route, config) {

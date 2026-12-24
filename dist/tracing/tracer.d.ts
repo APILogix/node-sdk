@@ -82,9 +82,6 @@ export declare function startSpan(name: string, options?: SpanOptions): LynkTrac
  *     `error` after the deadline. The user's promise is NOT cancelled —
  *     the SDK never aborts user work. A `pulse.span.timeout` event is
  *     attached so the trace UI can show the deadline overrun.
- *   - CPU profiling is started on the *root* span only and stopped in the
- *     same `finally` block. Profiling failures are logged and never block
- *     span lifecycle.
  *
  * Parent attribution:
  *   The active span at *call time* (snapshotted before we open the new

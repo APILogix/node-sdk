@@ -35,7 +35,6 @@ __export(internals_exports, {
   LynkTraceWinstonTransport: () => import_winston.LynkTraceWinstonTransport,
   MemoryPressureMonitor: () => import_backpressure.MemoryPressureMonitor,
   NonBlockingStreamWriter: () => import_logger.NonBlockingStreamWriter,
-  ProfilingSubsystem: () => import_profiling_subsystem.ProfilingSubsystem,
   QuotaController: () => import_quota_controller.QuotaController,
   REMOTE_CONFIG_SCHEMA_VERSION: () => import_config.REMOTE_CONFIG_SCHEMA_VERSION,
   RUNTIME_METRIC_NAMES: () => import_runtime_metrics_subsystem.RUNTIME_METRIC_NAMES,
@@ -72,7 +71,6 @@ __export(internals_exports, {
   pinoTraceMixin: () => import_pino.pinoTraceMixin,
   quotaController: () => import_quota_controller.quotaController,
   setLogFormat: () => import_logger.setLogFormat,
-  sourceMapResolver: () => import_source_map_resolver.sourceMapResolver,
   stderrDrainer: () => import_logger.stderrDrainer,
   stdoutDrainer: () => import_logger.stdoutDrainer,
   tenantGovernor: () => import_tenant_isolation.tenantGovernor,
@@ -95,7 +93,6 @@ var import_event_pipeline = require("./core/event-pipeline.js");
 var import_client = require("./core/client.js");
 var import_error_classifier = require("./core/error-classifier.js");
 var import_logging_subsystem = require("./subsystems/logging-subsystem.js");
-var import_profiling_subsystem = require("./subsystems/profiling-subsystem.js");
 var import_cron_subsystem = require("./subsystems/cron-subsystem.js");
 var import_event_loop_lag = require("./utils/event-loop-lag.js");
 var import_resource_detector = require("./utils/resource-detector.js");
@@ -106,7 +103,6 @@ var import_backpressure = require("./utils/backpressure.js");
 var import_otel_adapter = require("./metrics/otel-adapter.js");
 var import_deduplicator = require("./processors/deduplicator.js");
 var import_persistent_storage = require("./storage/persistent-storage.js");
-var import_source_map_resolver = require("./processors/source-map-resolver.js");
 var import_registry = require("./metrics/registry.js");
 var import_persistence_governor = require("./storage/persistence-governor.js");
 var import_session_manager = require("./session/session-manager.js");
@@ -137,7 +133,6 @@ var import_runtime_metrics_subsystem = require("./subsystems/runtime-metrics-sub
   LynkTraceWinstonTransport,
   MemoryPressureMonitor,
   NonBlockingStreamWriter,
-  ProfilingSubsystem,
   QuotaController,
   REMOTE_CONFIG_SCHEMA_VERSION,
   RUNTIME_METRIC_NAMES,
@@ -174,7 +169,6 @@ var import_runtime_metrics_subsystem = require("./subsystems/runtime-metrics-sub
   pinoTraceMixin,
   quotaController,
   setLogFormat,
-  sourceMapResolver,
   stderrDrainer,
   stdoutDrainer,
   tenantGovernor,

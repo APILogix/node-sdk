@@ -56,7 +56,7 @@ const FATAL_MAX_POSTS_PER_WINDOW = 5;
 const FATAL_WINDOW_MS = 1e4;
 const MIN_MAX_BATCH_BYTES = 1048576;
 function emptyRouteCounts() {
-  return { errors: 0, events: 0, traces: 0, spans: 0, metrics: 0, logs: 0, profiles: 0, crons: 0, requests: 0 };
+  return { errors: 0, events: 0, traces: 0, spans: 0, metrics: 0, logs: 0, crons: 0, requests: 0 };
 }
 const MIN_BATCH_SIZE_FLOOR = Object.freeze({
   errors: 1,
@@ -65,7 +65,6 @@ const MIN_BATCH_SIZE_FLOOR = Object.freeze({
   spans: 100,
   metrics: 100,
   logs: 50,
-  profiles: 1,
   crons: 1,
   requests: 100
 });
@@ -339,7 +338,6 @@ class TransportRouter {
       spans: emptyFlushReasons(),
       metrics: emptyFlushReasons(),
       logs: emptyFlushReasons(),
-      profiles: emptyFlushReasons(),
       crons: emptyFlushReasons(),
       requests: emptyFlushReasons()
     };
@@ -592,8 +590,9 @@ class TransportRouter {
   }
   createConnectionManager(config) {
     const requested = config.connections.maxConnectionsPerRoute;
+    const activeRoutes = ["errors", "events", "traces", "spans", "metrics", "logs", "crons", "requests"];
     const perRoute = Object.fromEntries(
-      Object.keys(config.routes).map((route) => [route, requested?.[route] ?? config.connections.maxTotalConnections])
+      activeRoutes.map((route) => [route, requested?.[route] ?? config.connections.maxTotalConnections])
     );
     return new import_connection_manager.ConnectionManager({
       maxTotalConnections: config.connections.maxTotalConnections,

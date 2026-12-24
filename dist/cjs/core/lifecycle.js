@@ -430,7 +430,6 @@ async function runOrchestratedShutdown(stepErrors, deadline) {
     stepErrors
   );
   await runStep("cron.reset", () => Promise.resolve(import_runtime_modules.runtimeModules.cron?.reset()), stepErrors);
-  await runStep("profiling.reset", () => Promise.resolve(import_runtime_modules.runtimeModules.profiling?.reset()), stepErrors);
   await runStep("logging.reset", async () => {
     import_logging_subsystem.LoggingSubsystem.reset();
     if (import_runtime_modules.runtimeModules.otlpLogs) {
@@ -488,7 +487,6 @@ async function runUnconditionalCleanup(stepErrors, deadline) {
   runSync("security-scrubber.reset", () => import_security_scrubber.SecurityScrubber.reset(), stepErrors);
   runSync("logging-subsystem.reset", () => import_logging_subsystem.LoggingSubsystem.reset(), stepErrors);
   runSync("global-errors.reset", () => (0, import_global_errors.resetGlobalErrorHandlers)(), stepErrors);
-  runSync("profiling-subsystem.reset", () => import_runtime_modules.runtimeModules.profiling?.reset(), stepErrors);
   runSync("cron-subsystem.reset", () => import_runtime_modules.runtimeModules.cron?.reset(), stepErrors);
   runSync("runtime-metrics-subsystem.reset", () => import_runtime_metrics_subsystem.RuntimeMetricsSubsystem.resetInstance(), stepErrors);
   runSync("session.reset", () => (0, import_session_manager.resetSessionManager)(), stepErrors);
@@ -512,7 +510,6 @@ async function runUnconditionalCleanup(stepErrors, deadline) {
   runSync("persistence-governor.reset", () => import_persistence_governor.persistenceGovernor.reset(), stepErrors);
   runSync("fingerprint-cache.reset", () => (0, import_fingerprint.resetFingerprintCache)(), stepErrors);
   runSync("trace-deduplicator.reset", () => import_deduplicator.traceDeduplicator.reset(), stepErrors);
-  runSync("source-map-resolver.reset", () => import_runtime_modules.runtimeModules.sourceMap?.reset(), stepErrors);
   runSync("span-duration.reset", () => import_runtime_modules.runtimeModules.spanDuration?.reset(), stepErrors);
   runSync("source-context.reset", () => import_runtime_modules.runtimeModules.sourceContext?.reset(), stepErrors);
   runSync("resource-cache.reset", () => (0, import_resource_detector.resetResourceCache)(), stepErrors);

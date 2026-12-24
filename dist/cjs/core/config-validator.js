@@ -36,7 +36,6 @@ const FEATURE_KEYS = [
   "errors",
   "metrics",
   "logging",
-  "profiling",
   "crons",
   "runtimeMetrics",
   "eventLoopMonitoring",
@@ -48,7 +47,6 @@ const SAMPLING_KEYS = [
   "spans",
   "errors",
   "messages",
-  "profiles",
   "metrics",
   "logs",
   "events",
@@ -59,14 +57,12 @@ const KILLSWITCH_KEYS = [
   "disableTracing",
   "disableMetrics",
   "disableTransport",
-  "disableProfiling",
   "disableErrors",
   "disableLogs"
 ];
 const ENTITLEMENT_KEYS = [
   "customSpans",
   "customMetrics",
-  "profiling",
   "logging",
   "crons",
   "requestCapture",
@@ -81,7 +77,6 @@ const REQUIRED_ROUTES = [
   "errors",
   "metrics",
   "logs",
-  "profiles",
   "events",
   "crons"
 ];
@@ -106,7 +101,6 @@ function validateRemoteConfig(payload) {
   validateMeta(config["meta"], errors);
   validateBooleanSection(config["entitlements"], "entitlements", ENTITLEMENT_KEYS, errors);
   if (config["offlineQueue"] !== void 0) validateOfflineQueue(config["offlineQueue"], errors);
-  if (config["profiling"] !== void 0) validateProfiling(config["profiling"], errors);
   if (config["errors"] !== void 0) validateErrors(config["errors"], errors);
   if (config["tracing"] !== void 0) validateTracing(config["tracing"], errors);
   if (config["metrics"] !== void 0) validateMetrics(config["metrics"], errors);
@@ -148,6 +142,7 @@ function deepFreeze(value, visited = /* @__PURE__ */ new WeakSet()) {
 function normalizeRemoteConfig(payload) {
   assertRemoteConfig(payload);
   const clone = structuredClone(payload);
+  stripIgnoredProfilingFields(clone);
   const rawRev = clone.meta.configRevision ?? clone.sdk.configRevision ?? clone.sdk.configversion ?? clone.sdk.configVersion;
   const configRevision = typeof rawRev === "number" && Number.isFinite(rawRev) || rawRev === null ? rawRev : typeof rawRev === "string" && !isNaN(Number(rawRev)) ? Number(rawRev) : void 0;
   const normalized = {
@@ -198,6 +193,7 @@ function validateSampling(value, errors) {
       continue;
     }
     for (const [key, rate] of Object.entries(rates)) {
+      if (key === "profiles") continue;
       if (!SAMPLING_KEYS.includes(key)) {
         errors.push(`sampling.routes.${prefix}.${key} is not a supported sampling family`);
       } else if (!isProbability(rate)) {
@@ -364,6 +360,7 @@ function validateTransport(value, errors) {
         errors.push("transport.connections.maxConnectionsPerRoute is not an object");
       } else {
         for (const [route, count] of Object.entries(perRoute)) {
+          if (route === "profiles") continue;
           if (!REQUIRED_ROUTES.includes(route)) {
             errors.push(`transport.connections.maxConnectionsPerRoute.${route} is not a supported route`);
           } else if (!Number.isInteger(count) || count < import_limits.SAFETY_CEILINGS.minConnectionsPerRoute || count > import_limits.SAFETY_CEILINGS.maxConnectionsPerRoute) {
@@ -410,17 +407,6 @@ function validateOfflineQueue(value, errors) {
   validateInteger(value, "ioTimeoutMs", errors, import_limits.SAFETY_CEILINGS.offlineQueueMinIoTimeoutMs, import_limits.SAFETY_CEILINGS.offlineQueueIoTimeoutMs, "offlineQueue");
   if (value["flushDebounceMs"] !== void 0) {
     validateInteger(value, "flushDebounceMs", errors, 0, 6e4, "offlineQueue");
-  }
-}
-function validateProfiling(value, errors) {
-  if (!isConfigSection(value, "profiling", errors)) return;
-  validateBoolean(value, "enabled", "profiling.enabled", errors);
-  validateBoolean(value, "cpu", "profiling.cpu", errors);
-  validateBoolean(value, "heap", "profiling.heap", errors);
-  validateProbability(value, "sampleRate", "profiling.sampleRate", errors);
-  validateInteger(value, "maxDurationMs", errors, import_limits.SAFETY_CEILINGS.minProfileDurationMs, import_limits.SAFETY_CEILINGS.profileMaxDurationMs, "profiling");
-  if (value["sampleIntervalMicroseconds"] !== void 0) {
-    validateInteger(value, "sampleIntervalMicroseconds", errors, 1, 1e6, "profiling");
   }
 }
 function validateErrors(value, errors) {
@@ -602,6 +588,26 @@ function isRecord(value) {
 }
 function invalid(message) {
   return { valid: false, errors: [message] };
+}
+function stripIgnoredProfilingFields(config) {
+  delete config["profiling"];
+  if (isRecord(config["features"])) delete config["features"]["profiling"];
+  if (isRecord(config["killswitches"])) delete config["killswitches"]["disableProfiling"];
+  if (isRecord(config["entitlements"])) delete config["entitlements"]["profiling"];
+  if (isRecord(config["sampling"])) {
+    delete config["sampling"]["profiles"];
+    if (isRecord(config["sampling"]["routes"])) {
+      for (const rates of Object.values(config["sampling"]["routes"])) {
+        if (isRecord(rates)) delete rates["profiles"];
+      }
+    }
+  }
+  if (isRecord(config["transport"])) {
+    if (isRecord(config["transport"]["routes"])) delete config["transport"]["routes"]["profiles"];
+    if (isRecord(config["transport"]["connections"]) && isRecord(config["transport"]["connections"]["maxConnectionsPerRoute"])) {
+      delete config["transport"]["connections"]["maxConnectionsPerRoute"]["profiles"];
+    }
+  }
 }
 function stableStringify(obj) {
   if (obj === null || typeof obj !== "object") {

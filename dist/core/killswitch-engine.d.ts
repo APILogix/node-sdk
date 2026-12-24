@@ -10,7 +10,6 @@
  * - disableMetrics: Stop metric reader loop, flush, stop collection.
  * - disableErrors: Detach uncaughtException/unhandledRejection listeners, stop console.error.
  * - disableLogs: Stop console interception, drain buffer.
- * - disableProfiling: Stop profiler thread, flush in-flight profiles.
  * - disableTransport: Stop all HTTP outbound; router admission rejects new events until resumed.
  */
 import type { KillswitchesConfig, ConfigDiff, RemoteConfigResponse } from '../types/config.js';

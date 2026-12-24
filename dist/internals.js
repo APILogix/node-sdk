@@ -30,7 +30,6 @@ export { client } from './core/client.js';
 export { classifyError } from './core/error-classifier.js';
 // ─── Subsystems (lifecycles managed by FeatureController) ───────────────────
 export { LoggingSubsystem } from './subsystems/logging-subsystem.js';
-export { ProfilingSubsystem } from './subsystems/profiling-subsystem.js';
 export { CronSubsystem } from './subsystems/cron-subsystem.js';
 // ─── Diagnostics & observability of the SDK itself ──────────────────────────
 export { EventLoopLagMonitor } from './utils/event-loop-lag.js';
@@ -42,7 +41,6 @@ export { MemoryPressureMonitor } from './utils/backpressure.js';
 export { otelMetrics } from './metrics/otel-adapter.js';
 export { errorDeduplicator } from './processors/deduplicator.js';
 export { persistentStorage } from './storage/persistent-storage.js';
-export { sourceMapResolver } from './processors/source-map-resolver.js';
 export { metricsRegistry } from './metrics/registry.js';
 export { persistenceGovernor } from './storage/persistence-governor.js';
 // ─── Session ────────────────────────────────────────────────────────────────

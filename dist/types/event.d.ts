@@ -189,24 +189,6 @@ export interface LogEvent {
     /** Structured key-value attributes */
     readonly attributes?: Readonly<Record<string, unknown>> | undefined;
 }
-/** Profiling event containing CPU or heap profile data. */
-export interface ProfileEvent {
-    readonly type: 'profile';
-    eventId?: string;
-    readonly profileType: 'cpu' | 'heap';
-    readonly requestId?: string | undefined;
-    readonly traceId?: string | undefined;
-    readonly spanId?: string | undefined;
-    readonly startTime: number;
-    readonly endTime: number;
-    readonly duration: number;
-    readonly profile: unknown;
-    readonly timestamp: number;
-    readonly metadata?: EventMetadata | undefined;
-    readonly isContinuous?: boolean | undefined;
-    readonly sampleRateHz?: number | undefined;
-    readonly activeTraceIds?: readonly string[] | undefined;
-}
 /** Cron check-in event for monitoring scheduled jobs. */
 export interface CronCheckInEvent {
     readonly type: 'cron_checkin';
@@ -268,7 +250,7 @@ export interface TraceEvent {
     readonly __pulseInternal?: boolean | undefined;
 }
 /** Discriminated union of all event types. */
-export type SDKEvent = RequestEvent | ErrorEvent | MessageEvent | MetricEvent | SpanEvent | TraceEvent | LogEvent | ProfileEvent | CronCheckInEvent;
+export type SDKEvent = RequestEvent | ErrorEvent | MessageEvent | MetricEvent | SpanEvent | TraceEvent | LogEvent | CronCheckInEvent;
 /**
  * Legacy compat — the old Event type. Use SDKEvent for new code.
  * @deprecated Use SDKEvent instead.

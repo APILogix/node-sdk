@@ -89,9 +89,6 @@ const SAFETY_CEILINGS = Object.freeze({
   minBudgetExceededLogIntervalMs: 1e3,
   // 1 second
   // Subsystem Safety Bounds
-  profileMaxDurationMs: 12e4,
-  // 2 minutes
-  minProfileDurationMs: 1e3,
   maxLogSize: 1048576,
   // 1 MB
   minLogSize: 256,

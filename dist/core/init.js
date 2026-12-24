@@ -121,10 +121,6 @@ function disableTelemetryAfterActivationTimeout(expectedManager, expectedOptions
     }
     catch { }
     try {
-        runtimeModules.profiling?.reset();
-    }
-    catch { }
-    try {
         LoggingSubsystem.reset();
     }
     catch { }
@@ -394,8 +390,8 @@ async function initialize(options, budgetMs) {
             }, overallTimeoutMs);
         });
         // Scope initTimeoutMs strictly to the /v1/init control-plane request;
-        // local activateSDK() setup (module imports, plugins, inspector connect,
-        // replay) must not fail as a "Control-plane request timed out".
+        // local activateSDK() setup (module imports, plugins, replay) must not
+        // fail as a "Control-plane request timed out".
         const requestPromise = remoteClient.initialize(initAbortController.signal);
         requestPromise.catch(() => undefined);
         const response = await Promise.race([requestPromise, timeoutPromise]);
@@ -546,14 +542,6 @@ export async function activateSDK(remoteClient, response, options, mode = 'cold_
         for (const processor of eventProcessors.slice(0, MAX_EVENT_PROCESSORS)) {
             client.registerEventProcessor(processor);
         }
-        if (options.sourceMaps) {
-            const { sourceMapResolver } = await import('../processors/source-map-resolver.js');
-            sourceMapResolver.configure({
-                sourceMapPaths: options.sourceMaps.paths ? [...options.sourceMaps.paths] : [],
-                allowRemoteSourceMaps: options.sourceMaps.allowRemote ?? false,
-                embedSourceContent: options.sourceMaps.embedSourceContent ?? false,
-            });
-        }
         if (options.handleSignals !== false) {
             registerSignalHandlers();
         }
@@ -696,40 +684,6 @@ export async function activateSDK(remoteClient, response, options, mode = 'cold_
                     LoggingSubsystem.getInstance()?.start();
             },
         });
-        if (fullMods)
-            await featureController.register('profiling', async () => {
-                if (cancelled())
-                    return;
-                const active = manager.getConfig();
-                const { ProfilingSubsystem } = await import('../subsystems/profiling-subsystem.js');
-                if (cancelled())
-                    return;
-                const subsystem = ProfilingSubsystem.initialize(active, event => { processEvent(event); }, client.metadata);
-                if (!killswitchEngine.isKilled('disableProfiling') && EntitlementGate.isAllowed('profiling')) {
-                    await subsystem.start();
-                    if (cancelled()) {
-                        try {
-                            await subsystem.stop();
-                        }
-                        catch { }
-                        if (ProfilingSubsystem.getInstance() === subsystem) {
-                            try {
-                                ProfilingSubsystem.reset();
-                            }
-                            catch { }
-                        }
-                    }
-                }
-            }, async () => { await runtimeModules.profiling?.stopAndReset(); });
-        if (cancelled())
-            return undefined;
-        killswitchEngine.registerSubsystem('disableProfiling', {
-            shutdown: async () => { await runtimeModules.profiling?.getInstance()?.stop(); },
-            startup: async () => {
-                if (EntitlementGate.isAllowed('profiling'))
-                    await runtimeModules.profiling?.getInstance()?.start();
-            },
-        });
         await featureController.register('crons', async () => {
             if (cancelled())
                 return;
@@ -744,7 +698,6 @@ export async function activateSDK(remoteClient, response, options, mode = 'cold_
             identity: async ({ previous, current }) => {
                 client.applyRemoteIdentity(current);
                 LoggingSubsystem.getInstance()?.updateMetadata(client.metadata);
-                runtimeModules.profiling?.getInstance()?.updateMetadata(client.metadata);
                 runtimeModules.cron?.getInstance()?.updateMetadata(client.metadata);
                 // OTel Resource identity is immutable. Restart only providers that
                 // remained active; feature/killswitch transitions own starts/stops.
@@ -764,8 +717,6 @@ export async function activateSDK(remoteClient, response, options, mode = 'cold_
             },
             sampling: ({ diff, current }) => {
                 samplingEngine.handleConfigChange(diff, current);
-                if (diff.changes.has('sampling.profiles'))
-                    updateProfilingConfig(current);
             },
             features: async ({ diff, current }) => {
                 await featureController.handleConfigChange(diff, current);
@@ -828,11 +779,6 @@ export async function activateSDK(remoteClient, response, options, mode = 'cold_
                     else {
                         LoggingSubsystem.getInstance()?.stop();
                     }
-                }
-                if (fullMods && diff.changes.has('entitlements.profiling')
-                    && current.entitlements.profiling && current.features.profiling
-                    && !current.killswitches.disableProfiling) {
-                    await runtimeModules.profiling?.getInstance()?.start();
                 }
                 if (diff.changes.has('entitlements.errors')) {
                     if (current.entitlements.errors && current.features.errors && !current.killswitches.disableErrors) {
@@ -987,9 +933,6 @@ function pressureFeaturesChanged(diff) {
     return diff.changes.has('features.runtimeMetrics')
         || diff.changes.has('features.eventLoopMonitoring')
         || diff.changes.has('features.gcMonitoring');
-}
-function updateProfilingConfig(config) {
-    runtimeModules.profiling?.getInstance()?.handleConfigChange(config);
 }
 function filterBufferedEvents(config) {
     eventQueue.filter(event => {

@@ -16,7 +16,7 @@ export var ConfigState;
 // ─── Type Guards ────────────────────────────────────────────────────────────
 const VALID_ROUTE_NAMES = new Set([
     'traces', 'requests', 'spans', 'errors', 'metrics',
-    'logs', 'profiles', 'events', 'crons',
+    'logs', 'events', 'crons',
 ]);
 export function isNormalizedRemoteConfig(value) {
     if (value === null || typeof value !== 'object' || Array.isArray(value))
@@ -101,14 +101,6 @@ export const sdkInitOptionsSchema = z.object({
     exitOnUncaughtException: z.boolean().optional(),
     crashTimeoutMs: z.number().int().min(100).max(30000).optional(),
     onFatalError: z.custom(value => typeof value === 'function').optional(),
-    sourceMaps: z
-        .object({
-        paths: z.array(z.string()).readonly().optional(),
-        allowRemote: z.boolean().optional(),
-        embedSourceContent: z.boolean().optional(),
-    })
-        .strict()
-        .optional(),
     offlineQueue: z
         .union([
         z.boolean(),

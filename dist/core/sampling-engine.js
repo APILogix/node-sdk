@@ -19,7 +19,7 @@
 import { getLogger } from '../utils/logger.js';
 import { adaptivePressure } from '../utils/adaptive-pressure.js';
 const SAMPLING_EVENT_TYPES = [
-    'traces', 'requests', 'spans', 'errors', 'messages', 'profiles',
+    'traces', 'requests', 'spans', 'errors', 'messages',
     'metrics', 'logs', 'events', 'crons',
 ];
 export class SamplingEngine {
@@ -91,9 +91,6 @@ export class SamplingEngine {
     }
     shouldSampleMessage(messageId, route) {
         return this.decide(messageId, 'messages', route);
-    }
-    shouldSampleProfile(traceId, route) {
-        return this.decide(traceId, 'profiles', route);
     }
     shouldSampleMetric(metricId, route) {
         return this.decide(metricId, 'metrics', route);

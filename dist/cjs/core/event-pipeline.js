@@ -78,7 +78,6 @@ class AsyncWorkTimeoutError extends Error {
   }
 }
 const SOURCE_CONTEXT_TIMEOUT_MS = 250;
-const SOURCE_MAP_TIMEOUT_MS = 250;
 const MAX_PENDING_PIPELINES = 1e3;
 const pendingPipelines = /* @__PURE__ */ new Set();
 let pendingPipelineDrops = 0;
@@ -388,18 +387,7 @@ async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, l
     }
     event = (0, import_scope.applyScopeToEvent)(event, true);
     if (event.type === "error" && "stack" in event && Array.isArray(event.stack)) {
-      let frames = event.stack;
-      if (import_runtime_modules.runtimeModules.sourceMap?.isInitialized()) {
-        try {
-          frames = await withTimeout(
-            import_runtime_modules.runtimeModules.sourceMap.resolveStackFrames(frames),
-            SOURCE_MAP_TIMEOUT_MS,
-            "resolveStackFrames timed out"
-          );
-          event = { ...event, stack: frames };
-        } catch {
-        }
-      }
+      const frames = event.stack;
       if (config.errors?.attachSourceContext ?? import_internal_defaults.ERROR_DEFAULTS.attachSourceContext) {
         try {
           const sourceCtx = import_runtime_modules.runtimeModules.sourceContext ?? await import("../processors/source-context.js");
@@ -803,8 +791,6 @@ function isEntitled(event) {
   switch (event.type) {
     case "log":
       return import_entitlement_gate.EntitlementGate.isAllowed("logging");
-    case "profile":
-      return import_entitlement_gate.EntitlementGate.isAllowed("profiling");
     case "cron_checkin":
       return import_entitlement_gate.EntitlementGate.isAllowed("crons");
     default:
@@ -836,8 +822,6 @@ function isSampled(event, bypassSpanSampling = false) {
     case "trace":
       if (bypassSpanSampling) return true;
       return sampling.shouldSampleTrace(event.traceId, event.rootSpan.attributes ? routeFromAttributes(event.rootSpan.attributes) : void 0).sampled;
-    case "profile":
-      return sampling.shouldSampleProfile(event.traceId ?? event.eventId ?? event.profileType).sampled;
     case "cron_checkin":
       return sampling.shouldSampleCron(event.eventId ?? event.monitorSlug).sampled;
     default: {
@@ -875,8 +859,6 @@ function isFeatureEnabled(event, config) {
       return features.tracing && !killed.disableTracing;
     case "log":
       return features.logging && !killed.disableLogs;
-    case "profile":
-      return features.profiling && !killed.disableProfiling;
     case "cron_checkin":
       return features.crons;
     default:

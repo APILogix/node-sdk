@@ -57,7 +57,6 @@ class SerializationPool {
         estimatedBytes += ev.length;
       } else if (typeof ev === "object") {
         const type = ev["type"];
-        if (type === "profile") return true;
         if (type === "trace") {
           const spanCount = typeof ev["spanCount"] === "number" ? ev["spanCount"] : 20;
           estimatedBytes += spanCount * 600;
@@ -198,18 +197,16 @@ class SerializationPool {
     if (this.destroyed) {
       return this.fallbackSerializeBatch(options);
     }
-    const isProfileBatch = options.route === "profiles" || Array.isArray(options.events) && options.events.some((e) => e?.type === "profile");
-    const isLarge = SerializationPool.isLargeBatch(options.events) || isProfileBatch;
+    const isLarge = SerializationPool.isLargeBatch(options.events);
     if (isLarge && !this.started && this.poolSize > 0) {
       this.startWorkers();
     }
     if (isLarge && this.readyWorkers.size === 0 && this.workerEntries.length > 0) {
-      const waitTime = isProfileBatch ? 2500 : 250;
       let raceTimer;
       await Promise.race([
         Promise.all(this.workerEntries.map((e) => e.onlinePromise)),
         new Promise((r) => {
-          raceTimer = setTimeout(r, waitTime);
+          raceTimer = setTimeout(r, 250);
           raceTimer.unref?.();
         })
       ]).finally(() => {
@@ -255,11 +252,6 @@ class SerializationPool {
   }
   async fallbackSerializeBatch(options) {
     const { events, route, timestamp, privacyConfig, compression, maxPayloadBytes, resource } = options;
-    const isProfileBatch = route === "profiles" || Array.isArray(events) && events.some((e) => e?.type === "profile");
-    if (isProfileBatch) {
-      (0, import_logger.getLogger)().warn("[SerializationPool] Profile serialization failed or unavailable in worker thread; refusing main-thread fallback to protect event loop", { route });
-      throw new Error("Profile serialization failed in worker; main-thread fallback rejected to avoid event-loop stall");
-    }
     let safeEvents = events;
     if (Array.isArray(events)) {
       const scrubber = import_security_scrubber.SecurityScrubber.getInstance() ?? (privacyConfig ? import_security_scrubber.SecurityScrubber.initialize(privacyConfig) : null);

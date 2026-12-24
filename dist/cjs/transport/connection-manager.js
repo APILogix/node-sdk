@@ -124,7 +124,6 @@ class ConnectionManager {
     spans: 0,
     metrics: 0,
     logs: 0,
-    profiles: 0,
     crons: 0,
     requests: 0
   };

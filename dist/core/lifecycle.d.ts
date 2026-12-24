@@ -18,7 +18,7 @@
  *   3. Auto-instrumentation guard symbol is cleared.
  *   4. Global error handlers (uncaughtException/unhandledRejection) detached.
  *   5. Console.error wrapper unwrapped, Error.stackTraceLimit restored.
- *   6. All subsystem singletons (Logging, Profiling, Cron, Session,
+ *   6. All subsystem singletons (Logging, Cron, Session,
  *      FeatureController, KillswitchEngine, SamplingEngine, LimitsEngine,
  *      SecurityScrubber, TransportRouter, Tracer) are reset.
  *   7. Memory pressure monitor stopped, circuit breaker / rate limiter reset.

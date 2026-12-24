@@ -89,7 +89,6 @@ class KillswitchEngine {
       "disableTracing",
       "disableMetrics",
       "disableTransport",
-      "disableProfiling",
       "disableErrors",
       "disableLogs"
     ];

@@ -154,10 +154,6 @@ function disableTelemetryAfterActivationTimeout(expectedManager, expectedOptions
   } catch {
   }
   try {
-    import_runtime_modules.runtimeModules.profiling?.reset();
-  } catch {
-  }
-  try {
     import_logging_subsystem.LoggingSubsystem.reset();
   } catch {
   }
@@ -536,14 +532,6 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start",
     for (const processor of eventProcessors.slice(0, MAX_EVENT_PROCESSORS)) {
       import_client.client.registerEventProcessor(processor);
     }
-    if (options.sourceMaps) {
-      const { sourceMapResolver } = await import("../processors/source-map-resolver.js");
-      sourceMapResolver.configure({
-        sourceMapPaths: options.sourceMaps.paths ? [...options.sourceMaps.paths] : [],
-        allowRemoteSourceMaps: options.sourceMaps.allowRemote ?? false,
-        embedSourceContent: options.sourceMaps.embedSourceContent ?? false
-      });
-    }
     if (options.handleSignals !== false) {
       (0, import_lifecycle.registerSignalHandlers)();
     }
@@ -685,49 +673,6 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start",
         if (import_entitlement_gate.EntitlementGate.isAllowed("logging")) import_logging_subsystem.LoggingSubsystem.getInstance()?.start();
       }
     });
-    if (fullMods) await featureController.register(
-      "profiling",
-      async () => {
-        if (cancelled()) return;
-        const active = manager.getConfig();
-        const { ProfilingSubsystem } = await import("../subsystems/profiling-subsystem.js");
-        if (cancelled()) return;
-        const subsystem = ProfilingSubsystem.initialize(
-          active,
-          (event) => {
-            (0, import_event_pipeline.processEvent)(event);
-          },
-          import_client.client.metadata
-        );
-        if (!killswitchEngine.isKilled("disableProfiling") && import_entitlement_gate.EntitlementGate.isAllowed("profiling")) {
-          await subsystem.start();
-          if (cancelled()) {
-            try {
-              await subsystem.stop();
-            } catch {
-            }
-            if (ProfilingSubsystem.getInstance() === subsystem) {
-              try {
-                ProfilingSubsystem.reset();
-              } catch {
-              }
-            }
-          }
-        }
-      },
-      async () => {
-        await import_runtime_modules.runtimeModules.profiling?.stopAndReset();
-      }
-    );
-    if (cancelled()) return void 0;
-    killswitchEngine.registerSubsystem("disableProfiling", {
-      shutdown: async () => {
-        await import_runtime_modules.runtimeModules.profiling?.getInstance()?.stop();
-      },
-      startup: async () => {
-        if (import_entitlement_gate.EntitlementGate.isAllowed("profiling")) await import_runtime_modules.runtimeModules.profiling?.getInstance()?.start();
-      }
-    });
     await featureController.register(
       "crons",
       async () => {
@@ -745,7 +690,6 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start",
       identity: async ({ previous, current }) => {
         import_client.client.applyRemoteIdentity(current);
         import_logging_subsystem.LoggingSubsystem.getInstance()?.updateMetadata(import_client.client.metadata);
-        import_runtime_modules.runtimeModules.profiling?.getInstance()?.updateMetadata(import_client.client.metadata);
         import_runtime_modules.runtimeModules.cron?.getInstance()?.updateMetadata(import_client.client.metadata);
         if (previous.features.tracing && current.features.tracing && !previous.killswitches.disableTracing && !current.killswitches.disableTracing) {
           await stopTracing();
@@ -761,7 +705,6 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start",
       },
       sampling: ({ diff, current }) => {
         samplingEngine.handleConfigChange(diff, current);
-        if (diff.changes.has("sampling.profiles")) updateProfilingConfig(current);
       },
       features: async ({ diff, current }) => {
         await featureController.handleConfigChange(diff, current);
@@ -810,9 +753,6 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start",
           } else {
             import_logging_subsystem.LoggingSubsystem.getInstance()?.stop();
           }
-        }
-        if (fullMods && diff.changes.has("entitlements.profiling") && current.entitlements.profiling && current.features.profiling && !current.killswitches.disableProfiling) {
-          await import_runtime_modules.runtimeModules.profiling?.getInstance()?.start();
         }
         if (diff.changes.has("entitlements.errors")) {
           if (current.entitlements.errors && current.features.errors && !current.killswitches.disableErrors) {
@@ -953,9 +893,6 @@ async function configurePayloadScrubber(config) {
 }
 function pressureFeaturesChanged(diff) {
   return diff.changes.has("features.runtimeMetrics") || diff.changes.has("features.eventLoopMonitoring") || diff.changes.has("features.gcMonitoring");
-}
-function updateProfilingConfig(config) {
-  import_runtime_modules.runtimeModules.profiling?.getInstance()?.handleConfigChange(config);
 }
 function filterBufferedEvents(config) {
   import_queue.eventQueue.filter((event) => {

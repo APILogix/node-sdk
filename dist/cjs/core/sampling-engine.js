@@ -29,7 +29,6 @@ const SAMPLING_EVENT_TYPES = [
   "spans",
   "errors",
   "messages",
-  "profiles",
   "metrics",
   "logs",
   "events",
@@ -100,9 +99,6 @@ class SamplingEngine {
   }
   shouldSampleMessage(messageId, route) {
     return this.decide(messageId, "messages", route);
-  }
-  shouldSampleProfile(traceId, route) {
-    return this.decide(traceId, "profiles", route);
   }
   shouldSampleMetric(metricId, route) {
     return this.decide(metricId, "metrics", route);

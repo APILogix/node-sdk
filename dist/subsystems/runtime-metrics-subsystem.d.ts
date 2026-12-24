@@ -1,6 +1,6 @@
 /**
  * RuntimeMetricsSubsystem — continuously monitors Node.js, V8 runtime diagnostics,
- * CPU consumption, memory, disk storage, and hardware accelerators.
+ * process CPU consumption, memory, and disk storage.
  *
  * Emits reserved runtime metrics conforming to the LynkTrace & Pulse Ingestion contracts:
  *   - runtime.heap.used
@@ -17,15 +17,11 @@
  *   - runtime.cpu.utilization
  *   - runtime.cpu.user
  *   - runtime.cpu.system
- *   - runtime.cpu.loadavg.1m, 5m, 15m
- *   - container.cpu.throttling.periods
- *   - container.cpu.throttling.time_ms
  *   - system.memory.free
  *   - system.memory.total
  *   - system.disk.total_bytes
  *   - system.disk.free_bytes
  *   - system.disk.used_percent
- *   - gpu.utilization, gpu.memory.used, gpu.memory.total, gpu.temperature (optional)
  *
  * Behavior:
  * - Active when remote config `features.runtimeMetrics = true`.
@@ -57,20 +53,11 @@ export declare const RUNTIME_METRIC_NAMES: {
     readonly cpuUtilization: "runtime.cpu.utilization";
     readonly cpuUser: "runtime.cpu.user";
     readonly cpuSystem: "runtime.cpu.system";
-    readonly loadAvg1m: "runtime.cpu.loadavg.1m";
-    readonly loadAvg5m: "runtime.cpu.loadavg.5m";
-    readonly loadAvg15m: "runtime.cpu.loadavg.15m";
-    readonly cgroupThrottledPeriods: "container.cpu.throttling.periods";
-    readonly cgroupThrottledTimeMs: "container.cpu.throttling.time_ms";
     readonly systemMemoryFree: "system.memory.free";
     readonly systemMemoryTotal: "system.memory.total";
     readonly diskTotal: "system.disk.total_bytes";
     readonly diskFree: "system.disk.free_bytes";
     readonly diskUsedPercent: "system.disk.used_percent";
-    readonly gpuUtilization: "gpu.utilization";
-    readonly gpuMemoryUsed: "gpu.memory.used";
-    readonly gpuMemoryTotal: "gpu.memory.total";
-    readonly gpuTemperature: "gpu.temperature";
 };
 export interface RuntimeMetricsOptions {
     intervalMs?: number;
@@ -79,7 +66,6 @@ export interface RuntimeMetricsOptions {
     gcMonitoring?: boolean;
     cpuMonitoring?: boolean;
     storageMonitoring?: boolean;
-    gpuMonitoring?: boolean;
 }
 /**
  * Decodes numeric V8 GC bitflag constants into human-readable semantic strings.
@@ -94,12 +80,14 @@ export declare class RuntimeMetricsSubsystem {
     private gcMonitoring;
     private cpuMonitoring;
     private storageMonitoring;
-    private gpuMonitoring;
     private timer;
     private lagHistogram;
     private gcObserver;
     private previousElu;
     private lastHeapUsedForGc;
+    private lastCpuUsage;
+    private lastCpuTimestampNs;
+    private cpuCoreCount;
     static getInstance(): RuntimeMetricsSubsystem;
     static resetInstance(): void;
     configure(config: Readonly<RemoteConfigResponse>): void;
@@ -108,4 +96,6 @@ export declare class RuntimeMetricsSubsystem {
     start(options?: RuntimeMetricsOptions): void;
     stop(): void;
     collect(): void;
+    private resetProcessCpuBaseline;
+    private sampleProcessCpu;
 }

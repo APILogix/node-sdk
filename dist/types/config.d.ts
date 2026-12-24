@@ -24,7 +24,6 @@ export interface NormalizedRemoteConfig {
     /** Runtime lifecycle configuration (TTL refetch and stale-while-revalidate). */
     readonly runtime?: RuntimeConfig | undefined;
     readonly offlineQueue?: OfflineQueueConfig | undefined;
-    readonly profiling?: ProfilingConfig | undefined;
     readonly errors?: ErrorsConfig | undefined;
     readonly tracing?: TracingConfig | undefined;
     readonly metrics?: MetricsConfig | undefined;
@@ -58,7 +57,6 @@ export interface FeaturesConfig {
     readonly errors: boolean;
     readonly metrics: boolean;
     readonly logging: boolean;
-    readonly profiling: boolean;
     readonly crons: boolean;
     readonly runtimeMetrics: boolean;
     readonly eventLoopMonitoring: boolean;
@@ -79,7 +77,6 @@ export interface RouteSamplingRates {
     readonly spans?: number | undefined;
     readonly errors?: number | undefined;
     readonly messages?: number | undefined;
-    readonly profiles?: number | undefined;
     readonly metrics?: number | undefined;
     readonly logs?: number | undefined;
     readonly events?: number | undefined;
@@ -91,7 +88,6 @@ export interface SamplingConfig {
     readonly spans: number;
     readonly errors: number;
     readonly messages: number;
-    readonly profiles: number;
     readonly metrics: number;
     readonly logs: number;
     readonly events: number;
@@ -305,7 +301,6 @@ export interface KillswitchesConfig {
     readonly disableTracing: boolean;
     readonly disableMetrics: boolean;
     readonly disableTransport: boolean;
-    readonly disableProfiling: boolean;
     readonly disableErrors: boolean;
     readonly disableLogs: boolean;
 }
@@ -320,8 +315,6 @@ export interface EntitlementsConfig {
     readonly customSpans: boolean;
     /** `counter()` / `gauge()` / `histogram()` and friends. */
     readonly customMetrics: boolean;
-    /** `startProfile()` / `stopProfile()` and automatic CPU/heap profiling. */
-    readonly profiling: boolean;
     /** `captureLog()` structured log capture. */
     readonly logging: boolean;
     /** `captureCronCheckIn()` cron monitoring check-ins. */
@@ -351,19 +344,6 @@ export interface OfflineQueueInitOptions {
     readonly eventTtlMs?: number | undefined;
     readonly ioTimeoutMs?: number | undefined;
     readonly flushDebounceMs?: number | undefined;
-}
-export interface ProfilingConfig {
-    readonly enabled: boolean;
-    readonly cpu: boolean;
-    readonly heap: boolean;
-    readonly sampleRate: number;
-    readonly maxDurationMs: number;
-    readonly sampleIntervalMicroseconds?: number | undefined;
-    readonly continuous?: boolean | undefined;
-    readonly continuousIntervalMs?: number | undefined;
-    readonly continuousCoolingMs?: number | undefined;
-    readonly coolingIntervalMs?: number | undefined;
-    readonly sampleRateHz?: number | undefined;
 }
 export interface ErrorsConfig {
     readonly captureUnhandledRejections: boolean;
@@ -420,7 +400,7 @@ export interface CronsConfig {
  * Per-event-type ingestion routes. The set of route names is fixed by the
  * SDK contract — adding a new event type requires an SDK release.
  */
-export type TransportRouteName = 'traces' | 'requests' | 'spans' | 'errors' | 'metrics' | 'logs' | 'profiles' | 'events' | 'crons';
+export type TransportRouteName = 'traces' | 'requests' | 'spans' | 'errors' | 'metrics' | 'logs' | 'events' | 'crons';
 export type CompressionType = 'gzip' | 'none';
 export type RoutePriority = 'critical' | 'high' | 'normal' | 'low';
 export type OverflowStrategy = 'drop_oldest' | 'drop_newest';
@@ -486,7 +466,7 @@ export interface RuntimeConfig {
  * Detailed descriptor for a single leaf or structured property mutation.
  */
 export interface FieldChange {
-    /** Dot-delimited canonical path, e.g. "features.profiling", "transport.routes.errors.batchSize" */
+    /** Dot-delimited canonical path, e.g. "features.tracing", "transport.routes.errors.batchSize" */
     readonly path: string;
     /** Value in the previous configuration snapshot (undefined if newly added) */
     readonly previousValue: unknown;
@@ -510,7 +490,6 @@ export interface ConfigDiff {
     readonly limitsChanged: boolean;
     readonly instrumentationChanged: boolean;
     readonly entitlementsChanged: boolean;
-    readonly profilingChanged: boolean;
     readonly tracingChanged: boolean;
     readonly metricsChanged: boolean;
     readonly loggingChanged: boolean;
@@ -616,11 +595,6 @@ export interface SDKInitOptions {
      * Optional callback invoked right before process termination on uncaughtException.
      */
     readonly onFatalError?: ((error: Error) => void) | undefined;
-    readonly sourceMaps?: {
-        readonly paths?: readonly string[] | undefined;
-        readonly allowRemote?: boolean | undefined;
-        readonly embedSourceContent?: boolean | undefined;
-    } | undefined;
     /**
      * Offline queue / persistent storage configuration.
      * Pass `false` to completely disable disk persistence (recommended for purely ephemeral/stateless serverless runtimes).
@@ -686,11 +660,6 @@ export declare const sdkInitOptionsSchema: z.ZodObject<{
     exitOnUncaughtException: z.ZodOptional<z.ZodBoolean>;
     crashTimeoutMs: z.ZodOptional<z.ZodNumber>;
     onFatalError: z.ZodOptional<z.ZodCustom<(error: Error) => void, (error: Error) => void>>;
-    sourceMaps: z.ZodOptional<z.ZodObject<{
-        paths: z.ZodOptional<z.ZodReadonly<z.ZodArray<z.ZodString>>>;
-        allowRemote: z.ZodOptional<z.ZodBoolean>;
-        embedSourceContent: z.ZodOptional<z.ZodBoolean>;
-    }, z.core.$strict>>;
     offlineQueue: z.ZodOptional<z.ZodUnion<readonly [z.ZodBoolean, z.ZodObject<{
         enabled: z.ZodOptional<z.ZodBoolean>;
         directory: z.ZodOptional<z.ZodString>;

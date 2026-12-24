@@ -38,9 +38,7 @@ var import_node_os = __toESM(require("node:os"), 1);
 var import_logger = require("../utils/logger.js");
 var import_captureMetric = require("../capture/captureMetric.js");
 var import_killswitch_engine = require("../core/killswitch-engine.js");
-var import_cpu_monitor = require("../utils/cpu-monitor.js");
 var import_storage_detector = require("../utils/storage-detector.js");
-var import_gpu_monitor = require("../utils/gpu-monitor.js");
 const RUNTIME_METRIC_NAMES = {
   // Core V8 Memory
   heapUsed: "runtime.heap.used",
@@ -63,26 +61,16 @@ const RUNTIME_METRIC_NAMES = {
   gcPause: "runtime.gc.pause",
   gcCount: "runtime.gc.count",
   gcReclaimed: "runtime.gc.reclaimed.bytes",
-  // Process & System CPU
+  // Process CPU (process.cpuUsage())
   cpuUtilization: "runtime.cpu.utilization",
   cpuUser: "runtime.cpu.user",
   cpuSystem: "runtime.cpu.system",
-  loadAvg1m: "runtime.cpu.loadavg.1m",
-  loadAvg5m: "runtime.cpu.loadavg.5m",
-  loadAvg15m: "runtime.cpu.loadavg.15m",
-  cgroupThrottledPeriods: "container.cpu.throttling.periods",
-  cgroupThrottledTimeMs: "container.cpu.throttling.time_ms",
   // Host Memory & Storage
   systemMemoryFree: "system.memory.free",
   systemMemoryTotal: "system.memory.total",
   diskTotal: "system.disk.total_bytes",
   diskFree: "system.disk.free_bytes",
-  diskUsedPercent: "system.disk.used_percent",
-  // GPU Hardware Acceleration
-  gpuUtilization: "gpu.utilization",
-  gpuMemoryUsed: "gpu.memory.used",
-  gpuMemoryTotal: "gpu.memory.total",
-  gpuTemperature: "gpu.temperature"
+  diskUsedPercent: "system.disk.used_percent"
 };
 function decodeGcKind(kind) {
   if (typeof kind === "string") {
@@ -112,12 +100,14 @@ class RuntimeMetricsSubsystem {
   gcMonitoring = true;
   cpuMonitoring = true;
   storageMonitoring = true;
-  gpuMonitoring = true;
   timer = null;
   lagHistogram = null;
   gcObserver = null;
   previousElu = null;
   lastHeapUsedForGc = 0;
+  lastCpuUsage = null;
+  lastCpuTimestampNs = null;
+  cpuCoreCount = null;
   static getInstance() {
     if (!RuntimeMetricsSubsystem.instance) {
       RuntimeMetricsSubsystem.instance = new RuntimeMetricsSubsystem();
@@ -193,7 +183,6 @@ class RuntimeMetricsSubsystem {
       if (options.gcMonitoring !== void 0) this.gcMonitoring = options.gcMonitoring;
       if (options.cpuMonitoring !== void 0) this.cpuMonitoring = options.cpuMonitoring;
       if (options.storageMonitoring !== void 0) this.storageMonitoring = options.storageMonitoring;
-      if (options.gpuMonitoring !== void 0) this.gpuMonitoring = options.gpuMonitoring;
     }
     if (!this.enabled) return;
     if (this.timer) return;
@@ -212,7 +201,7 @@ class RuntimeMetricsSubsystem {
       } catch {
       }
     }
-    import_cpu_monitor.cpuMonitor.reset();
+    this.resetProcessCpuBaseline();
     if (this.gcMonitoring && !this.gcObserver) {
       try {
         this.lastHeapUsedForGc = process.memoryUsage().heapUsed;
@@ -282,6 +271,8 @@ class RuntimeMetricsSubsystem {
     }
     this.previousElu = null;
     this.lastHeapUsedForGc = 0;
+    this.lastCpuUsage = null;
+    this.lastCpuTimestampNs = null;
   }
   collect() {
     if (!this.enabled) return;
@@ -329,19 +320,10 @@ class RuntimeMetricsSubsystem {
         }
       }
       if (this.cpuMonitoring) {
-        const cpuStats = import_cpu_monitor.cpuMonitor.sample();
+        const cpuStats = this.sampleProcessCpu();
         (0, import_captureMetric.setGauge)(RUNTIME_METRIC_NAMES.cpuUtilization, cpuStats.normalizedCpuPercent, void 0, "percent");
         (0, import_captureMetric.setGauge)(RUNTIME_METRIC_NAMES.cpuUser, cpuStats.userCpuPercent, void 0, "percent");
         (0, import_captureMetric.setGauge)(RUNTIME_METRIC_NAMES.cpuSystem, cpuStats.systemCpuPercent, void 0, "percent");
-        (0, import_captureMetric.setGauge)(RUNTIME_METRIC_NAMES.loadAvg1m, cpuStats.loadAverage1m, void 0, "1");
-        (0, import_captureMetric.setGauge)(RUNTIME_METRIC_NAMES.loadAvg5m, cpuStats.loadAverage5m, void 0, "1");
-        (0, import_captureMetric.setGauge)(RUNTIME_METRIC_NAMES.loadAvg15m, cpuStats.loadAverage15m, void 0, "1");
-        if (cpuStats.throttledPeriodsDelta !== void 0) {
-          (0, import_captureMetric.incrementCounter)(RUNTIME_METRIC_NAMES.cgroupThrottledPeriods, cpuStats.throttledPeriodsDelta, void 0, "1");
-        }
-        if (cpuStats.throttledTimeMsDelta !== void 0) {
-          (0, import_captureMetric.incrementCounter)(RUNTIME_METRIC_NAMES.cgroupThrottledTimeMs, cpuStats.throttledTimeMsDelta, void 0, "ms");
-        }
       }
       if (this.storageMonitoring) {
         const storage = import_storage_detector.StorageDetector.sample();
@@ -351,22 +333,40 @@ class RuntimeMetricsSubsystem {
           (0, import_captureMetric.setGauge)(RUNTIME_METRIC_NAMES.diskUsedPercent, storage.usedPercent, void 0, "percent");
         }
       }
-      if (this.gpuMonitoring) {
-        void import_gpu_monitor.gpuMonitor.sample().then((gpu) => {
-          if (gpu) {
-            (0, import_captureMetric.setGauge)(RUNTIME_METRIC_NAMES.gpuUtilization, gpu.averageUtilizationPercent, void 0, "percent");
-            (0, import_captureMetric.setGauge)(RUNTIME_METRIC_NAMES.gpuMemoryUsed, gpu.totalMemoryUsedBytes, void 0, "bytes");
-            (0, import_captureMetric.setGauge)(RUNTIME_METRIC_NAMES.gpuMemoryTotal, gpu.totalMemoryBytes, void 0, "bytes");
-            if (gpu.devices.length > 0 && gpu.devices[0]?.temperatureCelsius !== void 0) {
-              (0, import_captureMetric.setGauge)(RUNTIME_METRIC_NAMES.gpuTemperature, gpu.devices[0].temperatureCelsius, void 0, "celsius");
-            }
-          }
-        }).catch(() => {
-        });
-      }
     } catch (err) {
       (0, import_logger.getLogger)().debug("RuntimeMetricsSubsystem collect error", { error: err });
     }
+  }
+  resetProcessCpuBaseline() {
+    this.lastCpuUsage = process.cpuUsage();
+    this.lastCpuTimestampNs = process.hrtime.bigint();
+  }
+  sampleProcessCpu() {
+    if (!this.lastCpuUsage || !this.lastCpuTimestampNs) {
+      this.resetProcessCpuBaseline();
+    }
+    const currentCpu = process.cpuUsage();
+    const currentTimestampNs = process.hrtime.bigint();
+    let userCpuPercent = 0;
+    let systemCpuPercent = 0;
+    let normalizedCpuPercent = 0;
+    if (this.lastCpuUsage && this.lastCpuTimestampNs) {
+      const elapsedMicroseconds = Number(currentTimestampNs - this.lastCpuTimestampNs) / 1e3;
+      if (elapsedMicroseconds > 0) {
+        const userDiff = currentCpu.user - this.lastCpuUsage.user;
+        const systemDiff = currentCpu.system - this.lastCpuUsage.system;
+        const totalPercent = (userDiff + systemDiff) / elapsedMicroseconds * 100;
+        if (this.cpuCoreCount === null) {
+          this.cpuCoreCount = Math.max(1, import_node_os.default.cpus().length);
+        }
+        userCpuPercent = Math.round(userDiff / elapsedMicroseconds * 1e4) / 100;
+        systemCpuPercent = Math.round(systemDiff / elapsedMicroseconds * 1e4) / 100;
+        normalizedCpuPercent = Math.round(totalPercent / this.cpuCoreCount * 100) / 100;
+      }
+    }
+    this.lastCpuUsage = currentCpu;
+    this.lastCpuTimestampNs = currentTimestampNs;
+    return { normalizedCpuPercent, userCpuPercent, systemCpuPercent };
   }
 }
 // Annotate the CommonJS export names for ESM import in node:

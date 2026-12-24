@@ -28,7 +28,6 @@ import { captureMessage } from './capture/captureMessage.js';
 import { captureEvent } from './capture/captureEvent.js';
 import { captureMetric } from './capture/captureMetric.js';
 import { captureLog } from './capture/captureLog.js';
-import { startProfile, stopProfile, startHeapProfile, stopHeapProfile } from './capture/captureProfile.js';
 import { addBreadcrumb, getTraceId, getSpanId } from './core/context.js';
 import { setUser, setTag, setTags, setContext } from './core/scope.js';
 import { startSpan, withSpan, withSpanSync, withBackgroundSpan, startBackgroundSpan, trace, wrap } from './tracing/tracer.js';
@@ -55,10 +54,7 @@ export { captureCronCheckIn } from './capture/captureCronCheckIn.js';
 export type { CronCheckInOptions } from './capture/captureCronCheckIn.js';
 export { captureLog } from './capture/captureLog.js';
 export type { CaptureLogLevel } from './capture/captureLog.js';
-export { startProfile, stopProfile, startHeapProfile, stopHeapProfile } from './capture/captureProfile.js';
-export { cpuMonitor } from './utils/cpu-monitor.js';
 export { StorageDetector } from './utils/storage-detector.js';
-export { gpuMonitor } from './utils/gpu-monitor.js';
 export { generateId, generateShortId, isValidUUID, isValidUUIDv7, extractTimestampFromUUIDv7 } from './utils/uuid.js';
 export { captureMetric, incrementCounter, setGauge, recordHistogram, addUpDownCounter, } from './capture/captureMetric.js';
 export type { EventReceipt } from './core/event-receipt.js';
@@ -116,7 +112,7 @@ export { createPinoStream, createPinoHooks, LynkTracePinoStream, pinoTraceMixin 
 export type { LynkTracePinoOptions } from './instrumentation/pino.js';
 export { LoggingSubsystem, LogRateLimiter } from './subsystems/logging-subsystem.js';
 export type { SDKInitOptions, RemoteConfigResponse, EntitlementsConfig, OfflineQueueConfig, OfflineQueueInitOptions, } from './types/config.js';
-export type { SDKEvent, RequestEvent, ErrorEvent, MessageEvent, MetricEvent, EventMetadata, StackFrame, LogEvent, ProfileEvent, CronCheckInEvent, SpanEvent, TraceEvent, AggregatedSpanEvent, } from './types/event.js';
+export type { SDKEvent, RequestEvent, ErrorEvent, MessageEvent, MetricEvent, EventMetadata, StackFrame, LogEvent, CronCheckInEvent, SpanEvent, TraceEvent, AggregatedSpanEvent, } from './types/event.js';
 export type { Breadcrumb, BreadcrumbInput, BreadcrumbHint } from './types/breadcrumb.js';
 export type { SeverityLevel } from './types/severity.js';
 export { Severity, severityFromString, isSeverityGte, doesSeverityMeetThreshold } from './types/severity.js';
@@ -183,10 +179,6 @@ export declare function getHealth(): {
         /** Events surfaced by the most recent replay (undelivered from prior session). */
         totalReplayed: number;
     };
-    sourceMaps: {
-        cacheSize: number;
-        hitRate: number;
-    };
     metrics: {
         histogramCount: number;
         counterCount: number;
@@ -215,10 +207,6 @@ export declare const LynkTrace: {
     setGauge: typeof setGauge;
     recordHistogram: typeof recordHistogram;
     addUpDownCounter: typeof addUpDownCounter;
-    startProfile: typeof startProfile;
-    stopProfile: typeof stopProfile;
-    startHeapProfile: typeof startHeapProfile;
-    stopHeapProfile: typeof stopHeapProfile;
     addBreadcrumb: typeof addBreadcrumb;
     setUser: typeof setUser;
     setTag: typeof setTag;

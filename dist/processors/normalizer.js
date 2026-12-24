@@ -50,7 +50,6 @@ const TYPE_NORMALIZED_FIELDS = {
     metric: new Set(['metricName', 'tags']),
     span: new Set(['name', 'attributes', 'events', 'links']),
     log: new Set(['message', 'args', 'attributes']),
-    profile: new Set(['profile', 'activeTraceIds']),
     trace: new Set(['rootSpan']),
     cron_checkin: new Set(['monitorSlug']),
 };
@@ -203,21 +202,6 @@ export function normalizeEvent(event, metadata) {
                 base.args = undefined;
             }
             base.attributes = base.attributes ? truncateObject(base.attributes, MAX_OBJECT_DEPTH, 0, undefined, budget) : undefined;
-            return base;
-        }
-        case 'profile': {
-            base.profile = truncateObject(base.profile, MAX_OBJECT_DEPTH, 0, undefined, budget);
-            const ids = base.activeTraceIds;
-            if (Array.isArray(ids)) {
-                const len = Math.min(ids.length, MAX_ARRAY_LENGTH);
-                const out = new Array(len);
-                for (let i = 0; i < len; i++)
-                    out[i] = truncateString(ids[i], 256, budget);
-                base.activeTraceIds = out;
-            }
-            else {
-                base.activeTraceIds = undefined;
-            }
             return base;
         }
         case 'trace':

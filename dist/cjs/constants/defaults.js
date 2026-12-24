@@ -32,7 +32,6 @@ __export(defaults_exports, {
   DEFAULT_METRICS: () => DEFAULT_METRICS,
   DEFAULT_OFFLINE_QUEUE: () => DEFAULT_OFFLINE_QUEUE,
   DEFAULT_PRIVACY: () => DEFAULT_PRIVACY,
-  DEFAULT_PROFILING: () => DEFAULT_PROFILING,
   DEFAULT_REMOTE_CONFIG: () => DEFAULT_REMOTE_CONFIG,
   DEFAULT_SAMPLING: () => DEFAULT_SAMPLING,
   DEFAULT_SDK_IDENTITY: () => DEFAULT_SDK_IDENTITY,
@@ -90,7 +89,6 @@ const DEFAULT_FEATURES = Object.freeze({
   errors: true,
   metrics: true,
   logging: true,
-  profiling: false,
   crons: true,
   runtimeMetrics: true,
   eventLoopMonitoring: true,
@@ -103,7 +101,6 @@ const DEFAULT_SAMPLING = Object.freeze({
   spans: 0,
   errors: 1,
   messages: 1,
-  profiles: 0,
   metrics: 1,
   logs: 1,
   events: 1,
@@ -118,7 +115,6 @@ const DEFAULT_TRANSPORT_ROUTES = Object.freeze({
   errors: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/errors`, batchSize: 100, flushIntervalMs: 1e3, timeoutMs: 3e3, compression: "gzip", priority: "critical" }),
   metrics: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/metrics`, batchSize: 1e3, flushIntervalMs: 1e4, timeoutMs: 5e3, compression: "gzip", priority: "normal" }),
   logs: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/logs`, batchSize: 200, flushIntervalMs: 1e4, timeoutMs: 5e3, compression: "gzip", priority: "normal" }),
-  profiles: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/profiles`, batchSize: 5, flushIntervalMs: 3e4, timeoutMs: 15e3, compression: "gzip", priority: "low" }),
   events: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/events`, batchSize: 50, flushIntervalMs: 5e3, timeoutMs: 5e3, compression: "gzip", priority: "normal" }),
   crons: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/checkins`, batchSize: 1, flushIntervalMs: 0, timeoutMs: 5e3, compression: "none", priority: "high" })
 });
@@ -134,7 +130,6 @@ const DEFAULT_TRANSPORT = Object.freeze({
       spans: 20,
       metrics: 10,
       logs: 10,
-      profiles: 5,
       crons: 5,
       requests: 20
     }),
@@ -151,13 +146,6 @@ const DEFAULT_OFFLINE_QUEUE = Object.freeze({
   eventTtlMs: 24 * 60 * 60 * 1e3,
   ioTimeoutMs: 5e3,
   flushDebounceMs: 1e3
-});
-const DEFAULT_PROFILING = Object.freeze({
-  enabled: false,
-  cpu: true,
-  heap: true,
-  sampleRate: 1,
-  maxDurationMs: 3e4
 });
 const DEFAULT_ERRORS = Object.freeze({
   captureUnhandledRejections: true,
@@ -229,7 +217,6 @@ const DEFAULT_KILLSWITCHES = Object.freeze({
   disableTracing: false,
   disableMetrics: false,
   disableTransport: false,
-  disableProfiling: false,
   disableErrors: false,
   disableLogs: false
 });
@@ -331,7 +318,6 @@ const DEFAULT_INSTRUMENTATION = Object.freeze({
 const DEFAULT_ENTITLEMENTS = Object.freeze({
   customSpans: true,
   customMetrics: true,
-  profiling: true,
   logging: true,
   crons: true,
   requestCapture: true,
@@ -351,7 +337,6 @@ const DEFAULT_REMOTE_CONFIG = Object.freeze({
   sampling: DEFAULT_SAMPLING,
   transport: DEFAULT_TRANSPORT,
   offlineQueue: DEFAULT_OFFLINE_QUEUE,
-  profiling: DEFAULT_PROFILING,
   errors: DEFAULT_ERRORS,
   tracing: DEFAULT_TRACING,
   metrics: DEFAULT_METRICS,
@@ -381,7 +366,6 @@ const SAFE_CONFIG_DEFAULTS = DEFAULT_REMOTE_CONFIG;
   DEFAULT_METRICS,
   DEFAULT_OFFLINE_QUEUE,
   DEFAULT_PRIVACY,
-  DEFAULT_PROFILING,
   DEFAULT_REMOTE_CONFIG,
   DEFAULT_SAMPLING,
   DEFAULT_SDK_IDENTITY,

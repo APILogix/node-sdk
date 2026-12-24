@@ -31,7 +31,6 @@ import { captureMessage } from './capture/captureMessage.js';
 import { captureEvent } from './capture/captureEvent.js';
 import { captureMetric } from './capture/captureMetric.js';
 import { captureLog } from './capture/captureLog.js';
-import { startProfile, stopProfile, startHeapProfile, stopHeapProfile } from './capture/captureProfile.js';
 import { addBreadcrumb, getTraceId, getSpanId } from './core/context.js';
 import { setUser, setTag, setTags, setContext } from './core/scope.js';
 import { startSpan, withSpan, withSpanSync, withBackgroundSpan, startBackgroundSpan, trace, wrap, } from './tracing/tracer.js';
@@ -63,10 +62,7 @@ export { captureMessage } from './capture/captureMessage.js';
 export { captureEvent } from './capture/captureEvent.js';
 export { captureCronCheckIn } from './capture/captureCronCheckIn.js';
 export { captureLog } from './capture/captureLog.js';
-export { startProfile, stopProfile, startHeapProfile, stopHeapProfile } from './capture/captureProfile.js';
-export { cpuMonitor } from './utils/cpu-monitor.js';
 export { StorageDetector } from './utils/storage-detector.js';
-export { gpuMonitor } from './utils/gpu-monitor.js';
 export { generateId, generateShortId, isValidUUID, isValidUUIDv7, extractTimestampFromUUIDv7 } from './utils/uuid.js';
 export { captureMetric, incrementCounter, setGauge, recordHistogram, addUpDownCounter, } from './capture/captureMetric.js';
 // ─── Context & breadcrumbs ──────────────────────────────────────────────────
@@ -121,7 +117,6 @@ import { MemoryPressureMonitor } from './utils/backpressure.js';
 import { client } from './core/client.js';
 import { errorDeduplicator } from './processors/deduplicator.js';
 import { persistentStorage } from './storage/persistent-storage.js';
-import { sourceMapResolver } from './processors/source-map-resolver.js';
 import { metricsRegistry } from './metrics/registry.js';
 import { adaptivePressure } from './utils/adaptive-pressure.js';
 import { quotaController } from './core/quota-controller.js';
@@ -143,7 +138,6 @@ export function getHealth() {
     const sessionHealth = sessionMgr?.getSessionHealth();
     const dedupStats = errorDeduplicator.getStats();
     const persistenceStats = persistentStorage.getStats();
-    const sourceMapStats = sourceMapResolver.getStats();
     const metricsStats = metricsRegistry.getStats();
     const transportHealth = TransportRouter.getInstance()?.getHealth();
     const pressureSnapshot = adaptivePressure.getSnapshot();
@@ -207,10 +201,6 @@ export function getHealth() {
             lastReplayAt: persistenceStats.lastReplayAt,
             totalReplayed: persistenceStats.totalReplayed,
         },
-        sourceMaps: {
-            cacheSize: sourceMapStats.cacheSize,
-            hitRate: sourceMapStats.hitRate,
-        },
         metrics: {
             histogramCount: metricsStats.otelStats?.histogramCount ?? 0,
             counterCount: metricsStats.otelStats?.counterCount ?? 0,
@@ -240,10 +230,6 @@ export const LynkTrace = {
     setGauge,
     recordHistogram,
     addUpDownCounter,
-    startProfile,
-    stopProfile,
-    startHeapProfile,
-    stopHeapProfile,
     addBreadcrumb,
     setUser,
     setTag,

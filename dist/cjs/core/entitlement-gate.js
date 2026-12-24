@@ -63,13 +63,14 @@ class EntitlementGate {
   /**
    * Handle config change event. Called by ConfigManager.onConfigChange().
    * Entitlement flips take effect immediately for new API calls; in-flight
-   * spans/profiles are allowed to finish so traces stay coherent.
+   * spans are allowed to finish so traces stay coherent.
    */
   async handleConfigChange(_diff, newConfig) {
     if (this.destroyed) return;
     const next = { ...newConfig.entitlements };
     const logger = (0, import_logger.getLogger)();
     for (const key of Object.keys(next)) {
+      if (key === "profiling") continue;
       const was = this.currentState[key];
       const is = next[key];
       if (was === is) continue;

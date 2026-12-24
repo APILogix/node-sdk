@@ -547,18 +547,9 @@ async function withSpan(name, fnOrOptions, optionsOrFn) {
   const otelOptions = toOtelSpanOptions(options);
   const parentContext = resolveParentContext(options?.parent);
   const parentSpanId = resolveParentSpanId(options, parentContext);
-  const isRoot = parentSpanId === void 0;
   const runCallback = async (span) => {
     const pulseSpan = new import_span.LynkTraceSpan(span, parentSpanId);
     const logger = (0, import_logger.getLogger)();
-    if (isRoot) {
-      try {
-        const subsystem = import_runtime_modules.runtimeModules.profiling?.getInstance();
-        if (subsystem) void subsystem.startCpuProfile(pulseSpan.traceId, pulseSpan.spanId);
-      } catch (err) {
-        logger.warn("Failed to start CPU profile for root span", { error: err });
-      }
-    }
     let timeoutTimer;
     if (options?.timeoutMs && options.timeoutMs > 0) {
       const timeoutMs = options.timeoutMs;
@@ -600,14 +591,6 @@ async function withSpan(name, fnOrOptions, optionsOrFn) {
       throw err;
     } finally {
       if (timeoutTimer) clearTimeout(timeoutTimer);
-      if (isRoot) {
-        try {
-          const subsystem = import_runtime_modules.runtimeModules.profiling?.getInstance();
-          if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId);
-        } catch (err) {
-          logger.warn("Failed to stop CPU profile for root span", { error: err });
-        }
-      }
       pulseSpan.end();
     }
   };
@@ -634,17 +617,8 @@ function withSpanSync(name, fnOrOptions, optionsOrFn) {
   const otelOptions = toOtelSpanOptions(options);
   const parentContext = resolveParentContext(options?.parent);
   const parentSpanId = resolveParentSpanId(options, parentContext);
-  const isRoot = parentSpanId === void 0;
   const runCallback = (span) => {
     const pulseSpan = new import_span.LynkTraceSpan(span, parentSpanId);
-    if (isRoot) {
-      try {
-        const subsystem = import_runtime_modules.runtimeModules.profiling?.getInstance();
-        if (subsystem) void subsystem.startCpuProfile(pulseSpan.traceId, pulseSpan.spanId);
-      } catch (err) {
-        (0, import_logger.getLogger)().warn("Failed to start CPU profile for root span", { error: err });
-      }
-    }
     try {
       const result = fn(pulseSpan);
       pulseSpan.setStatus("ok");
@@ -656,14 +630,6 @@ function withSpanSync(name, fnOrOptions, optionsOrFn) {
       pulseSpan.setStatus("error", err instanceof Error ? err.message : String(err));
       throw err;
     } finally {
-      if (isRoot) {
-        try {
-          const subsystem = import_runtime_modules.runtimeModules.profiling?.getInstance();
-          if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId);
-        } catch (err) {
-          (0, import_logger.getLogger)().warn("Failed to stop CPU profile for root span", { error: err });
-        }
-      }
       pulseSpan.end();
     }
   };
@@ -703,72 +669,31 @@ function trace(name, fnOrOptions, optionsOrFn) {
   const otelOptions = toOtelSpanOptions(options);
   const parentContext = resolveParentContext(options?.parent);
   const parentSpanId = resolveParentSpanId(options, parentContext);
-  const isRoot = parentSpanId === void 0;
   const runCallback = (span) => {
     const pulseSpan = new import_span.LynkTraceSpan(span, parentSpanId);
-    if (isRoot) {
-      try {
-        const subsystem = import_runtime_modules.runtimeModules.profiling?.getInstance();
-        if (subsystem) void subsystem.startCpuProfile(pulseSpan.traceId, pulseSpan.spanId);
-      } catch (err) {
-        (0, import_logger.getLogger)().warn("Failed to start CPU profile for root span", { error: err });
-      }
-    }
     try {
       const result = fn(pulseSpan);
       if (result && typeof result.then === "function") {
         return result.then(
           (val) => {
             pulseSpan.setStatus("ok");
-            if (isRoot) {
-              try {
-                const subsystem = import_runtime_modules.runtimeModules.profiling?.getInstance();
-                if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId);
-              } catch (err) {
-                (0, import_logger.getLogger)().warn("Failed to stop CPU profile for root span", { error: err });
-              }
-            }
             pulseSpan.end();
             return val;
           },
           (err) => {
             if (err instanceof Error) pulseSpan.recordError(err);
             pulseSpan.setStatus("error", err instanceof Error ? err.message : String(err));
-            if (isRoot) {
-              try {
-                const subsystem = import_runtime_modules.runtimeModules.profiling?.getInstance();
-                if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId);
-              } catch (e) {
-                (0, import_logger.getLogger)().warn("Failed to stop CPU profile for root span", { error: e });
-              }
-            }
             pulseSpan.end();
             throw err;
           }
         );
       }
       pulseSpan.setStatus("ok");
-      if (isRoot) {
-        try {
-          const subsystem = import_runtime_modules.runtimeModules.profiling?.getInstance();
-          if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId);
-        } catch (err) {
-          (0, import_logger.getLogger)().warn("Failed to stop CPU profile for root span", { error: err });
-        }
-      }
       pulseSpan.end();
       return result;
     } catch (err) {
       if (err instanceof Error) pulseSpan.recordError(err);
       pulseSpan.setStatus("error", err instanceof Error ? err.message : String(err));
-      if (isRoot) {
-        try {
-          const subsystem = import_runtime_modules.runtimeModules.profiling?.getInstance();
-          if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId);
-        } catch (e) {
-          (0, import_logger.getLogger)().warn("Failed to stop CPU profile for root span", { error: e });
-        }
-      }
       pulseSpan.end();
       throw err;
     }
@@ -896,12 +821,6 @@ async function withBackgroundSpan(name, fnOrOptions, optionsOrFn) {
   const currentStore = (0, import_context.getRequestContext)();
   const runCallback = async (span) => {
     const pulseSpan = new import_span.LynkTraceSpan(span, void 0);
-    try {
-      const subsystem = import_runtime_modules.runtimeModules.profiling?.getInstance();
-      if (subsystem) void subsystem.startCpuProfile(pulseSpan.traceId, pulseSpan.spanId);
-    } catch (err) {
-      logger.warn("Failed to start CPU profile for background span", { error: err });
-    }
     let timeoutTimer;
     if (options?.timeoutMs && options.timeoutMs > 0) {
       const timeoutMs = options.timeoutMs;
@@ -959,12 +878,6 @@ async function withBackgroundSpan(name, fnOrOptions, optionsOrFn) {
       throw err;
     } finally {
       if (timeoutTimer) clearTimeout(timeoutTimer);
-      try {
-        const subsystem = import_runtime_modules.runtimeModules.profiling?.getInstance();
-        if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId);
-      } catch (err) {
-        logger.warn("Failed to stop CPU profile for background span", { error: err });
-      }
       pulseSpan.end();
     }
   };

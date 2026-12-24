@@ -521,7 +521,7 @@ class BatchManager {
             compressedSize: useCompressed ? compressed.byteLength : encoded.byteLength,
             tooLarge
           };
-        } else if (pool && (this.options.route === "profiles" || events.length > 5 || events.reduce((bytes, event) => bytes + ("message" in event && typeof event.message === "string" ? event.message.length : 256), 0) >= offloadThreshold)) {
+        } else if (pool && (events.length > 5 || events.reduce((bytes, event) => bytes + ("message" in event && typeof event.message === "string" ? event.message.length : 256), 0) >= offloadThreshold)) {
           serializeResult = await pool.serializeBatch({
             events,
             route: this.options.route,
@@ -573,17 +573,6 @@ class BatchManager {
         originalPayloadBytes = serializeResult.originalSize;
       } catch (serializeErr) {
         for (const event of events) (0, import_wire_snapshot.restoreEvent)(event);
-        if (this.options.route === "profiles") {
-          this.totalDropped += events.length;
-          this.options.onDrop?.({
-            route: this.options.route,
-            reason: "serialization_failed",
-            count: events.length,
-            eventType: events[0]?.type,
-            eventId: events[0]?.eventId
-          });
-          return;
-        }
         if (events.length > 1) {
           (0, import_logger.getLogger)().warn("[TransportRouter] Batch serialization failed, isolating problematic events", {
             route: this.options.route,

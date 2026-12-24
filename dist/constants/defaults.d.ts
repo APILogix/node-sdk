@@ -1,5 +1,5 @@
 import { SAFETY_CEILINGS } from './limits.js';
-import type { NormalizedRemoteConfig, SdkIdentityConfig, FeaturesConfig, SamplingConfig, TransportRemoteConfig, LimitsConfig, KillswitchesConfig, PrivacyConfig, InstrumentationConfig, EntitlementsConfig, ConfigMeta, OfflineQueueConfig, ProfilingConfig, ErrorsConfig, TracingConfig, MetricsConfig, LogsConfig, CronsConfig, TransportRouteName, TransportRouteConfig } from '../types/config.js';
+import type { NormalizedRemoteConfig, SdkIdentityConfig, FeaturesConfig, SamplingConfig, TransportRemoteConfig, LimitsConfig, KillswitchesConfig, PrivacyConfig, InstrumentationConfig, EntitlementsConfig, ConfigMeta, OfflineQueueConfig, ErrorsConfig, TracingConfig, MetricsConfig, LogsConfig, CronsConfig, TransportRouteName, TransportRouteConfig } from '../types/config.js';
 /** Set before release; verify-release-config.mjs must fail until this is a valid production HTTPS origin. */
 export declare const PRODUCTION_INGEST_ORIGIN = "";
 /** Default backend origin resolved from PRODUCTION_INGEST_ORIGIN (empty until configured). */
@@ -19,7 +19,6 @@ export declare const DEFAULT_SAMPLING: Readonly<SamplingConfig>;
 export declare const DEFAULT_TRANSPORT_ROUTES: Readonly<Record<TransportRouteName, TransportRouteConfig>>;
 export declare const DEFAULT_TRANSPORT: Readonly<TransportRemoteConfig>;
 export declare const DEFAULT_OFFLINE_QUEUE: Readonly<OfflineQueueConfig>;
-export declare const DEFAULT_PROFILING: Readonly<ProfilingConfig>;
 export declare const DEFAULT_ERRORS: Readonly<ErrorsConfig>;
 export declare const DEFAULT_TRACING: Readonly<TracingConfig>;
 export declare const DEFAULT_METRICS: Readonly<MetricsConfig>;

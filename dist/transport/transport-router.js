@@ -34,7 +34,7 @@ export const FATAL_MAX_POSTS_PER_WINDOW = 5;
 export const FATAL_WINDOW_MS = 10_000;
 export const MIN_MAX_BATCH_BYTES = 1_048_576; // 1 MiB uncompressed floor
 function emptyRouteCounts() {
-    return { errors: 0, events: 0, traces: 0, spans: 0, metrics: 0, logs: 0, profiles: 0, crons: 0, requests: 0 };
+    return { errors: 0, events: 0, traces: 0, spans: 0, metrics: 0, logs: 0, crons: 0, requests: 0 };
 }
 /** Minimum batchSize floor for non-immediate routes so remote config cannot force micro-batch storms. */
 const MIN_BATCH_SIZE_FLOOR = Object.freeze({
@@ -44,7 +44,6 @@ const MIN_BATCH_SIZE_FLOOR = Object.freeze({
     spans: 100,
     metrics: 100,
     logs: 50,
-    profiles: 1,
     crons: 1,
     requests: 100,
 });
@@ -341,7 +340,6 @@ export class TransportRouter {
             spans: emptyFlushReasons(),
             metrics: emptyFlushReasons(),
             logs: emptyFlushReasons(),
-            profiles: emptyFlushReasons(),
             crons: emptyFlushReasons(),
             requests: emptyFlushReasons(),
         };
@@ -524,7 +522,7 @@ export class TransportRouter {
             }
             // Authoritative Enterprise Compression Policy:
             // - 'crons' is NEVER compressed ('none') — tiny single check-ins (~150B); avoids negative gzip expansion.
-            // - All other telemetry routes ('traces', 'spans', 'requests', 'metrics', 'logs', 'profiles', 'errors', 'events')
+            // - All other telemetry routes ('traces', 'spans', 'requests', 'metrics', 'logs', 'errors', 'events')
             //   are ALWAYS gzip-compressed ('gzip') irrespective of remote config.
             const effectiveCompression = route === 'crons' ? 'none' : 'gzip';
             getLogger().debug('[TransportRouter] Configured route', {
@@ -611,7 +609,8 @@ export class TransportRouter {
     }
     createConnectionManager(config) {
         const requested = config.connections.maxConnectionsPerRoute;
-        const perRoute = Object.fromEntries(Object.keys(config.routes).map(route => [route, requested?.[route] ?? config.connections.maxTotalConnections]));
+        const activeRoutes = ['errors', 'events', 'traces', 'spans', 'metrics', 'logs', 'crons', 'requests'];
+        const perRoute = Object.fromEntries(activeRoutes.map(route => [route, requested?.[route] ?? config.connections.maxTotalConnections]));
         return new ConnectionManager({
             maxTotalConnections: config.connections.maxTotalConnections,
             maxConnectionsPerRoute: perRoute,
