@@ -15,7 +15,7 @@ function makeConnectionManager(overrides: Partial<ConstructorParameters<typeof C
   return new ConnectionManager({
     maxTotalConnections: 8,
     maxConnectionsPerRoute: {
-      errors: 4, events: 4, traces: 4, spans: 4, metrics: 4, logs: 4, profiles: 2, crons: 2, requests: 4,
+      errors: 4, events: 4, traces: 4, spans: 4, metrics: 4, logs: 4, crons: 2, requests: 4,
     },
     connectionTimeoutMs: 2_000,
     socketTimeoutMs: 2_000,

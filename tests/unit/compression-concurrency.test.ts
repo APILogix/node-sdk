@@ -99,7 +99,7 @@ describe('Item F (#9): bounded compression concurrency, ordering, and zero drops
     })
     const connectionManager = new ConnectionManager({
       maxTotalConnections: 4,
-      maxConnectionsPerRoute: { errors: 2, events: 2, traces: 2, spans: 2, metrics: 2, logs: 2, profiles: 2, crons: 2, requests: 2 },
+      maxConnectionsPerRoute: { errors: 2, events: 2, traces: 2, spans: 2, metrics: 2, logs: 2, crons: 2, requests: 2 },
       connectionTimeoutMs: 1000,
       socketTimeoutMs: 1000,
       connectionTTLMs: 10_000,

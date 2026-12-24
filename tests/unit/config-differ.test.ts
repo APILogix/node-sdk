@@ -21,7 +21,6 @@ describe('ConfigDiffer Unit Test Suite', () => {
       assert.equal(diff.limitsChanged, false)
       assert.equal(diff.instrumentationChanged, false)
       assert.equal(diff.entitlementsChanged, false)
-      assert.equal(diff.profilingChanged, false)
       assert.equal(diff.tracingChanged, false)
       assert.equal(diff.metricsChanged, false)
       assert.equal(diff.loggingChanged, false)
@@ -43,21 +42,6 @@ describe('ConfigDiffer Unit Test Suite', () => {
   })
 
   describe('2. Feature Toggles & Subsystem Fast Flags', () => {
-    it('detects profiling toggle and activates profilingChanged flag', () => {
-      const oldCfg = cloneConfig()
-      const newCfg = cloneConfig()
-      newCfg.features.profiling = true
-
-      const diff = diffConfigs(oldCfg, newCfg)
-      assert.equal(diff.hasChanges, true)
-      assert.equal(diff.featuresChanged, true)
-      assert.equal(diff.profilingChanged, true)
-      assert.equal(diff.changes.has('features.profiling'), true)
-
-      const change = diff.changes.get('features.profiling')
-      assert.deepEqual(change, { old: false, new: true, changeType: 'modified' })
-    })
-
     it('detects tracing toggle and activates tracingChanged flag', () => {
       const oldCfg = cloneConfig()
       const newCfg = cloneConfig()
@@ -116,17 +100,6 @@ describe('ConfigDiffer Unit Test Suite', () => {
   })
 
   describe('3. Killswitches & Entitlements Fast-Flag Interactions', () => {
-    it('killswitches.disableProfiling activates profilingChanged', () => {
-      const oldCfg = cloneConfig()
-      const newCfg = cloneConfig()
-      newCfg.killswitches.disableProfiling = true
-
-      const diff = diffConfigs(oldCfg, newCfg)
-      assert.equal(diff.killswitchesChanged, true)
-      assert.equal(diff.profilingChanged, true)
-      assert.equal(diff.changes.has('killswitches.disableProfiling'), true)
-    })
-
     it('killswitches.disableTracing activates tracingChanged', () => {
       const oldCfg = cloneConfig()
       const newCfg = cloneConfig()
@@ -234,16 +207,6 @@ describe('ConfigDiffer Unit Test Suite', () => {
         diff.removedKeys.some(k => k.startsWith('sampling.routes./health')) ||
         diff.changes.has('sampling.routes./health'),
       )
-    })
-
-    it('detects route-specific profile sampling override and triggers profilingChanged', () => {
-      const oldCfg = cloneConfig()
-      const newCfg = cloneConfig()
-      newCfg.sampling.routes['/compute'] = { profiles: 0.5 }
-
-      const diff = diffConfigs(oldCfg, newCfg)
-      assert.equal(diff.samplingChanged, true)
-      assert.equal(diff.profilingChanged, true)
     })
   })
 

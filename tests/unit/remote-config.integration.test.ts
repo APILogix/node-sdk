@@ -29,7 +29,6 @@ const defaultFeatures: FeaturesConfig = {
   errors: true,
   metrics: true,
   logging: true,
-  profiling: false,
   crons: false,
   runtimeMetrics: false,
   eventLoopMonitoring: false,
@@ -72,7 +71,6 @@ describe('Remote Config Integration', () => {
         disableTracing: true,
         disableMetrics: false,
         disableTransport: false,
-        disableProfiling: false,
         disableErrors: false,
         disableLogs: false,
       })
@@ -93,7 +91,6 @@ describe('Remote Config Integration', () => {
         disableTracing: false,
         disableMetrics: false,
         disableTransport: false,
-        disableProfiling: false,
         disableErrors: false,
         disableLogs: false,
       })
@@ -110,7 +107,6 @@ describe('Remote Config Integration', () => {
         disableTracing: false,
         disableMetrics: false,
         disableTransport: false,
-        disableProfiling: false,
         disableErrors: false,
         disableLogs: false,
       })
@@ -133,7 +129,6 @@ describe('Remote Config Integration', () => {
         spans: 1.0,
         errors: 1.0,
         messages: 1.0,
-        profiles: 0,
         metrics: 1.0,
         logs: 1.0,
         events: 1.0,

@@ -5,7 +5,6 @@ import { it } from 'node:test'
 import { gunzipSync } from 'node:zlib'
 import { trace } from '@opentelemetry/api'
 import { init, flush, shutdown, incrementCounter } from '../../src/index.js'
-import { runtimeModules } from '../../src/core/runtime-modules.js'
 import { getTraceAggregator } from '../../src/tracing/trace-aggregator.js'
 import { SecurityScrubber } from '../../src/processors/security-scrubber.js'
 import type { ConfigDiff } from '../../src/types/config.js'
@@ -13,7 +12,7 @@ import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 
 it('exports sanitized flat spans to a standard OTLP collector without retaining a trace tree', async () => {
   const config = structuredClone(TEST_REMOTE_CONFIG)
-  Object.assign(config.features, { tracing: true, requestCapture: false, metrics: true, profiling: false })
+  Object.assign(config.features, { tracing: true, requestCapture: false, metrics: true })
   Object.assign(config.sampling, { traces: 1, spans: 0, metrics: 1 })
   const received: string[] = []
   const receivedMetrics: string[] = []
@@ -49,7 +48,6 @@ it('exports sanitized flat spans to a standard OTLP collector without retaining 
     assert.ok(await init({ apiKey: 'otlp-test-key', offlineQueue: false, resourceDetection: { cloudMetadata: false },
       otlpTraces: { url: `${origin}/v1/traces`, headers: { authorization: 'Bearer collector-key' } },
       otlpMetrics: { url: `${origin}/v1/metrics` } }))
-    assert.equal(runtimeModules.profiling, undefined)
     incrementCounter('checkout.count', 2, { token: 'private-metric-token', route: '/checkout' })
     const tracer = trace.getTracer('otlp-test')
     let parentId = '', childId = '', traceId = ''

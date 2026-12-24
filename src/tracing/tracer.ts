@@ -740,9 +740,6 @@ export function startSpan(name: string, options?: SpanOptions): LynkTraceSpan {
  *     `error` after the deadline. The user's promise is NOT cancelled —
  *     the SDK never aborts user work. A `pulse.span.timeout` event is
  *     attached so the trace UI can show the deadline overrun.
- *   - CPU profiling is started on the *root* span only and stopped in the
- *     same `finally` block. Profiling failures are logged and never block
- *     span lifecycle.
  *
  * Parent attribution:
  *   The active span at *call time* (snapshotted before we open the new
@@ -776,20 +773,10 @@ export async function withSpan<T>(
     const otelOptions = toOtelSpanOptions(options)
     const parentContext = resolveParentContext(options?.parent)
     const parentSpanId = resolveParentSpanId(options, parentContext)
-    const isRoot = parentSpanId === undefined
 
     const runCallback = async (span: Span) => {
         const pulseSpan = new LynkTraceSpan(span, parentSpanId)
         const logger = getLogger()
-
-        if (isRoot) {
-            try {
-                const subsystem = runtimeModules.profiling?.getInstance()
-                if (subsystem) void subsystem.startCpuProfile(pulseSpan.traceId, pulseSpan.spanId)
-            } catch (err) {
-                logger.warn('Failed to start CPU profile for root span', { error: err })
-            }
-        }
 
         // Timeout guard: if timeoutMs is set, create a timer that force-ends
         // the span with TIMEOUT status but does NOT reject the user's promise.
@@ -836,14 +823,6 @@ export async function withSpan<T>(
             throw err
         } finally {
             if (timeoutTimer) clearTimeout(timeoutTimer)
-            if (isRoot) {
-                try {
-                    const subsystem = runtimeModules.profiling?.getInstance()
-                    if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId)
-                } catch (err) {
-                    logger.warn('Failed to stop CPU profile for root span', { error: err })
-                }
-            }
             pulseSpan.end() // Idempotent — safe if timeout already ended it
         }
     }
@@ -885,19 +864,9 @@ export function withSpanSync<T>(
     const otelOptions = toOtelSpanOptions(options)
     const parentContext = resolveParentContext(options?.parent)
     const parentSpanId = resolveParentSpanId(options, parentContext)
-    const isRoot = parentSpanId === undefined
 
     const runCallback = (span: Span) => {
         const pulseSpan = new LynkTraceSpan(span, parentSpanId)
-
-        if (isRoot) {
-            try {
-                const subsystem = runtimeModules.profiling?.getInstance()
-                if (subsystem) void subsystem.startCpuProfile(pulseSpan.traceId, pulseSpan.spanId)
-            } catch (err) {
-                getLogger().warn('Failed to start CPU profile for root span', { error: err })
-            }
-        }
 
         try {
             const result = fn(pulseSpan)
@@ -910,14 +879,6 @@ export function withSpanSync<T>(
             pulseSpan.setStatus('error', err instanceof Error ? err.message : String(err))
             throw err
         } finally {
-            if (isRoot) {
-                try {
-                    const subsystem = runtimeModules.profiling?.getInstance()
-                    if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId)
-                } catch (err) {
-                    getLogger().warn('Failed to stop CPU profile for root span', { error: err })
-                }
-            }
             pulseSpan.end()
         }
     }
@@ -982,18 +943,9 @@ export function trace<T>(
     const otelOptions = toOtelSpanOptions(options)
     const parentContext = resolveParentContext(options?.parent)
     const parentSpanId = resolveParentSpanId(options, parentContext)
-    const isRoot = parentSpanId === undefined
 
     const runCallback = (span: Span): T | Promise<T> => {
         const pulseSpan = new LynkTraceSpan(span, parentSpanId)
-        if (isRoot) {
-            try {
-                const subsystem = runtimeModules.profiling?.getInstance()
-                if (subsystem) void subsystem.startCpuProfile(pulseSpan.traceId, pulseSpan.spanId)
-            } catch (err) {
-                getLogger().warn('Failed to start CPU profile for root span', { error: err })
-            }
-        }
 
         try {
             const result = fn(pulseSpan)
@@ -1001,28 +953,12 @@ export function trace<T>(
                 return (result as Promise<any>).then(
                     (val) => {
                         pulseSpan.setStatus('ok')
-                        if (isRoot) {
-                            try {
-                                const subsystem = runtimeModules.profiling?.getInstance()
-                                if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId)
-                            } catch (err) {
-                                getLogger().warn('Failed to stop CPU profile for root span', { error: err })
-                            }
-                        }
                         pulseSpan.end()
                         return val
                     },
                     (err) => {
                         if (err instanceof Error) pulseSpan.recordError(err)
                         pulseSpan.setStatus('error', err instanceof Error ? err.message : String(err))
-                        if (isRoot) {
-                            try {
-                                const subsystem = runtimeModules.profiling?.getInstance()
-                                if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId)
-                            } catch (e) {
-                                getLogger().warn('Failed to stop CPU profile for root span', { error: e })
-                            }
-                        }
                         pulseSpan.end()
                         throw err
                     }
@@ -1030,27 +966,11 @@ export function trace<T>(
             }
 
             pulseSpan.setStatus('ok')
-            if (isRoot) {
-                try {
-                    const subsystem = runtimeModules.profiling?.getInstance()
-                    if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId)
-                } catch (err) {
-                    getLogger().warn('Failed to stop CPU profile for root span', { error: err })
-                }
-            }
             pulseSpan.end()
             return result
         } catch (err) {
             if (err instanceof Error) pulseSpan.recordError(err)
             pulseSpan.setStatus('error', err instanceof Error ? err.message : String(err))
-            if (isRoot) {
-                try {
-                    const subsystem = runtimeModules.profiling?.getInstance()
-                    if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId)
-                } catch (e) {
-                    getLogger().warn('Failed to stop CPU profile for root span', { error: e })
-                }
-            }
             pulseSpan.end()
             throw err
         }
@@ -1291,13 +1211,6 @@ export async function withBackgroundSpan<T>(
     const runCallback = async (span: Span) => {
         const pulseSpan = new LynkTraceSpan(span, undefined)
 
-        try {
-            const subsystem = runtimeModules.profiling?.getInstance()
-            if (subsystem) void subsystem.startCpuProfile(pulseSpan.traceId, pulseSpan.spanId)
-        } catch (err) {
-            logger.warn('Failed to start CPU profile for background span', { error: err })
-        }
-
         let timeoutTimer: NodeJS.Timeout | undefined
         if (options?.timeoutMs && options.timeoutMs > 0) {
             const timeoutMs = options.timeoutMs
@@ -1357,12 +1270,6 @@ export async function withBackgroundSpan<T>(
             throw err
         } finally {
             if (timeoutTimer) clearTimeout(timeoutTimer)
-            try {
-                const subsystem = runtimeModules.profiling?.getInstance()
-                if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId)
-            } catch (err) {
-                logger.warn('Failed to stop CPU profile for background span', { error: err })
-            }
             pulseSpan.end()
         }
     }

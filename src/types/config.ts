@@ -37,7 +37,6 @@ export interface NormalizedRemoteConfig {
 
   // Subsystem-specific configurations
   readonly offlineQueue?: OfflineQueueConfig | undefined
-  readonly profiling?: ProfilingConfig | undefined
   readonly errors?: ErrorsConfig | undefined
   readonly tracing?: TracingConfig | undefined
   readonly metrics?: MetricsConfig | undefined
@@ -79,7 +78,6 @@ export interface FeaturesConfig {
   readonly errors: boolean
   readonly metrics: boolean
   readonly logging: boolean
-  readonly profiling: boolean
   readonly crons: boolean
   readonly runtimeMetrics: boolean
   readonly eventLoopMonitoring: boolean
@@ -103,7 +101,6 @@ export interface RouteSamplingRates {
   readonly spans?: number | undefined
   readonly errors?: number | undefined
   readonly messages?: number | undefined
-  readonly profiles?: number | undefined
   readonly metrics?: number | undefined
   readonly logs?: number | undefined
   readonly events?: number | undefined
@@ -116,7 +113,6 @@ export interface SamplingConfig {
   readonly spans: number
   readonly errors: number
   readonly messages: number
-  readonly profiles: number
   readonly metrics: number
   readonly logs: number
   readonly events: number
@@ -379,7 +375,6 @@ export interface KillswitchesConfig {
   readonly disableTracing: boolean
   readonly disableMetrics: boolean
   readonly disableTransport: boolean
-  readonly disableProfiling: boolean
   readonly disableErrors: boolean
   readonly disableLogs: boolean
 }
@@ -397,8 +392,6 @@ export interface EntitlementsConfig {
   readonly customSpans: boolean
   /** `counter()` / `gauge()` / `histogram()` and friends. */
   readonly customMetrics: boolean
-  /** `startProfile()` / `stopProfile()` and automatic CPU/heap profiling. */
-  readonly profiling: boolean
   /** `captureLog()` structured log capture. */
   readonly logging: boolean
   /** `captureCronCheckIn()` cron monitoring check-ins. */
@@ -432,20 +425,6 @@ export interface OfflineQueueInitOptions {
   readonly eventTtlMs?: number | undefined
   readonly ioTimeoutMs?: number | undefined
   readonly flushDebounceMs?: number | undefined
-}
-
-export interface ProfilingConfig {
-  readonly enabled: boolean
-  readonly cpu: boolean
-  readonly heap: boolean
-  readonly sampleRate: number
-  readonly maxDurationMs: number
-  readonly sampleIntervalMicroseconds?: number | undefined
-  readonly continuous?: boolean | undefined
-  readonly continuousIntervalMs?: number | undefined
-  readonly continuousCoolingMs?: number | undefined
-  readonly coolingIntervalMs?: number | undefined
-  readonly sampleRateHz?: number | undefined
 }
 
 export interface ErrorsConfig {
@@ -517,7 +496,6 @@ export type TransportRouteName =
   | 'errors'
   | 'metrics'
   | 'logs'
-  | 'profiles'
   | 'events'
   | 'crons'
 
@@ -601,7 +579,7 @@ export interface RuntimeConfig {
  * Detailed descriptor for a single leaf or structured property mutation.
  */
 export interface FieldChange {
-  /** Dot-delimited canonical path, e.g. "features.profiling", "transport.routes.errors.batchSize" */
+  /** Dot-delimited canonical path, e.g. "features.tracing", "transport.routes.errors.batchSize" */
   readonly path: string
   /** Value in the previous configuration snapshot (undefined if newly added) */
   readonly previousValue: unknown
@@ -630,7 +608,6 @@ export interface ConfigDiff {
   readonly entitlementsChanged: boolean
 
   // Subsystem Fast-Flags for Direct Dispatch
-  readonly profilingChanged: boolean
   readonly tracingChanged: boolean
   readonly metricsChanged: boolean
   readonly loggingChanged: boolean
@@ -658,7 +635,7 @@ export interface ConfigDiff {
 
 const VALID_ROUTE_NAMES = new Set<string>([
   'traces', 'requests', 'spans', 'errors', 'metrics',
-  'logs', 'profiles', 'events', 'crons',
+  'logs', 'events', 'crons',
 ])
 
 export function isNormalizedRemoteConfig(value: unknown): value is NormalizedRemoteConfig {

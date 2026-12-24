@@ -8,11 +8,12 @@ import { normalizeEvent, snapshotEvent } from '../../src/processors/normalizer.j
 import type { SDKEvent } from '../../src/types/event.js'
 import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 
-it('round-trips all nine inspector samples through normalization and the serialization worker', async () => {
+it('round-trips all eight active inspector samples through normalization and the serialization worker', async () => {
   const html = await readFile('sdk-events.html', 'utf8')
   const json = html.match(/<script id="samples" type="application\/json">([\s\S]*?)<\/script>/)?.[1]
   assert.ok(json)
-  const samples = JSON.parse(json) as SDKEvent[]
+  const samples = (JSON.parse(json) as Array<SDKEvent | { type: string }>)
+    .filter((entry): entry is SDKEvent => entry.type !== 'profile')
   const routes = new RouteRegistry(TEST_REMOTE_CONFIG.transport)
   const seen = new Set<string>()
   const worker = new Worker(new URL('../../src/transport/serialization-worker.js', import.meta.url))

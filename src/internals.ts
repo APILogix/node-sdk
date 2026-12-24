@@ -37,7 +37,6 @@ export { classifyError } from './core/error-classifier.js'
 // ─── Subsystems (lifecycles managed by FeatureController) ───────────────────
 
 export { LoggingSubsystem } from './subsystems/logging-subsystem.js'
-export { ProfilingSubsystem } from './subsystems/profiling-subsystem.js'
 export { CronSubsystem } from './subsystems/cron-subsystem.js'
 
 // ─── Diagnostics & observability of the SDK itself ──────────────────────────

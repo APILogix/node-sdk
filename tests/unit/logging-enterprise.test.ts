@@ -280,9 +280,9 @@ describe('Enterprise Logging Architecture Suite', () => {
 
   describe('LoggingSubsystem Application Telemetry Capture', () => {
     const mockConfig: RemoteConfigResponse = {
-      features: { logging: true, errors: true, metrics: true, tracing: true, profiling: false, crons: false },
-      killswitches: { disableLogs: false, disableErrors: false, disableMetrics: false, disableTracing: false, disableProfiling: false },
-      entitlements: { logging: true, profiling: true, errors: true, metrics: true, tracing: true, crons: true },
+      features: { logging: true, errors: true, metrics: true, tracing: true, crons: false },
+      killswitches: { disableLogs: false, disableErrors: false, disableMetrics: false, disableTracing: false },
+      entitlements: { logging: true, errors: true, metrics: true, tracing: true, crons: true },
       logs: { enabled: true, captureConsole: true, levels: ['info', 'warning', 'warn', 'error', 'debug'], maxLogSize: 4096 },
       sdk: { apiKey: 'test-key', projectId: 'test-project', environment: 'test', release: '1.0.0' },
     } as any

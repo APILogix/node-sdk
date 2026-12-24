@@ -12,7 +12,6 @@ import type {
   EntitlementsConfig,
   ConfigMeta,
   OfflineQueueConfig,
-  ProfilingConfig,
   ErrorsConfig,
   TracingConfig,
   MetricsConfig,
@@ -87,7 +86,6 @@ export const DEFAULT_FEATURES: Readonly<FeaturesConfig> = Object.freeze({
   errors: true,
   metrics: true,
   logging: true,
-  profiling: false,
   crons: true,
   runtimeMetrics: true,
   eventLoopMonitoring: true,
@@ -101,7 +99,6 @@ export const DEFAULT_SAMPLING: Readonly<SamplingConfig> = Object.freeze({
   spans: 0,
   errors: 1,
   messages: 1,
-  profiles: 0,
   metrics: 1,
   logs: 1,
   events: 1,
@@ -117,7 +114,6 @@ export const DEFAULT_TRANSPORT_ROUTES: Readonly<Record<TransportRouteName, Trans
   errors: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/errors`, batchSize: 100, flushIntervalMs: 1000, timeoutMs: 3000, compression: 'gzip' as const, priority: 'critical' as const }),
   metrics: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/metrics`, batchSize: 1000, flushIntervalMs: 10000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'normal' as const }),
   logs: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/logs`, batchSize: 200, flushIntervalMs: 10000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'normal' as const }),
-  profiles: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/profiles`, batchSize: 5, flushIntervalMs: 30000, timeoutMs: 15000, compression: 'gzip' as const, priority: 'low' as const }),
   events: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/events`, batchSize: 50, flushIntervalMs: 5000, timeoutMs: 5000, compression: 'gzip' as const, priority: 'normal' as const }),
   crons: Object.freeze({ url: `${DEFAULT_API_BASE_URL}/api/v1/checkins`, batchSize: 1, flushIntervalMs: 0, timeoutMs: 5000, compression: 'none' as const, priority: 'high' as const }),
 })
@@ -134,7 +130,6 @@ export const DEFAULT_TRANSPORT: Readonly<TransportRemoteConfig> = Object.freeze(
       spans: 20,
       metrics: 10,
       logs: 10,
-      profiles: 5,
       crons: 5,
       requests: 20,
     }),
@@ -154,13 +149,6 @@ export const DEFAULT_OFFLINE_QUEUE: Readonly<OfflineQueueConfig> = Object.freeze
   flushDebounceMs: 1_000,
 })
 
-export const DEFAULT_PROFILING: Readonly<ProfilingConfig> = Object.freeze({
-  enabled: false,
-  cpu: true,
-  heap: true,
-  sampleRate: 1,
-  maxDurationMs: 30_000,
-})
 export const DEFAULT_ERRORS: Readonly<ErrorsConfig> = Object.freeze({
   captureUnhandledRejections: true,
   captureUncaughtExceptions: true,
@@ -237,7 +225,6 @@ export const DEFAULT_KILLSWITCHES: Readonly<KillswitchesConfig> = Object.freeze(
   disableTracing: false,
   disableMetrics: false,
   disableTransport: false,
-  disableProfiling: false,
   disableErrors: false,
   disableLogs: false,
 })
@@ -338,7 +325,6 @@ export const DEFAULT_INSTRUMENTATION: Readonly<InstrumentationConfig> = Object.f
 export const DEFAULT_ENTITLEMENTS: Readonly<EntitlementsConfig> = Object.freeze({
   customSpans: true,
   customMetrics: true,
-  profiling: true,
   logging: true,
   crons: true,
   requestCapture: true,
@@ -364,7 +350,6 @@ export const DEFAULT_REMOTE_CONFIG: Readonly<NormalizedRemoteConfig> = Object.fr
   sampling: DEFAULT_SAMPLING,
   transport: DEFAULT_TRANSPORT,
   offlineQueue: DEFAULT_OFFLINE_QUEUE,
-  profiling: DEFAULT_PROFILING,
   errors: DEFAULT_ERRORS,
   tracing: DEFAULT_TRACING,
   metrics: DEFAULT_METRICS,

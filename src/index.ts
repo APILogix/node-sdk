@@ -33,7 +33,6 @@ import { captureMessage } from './capture/captureMessage.js'
 import { captureEvent } from './capture/captureEvent.js'
 import { captureMetric } from './capture/captureMetric.js'
 import { captureLog } from './capture/captureLog.js'
-import { startProfile, stopProfile, startHeapProfile, stopHeapProfile } from './capture/captureProfile.js'
 import { addBreadcrumb, getTraceId, getSpanId } from './core/context.js'
 import { setUser, setTag, setTags, setContext } from './core/scope.js'
 import {
@@ -88,7 +87,6 @@ export { captureCronCheckIn } from './capture/captureCronCheckIn.js'
 export type { CronCheckInOptions } from './capture/captureCronCheckIn.js'
 export { captureLog } from './capture/captureLog.js'
 export type { CaptureLogLevel } from './capture/captureLog.js'
-export { startProfile, stopProfile, startHeapProfile, stopHeapProfile } from './capture/captureProfile.js'
 export { StorageDetector } from './utils/storage-detector.js'
 export { generateId, generateShortId, isValidUUID, isValidUUIDv7, extractTimestampFromUUIDv7 } from './utils/uuid.js'
 export {
@@ -249,7 +247,6 @@ export type {
   EventMetadata,
   StackFrame,
   LogEvent,
-  ProfileEvent,
   CronCheckInEvent,
   SpanEvent,
   TraceEvent,
@@ -437,10 +434,6 @@ export const LynkTrace = {
   setGauge,
   recordHistogram,
   addUpDownCounter,
-  startProfile,
-  stopProfile,
-  startHeapProfile,
-  stopHeapProfile,
   addBreadcrumb,
   setUser,
   setTag,

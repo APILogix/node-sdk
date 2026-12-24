@@ -1,26 +1,9 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'node:test'
 import { TransportEventQueue } from '../../src/transport/transport-event-queue.js'
-import { ProfilingSubsystem } from '../../src/subsystems/profiling-subsystem.js'
-import { EntitlementGate } from '../../src/core/entitlement-gate.js'
-import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
-import type { EventMetadata, SDKEvent } from '../../src/types/event.js'
+import type { SDKEvent } from '../../src/types/event.js'
 
-const TEST_METADATA: EventMetadata = {
-  sdkName: 'pulse-node',
-  sdkVersion: '0.0.0-test',
-  applicationName: 'lazy-test',
-  applicationVersion: '1.0.0',
-  projectId: 'test-project',
-  environment: 'test',
-  release: '1.0.0',
-}
-
-describe('P0-2 lazy ring growth & deferred inspector connection', () => {
-  afterEach(() => {
-    ProfilingSubsystem.reset()
-    EntitlementGate.reset()
-  })
+describe('P0-2 lazy ring growth', () => {
 
   it('grows InternalRing lazily past initial 64 slots while preserving FIFO, requeueFront, and critical reserve', () => {
     const queue = new TransportEventQueue({
@@ -54,22 +37,5 @@ describe('P0-2 lazy ring growth & deferred inspector connection', () => {
 
     queue.clear()
     assert.equal(internal.ordinaryRing.cap, 64)
-  })
-
-  it('defers inspector.Session().connect() until profiling actually captures', async () => {
-    EntitlementGate.initialize({ ...TEST_REMOTE_CONFIG.entitlements, profiling: true })
-    const config = {
-      ...TEST_REMOTE_CONFIG,
-      features: { ...TEST_REMOTE_CONFIG.features, profiling: true },
-      sampling: { ...TEST_REMOTE_CONFIG.sampling, profiles: 0 },
-      profiling: { enabled: true, cpu: true, heap: true, sampleRate: 0, maxDurationMs: 1000, continuous: false },
-    }
-    const subsystem = ProfilingSubsystem.initialize(config, () => {}, TEST_METADATA)
-    await subsystem.start()
-    assert.equal((subsystem as unknown as { inspectorAvailable: boolean }).inspectorAvailable, false)
-
-    // sampleRate=0 must bail out before opening inspector session
-    assert.equal(await subsystem.startCpuProfile('trace-zero', 'span-zero'), false)
-    assert.equal((subsystem as unknown as { inspectorAvailable: boolean }).inspectorAvailable, false)
   })
 })

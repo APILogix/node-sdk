@@ -104,7 +104,6 @@ function disableTelemetryAfterActivationTimeout(
   try { metricsRegistry.stop() } catch {}
   try { adaptivePressure.stop() } catch {}
   try { runtimeModules.cron?.reset() } catch {}
-  try { runtimeModules.profiling?.reset() } catch {}
   try { LoggingSubsystem.reset() } catch {}
   try { resetGlobalErrorHandlers() } catch {}
   try { runtimeModules.autoInstrument?.resetAutoInstrumentations() } catch {}
@@ -324,8 +323,8 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
     })
 
     // Scope initTimeoutMs strictly to the /v1/init control-plane request;
-    // local activateSDK() setup (module imports, plugins, inspector connect,
-    // replay) must not fail as a "Control-plane request timed out".
+    // local activateSDK() setup (module imports, plugins, replay) must not
+    // fail as a "Control-plane request timed out".
     const requestPromise = remoteClient.initialize(initAbortController.signal)
     requestPromise.catch(() => undefined)
     const response = await Promise.race([requestPromise, timeoutPromise])
@@ -634,38 +633,6 @@ export async function activateSDK(
       },
     })
 
-    if (fullMods) await featureController.register(
-      'profiling',
-      async () => {
-        if (cancelled()) return
-        const active = manager.getConfig()
-        const { ProfilingSubsystem } = await import('../subsystems/profiling-subsystem.js')
-        if (cancelled()) return
-        const subsystem = ProfilingSubsystem.initialize(
-          active,
-          event => { processEvent(event) },
-          client.metadata,
-        )
-        if (!killswitchEngine.isKilled('disableProfiling') && EntitlementGate.isAllowed('profiling')) {
-          await subsystem.start()
-          if (cancelled()) {
-            try { await subsystem.stop() } catch {}
-            if (ProfilingSubsystem.getInstance() === subsystem) {
-              try { ProfilingSubsystem.reset() } catch {}
-            }
-          }
-        }
-      },
-      async () => { await runtimeModules.profiling?.stopAndReset() },
-    )
-    if (cancelled()) return undefined
-    killswitchEngine.registerSubsystem('disableProfiling', {
-      shutdown: async () => { await runtimeModules.profiling?.getInstance()?.stop() },
-      startup: async () => {
-        if (EntitlementGate.isAllowed('profiling')) await runtimeModules.profiling?.getInstance()?.start()
-      },
-    })
-
     await featureController.register(
       'crons',
       async () => {
@@ -682,7 +649,6 @@ export async function activateSDK(
       identity: async ({ previous, current }) => {
         client.applyRemoteIdentity(current)
         LoggingSubsystem.getInstance()?.updateMetadata(client.metadata)
-        runtimeModules.profiling?.getInstance()?.updateMetadata(client.metadata)
         runtimeModules.cron?.getInstance()?.updateMetadata(client.metadata)
         // OTel Resource identity is immutable. Restart only providers that
         // remained active; feature/killswitch transitions own starts/stops.
@@ -702,7 +668,6 @@ export async function activateSDK(
       },
       sampling: ({ diff, current }) => {
         samplingEngine.handleConfigChange(diff, current)
-        if (diff.changes.has('sampling.profiles')) updateProfilingConfig(current)
       },
       features: async ({ diff, current }) => {
         await featureController.handleConfigChange(diff, current)
@@ -762,12 +727,6 @@ export async function activateSDK(
           } else {
             LoggingSubsystem.getInstance()?.stop()
           }
-        }
-
-        if (fullMods && diff.changes.has('entitlements.profiling')
-          && current.entitlements.profiling && current.features.profiling
-          && !current.killswitches.disableProfiling) {
-          await runtimeModules.profiling?.getInstance()?.start()
         }
 
         if (diff.changes.has('entitlements.errors')) {
@@ -931,10 +890,6 @@ function pressureFeaturesChanged(diff: import('../types/config.js').ConfigDiff):
   return diff.changes.has('features.runtimeMetrics')
     || diff.changes.has('features.eventLoopMonitoring')
     || diff.changes.has('features.gcMonitoring')
-}
-
-function updateProfilingConfig(config: Readonly<RemoteConfigResponse>): void {
-  runtimeModules.profiling?.getInstance()?.handleConfigChange(config)
 }
 
 function filterBufferedEvents(config: Readonly<RemoteConfigResponse>): void {

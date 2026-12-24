@@ -45,10 +45,10 @@ describe('ConfigValidator Unit Test Suite', () => {
       assert.equal(isNormalizedRemoteConfig(TEST_REMOTE_CONFIG), true)
     })
 
-    it('validates all 9 required transport routes', () => {
+    it('validates all 8 required transport routes', () => {
       const routes = [
         'traces', 'requests', 'spans', 'errors', 'metrics',
-        'logs', 'profiles', 'events', 'crons',
+        'logs', 'events', 'crons',
       ]
       for (const route of routes) {
         const config = cloneConfig()

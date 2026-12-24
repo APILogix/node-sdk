@@ -90,7 +90,7 @@ describe('P1-6 / P0-2 present-only bootstrap adapters', () => {
     ;(ConfigManager as unknown as { getInstance: () => ConfigManager }).getInstance = () => ({ getConfig: () => fakeCfg } as unknown as ConfigManager)
     EntitlementGate.initialize({
       errors: true, tracing: true, requestCapture: true, logging: true, metrics: true,
-      profiling: true, crons: true, customSpans: true, customMetrics: true,
+      crons: true, customSpans: true, customMetrics: true,
     })
 
     try {

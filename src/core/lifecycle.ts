@@ -18,7 +18,7 @@
  *   3. Auto-instrumentation guard symbol is cleared.
  *   4. Global error handlers (uncaughtException/unhandledRejection) detached.
  *   5. Console.error wrapper unwrapped, Error.stackTraceLimit restored.
- *   6. All subsystem singletons (Logging, Profiling, Cron, Session,
+ *   6. All subsystem singletons (Logging, Cron, Session,
  *      FeatureController, KillswitchEngine, SamplingEngine, LimitsEngine,
  *      SecurityScrubber, TransportRouter, Tracer) are reset.
  *   7. Memory pressure monitor stopped, circuit breaker / rate limiter reset.
@@ -575,7 +575,6 @@ async function runOrchestratedShutdown(stepErrors: ShutdownStepError[], deadline
 
   // 10. Reset reactive subsystems (LIFO order vs. init).
   await runStep('cron.reset', () => Promise.resolve(runtimeModules.cron?.reset()), stepErrors)
-  await runStep('profiling.reset', () => Promise.resolve(runtimeModules.profiling?.reset()), stepErrors)
   await runStep('logging.reset', async () => {
     LoggingSubsystem.reset()
     if (runtimeModules.otlpLogs) {
@@ -665,7 +664,6 @@ async function runUnconditionalCleanup(stepErrors: ShutdownStepError[], deadline
   runSync('security-scrubber.reset', () => SecurityScrubber.reset(), stepErrors)
   runSync('logging-subsystem.reset', () => LoggingSubsystem.reset(), stepErrors)
   runSync('global-errors.reset', () => resetGlobalErrorHandlers(), stepErrors)
-  runSync('profiling-subsystem.reset', () => runtimeModules.profiling?.reset(), stepErrors)
   runSync('cron-subsystem.reset', () => runtimeModules.cron?.reset(), stepErrors)
   runSync('runtime-metrics-subsystem.reset', () => RuntimeMetricsSubsystem.resetInstance(), stepErrors)
   runSync('session.reset', () => resetSessionManager(), stepErrors)

@@ -2,7 +2,7 @@
  * KillswitchEngine Unit Tests
  *
  * Validates:
- * - All 7 killswitches independently
+ * - All 6 killswitches independently
  * - Global SDK disable
  * - Reactive subsystem shutdown/startup handlers
  * - Config hot-swap flips
@@ -18,7 +18,6 @@ const allOff = {
   disableTracing: false,
   disableMetrics: false,
   disableTransport: false,
-  disableProfiling: false,
   disableErrors: false,
   disableLogs: false,
 }
@@ -37,7 +36,6 @@ describe('KillswitchEngine', () => {
       assert.equal(engine.isKilled('disableTracing'), false)
       assert.equal(engine.isKilled('disableMetrics'), false)
       assert.equal(engine.isKilled('disableTransport'), false)
-      assert.equal(engine.isKilled('disableProfiling'), false)
       assert.equal(engine.isKilled('disableErrors'), false)
       assert.equal(engine.isKilled('disableLogs'), false)
     })
@@ -62,7 +60,6 @@ describe('KillswitchEngine', () => {
       'disableTracing',
       'disableMetrics',
       'disableTransport',
-      'disableProfiling',
       'disableErrors',
       'disableLogs',
     ] as const
@@ -163,14 +160,13 @@ describe('KillswitchEngine', () => {
         ...allOff,
         disableTracing: true,
         disableMetrics: true,
-        disableProfiling: true,
+        disableLogs: true,
       })
 
       assert.equal(engine.isKilled('disableTracing'), true)
       assert.equal(engine.isKilled('disableMetrics'), true)
-      assert.equal(engine.isKilled('disableProfiling'), true)
+      assert.equal(engine.isKilled('disableLogs'), true)
       assert.equal(engine.isKilled('disableErrors'), false)
-      assert.equal(engine.isKilled('disableLogs'), false)
     })
   })
 })

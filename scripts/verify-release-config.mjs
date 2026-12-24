@@ -11,7 +11,6 @@ const EXPECTED_ROUTE_PATHS = Object.freeze({
     errors: '/api/v1/errors',
     metrics: '/api/v1/metrics',
     logs: '/api/v1/logs',
-    profiles: '/api/v1/profiles',
     events: '/api/v1/events',
     crons: '/api/v1/checkins',
 })

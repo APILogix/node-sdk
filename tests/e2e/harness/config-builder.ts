@@ -9,7 +9,6 @@ export const ALL_10_ROUTES: readonly TransportRouteName[] = [
   'errors',
   'metrics',
   'logs',
-  'profiles',
   'events',
   'crons',
 ] as const
@@ -38,8 +37,6 @@ export function createDefaultMockConfig(
             ? ('critical' as const)
             : route === 'traces' || route === 'requests' || route === 'spans' || route === 'crons'
             ? ('high' as const)
-            : route === 'profiles'
-            ? ('low' as const)
             : ('normal' as const),
       },
     ]),
@@ -59,7 +56,6 @@ export function createDefaultMockConfig(
       errors: true,
       metrics: true,
       logging: true,
-      profiling: true,
       crons: true,
       runtimeMetrics: false,
       eventLoopMonitoring: false,
@@ -71,7 +67,6 @@ export function createDefaultMockConfig(
       spans: 1.0,
       errors: 1.0,
       messages: 1.0,
-      profiles: 1.0,
       metrics: 1.0,
       logs: 1.0,
       events: 1.0,
@@ -128,14 +123,12 @@ export function createDefaultMockConfig(
       disableTracing: false,
       disableMetrics: false,
       disableTransport: false,
-      disableProfiling: false,
       disableErrors: false,
       disableLogs: false,
     },
     entitlements: {
       customSpans: true,
       customMetrics: true,
-      profiling: true,
       logging: true,
       crons: true,
       requestCapture: true,

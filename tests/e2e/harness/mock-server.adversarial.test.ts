@@ -332,7 +332,7 @@ describe('Adversarial & Boundary Verification: RemoteConfigMockServer & test-hel
 
   describe('Reactive ACK 202 Timing & Route-Targeted Signaling', () => {
     it('simulateConfigChange() arms exactly one 202 response across all routes', async () => {
-      server.simulateConfigChange({ features: { profiling: false } })
+      server.simulateConfigChange({ features: { crons: false } })
 
       // First call (traces) -> 202
       const res1 = await sendPost(`${server.url}/api/v1/traces`, { events: [] })
@@ -486,17 +486,16 @@ describe('Adversarial & Boundary Verification: RemoteConfigMockServer & test-hel
         'errors',
         'metrics',
         'logs',
-        'profiles',
         'events',
         'crons',
       ]
 
-      // Start 10 waiters concurrently
+      // Start parallel waiters concurrently
       const waiters = targetRoutes.map(route =>
         server.waitForRequests(route, { count: 1, timeoutMs: 2_000 }),
       )
 
-      // Asynchronously send one request to each of the 10 routes
+      // Asynchronously send one request to each active route
       setTimeout(async () => {
         for (const route of targetRoutes) {
           await sendPost(`${server.url}/api/v1/${route}`, { events: [{ routeId: route }] })
@@ -504,7 +503,7 @@ describe('Adversarial & Boundary Verification: RemoteConfigMockServer & test-hel
       }, 50)
 
       const allResults = await Promise.all(waiters)
-      assert.equal(allResults.length, 10)
+      assert.equal(allResults.length, targetRoutes.length)
       for (let i = 0; i < targetRoutes.length; i++) {
         assert.equal(allResults[i]?.length, 1)
         assert.equal(allResults[i]?.[0]?.route, targetRoutes[i])

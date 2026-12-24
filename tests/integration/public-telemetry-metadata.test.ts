@@ -15,9 +15,7 @@ import {
   incrementCounter,
   init,
   shutdown,
-  startProfile,
   startSpan,
-  stopProfile,
 } from '../../src/index.js'
 import { SDK_NAME, SDK_VERSION } from '../../src/constants/version.js'
 import { TEST_REMOTE_CONFIG as BAKED_IN_REMOTE_CONFIG } from '../fixtures/remote-config.js'
@@ -48,7 +46,6 @@ const ROUTE_PATHS = {
   requests: '/api/v1/requests',
   metrics: '/api/v1/metrics',
   logs: '/api/v1/logs',
-  profiles: '/api/v1/profiles',
   crons: '/api/v1/checkins',
 } as const
 
@@ -84,7 +81,6 @@ async function startMockBackend(): Promise<MockBackend> {
               errors: true,
               metrics: true,
               logging: true,
-              profiling: true,
               crons: true,
             },
             sampling: {
@@ -97,7 +93,6 @@ async function startMockBackend(): Promise<MockBackend> {
               events: 1,
               logs: 1,
               crons: 1,
-              profiles: 1,
               metrics: 1,
             },
             killswitches: { ...BAKED_IN_REMOTE_CONFIG.killswitches, disableTransport: false },
@@ -120,7 +115,6 @@ async function startMockBackend(): Promise<MockBackend> {
             meta: { generatedAt: new Date().toISOString(), generatedBy: 'public-telemetry-init-test' },
             entitlements: {
               ...BAKED_IN_REMOTE_CONFIG.entitlements,
-              profiling: true,
               customSpans: true,
               customMetrics: true,
               logging: true,
@@ -158,7 +152,6 @@ async function startMockBackend(): Promise<MockBackend> {
             errors: true,
             metrics: true,
             logging: true,
-            profiling: true,
             crons: true,
           },
           sampling: {
@@ -167,7 +160,6 @@ async function startMockBackend(): Promise<MockBackend> {
             spans: 1,
             requests: 1,
             errors: 1,
-            profiles: 1,
             metrics: 1,
           },
           killswitches: {
@@ -296,12 +288,6 @@ test('public telemetry adapters serialize authoritative application and SDK meta
     captureLog('info', 'integration log', { adapter: 'captureLog' })
     captureCronCheckIn('integration-cron', 'ok', { duration: 7, environment: 'integration' })
 
-    const profileId = deterministicProfileId()
-    assert.equal(await startProfile(profileId), true, 'manual CPU profile should start')
-    const workUntil = Date.now() + 10
-    while (Date.now() < workUntil) Math.sqrt(Date.now())
-    await stopProfile(profileId)
-
     const span = startSpan('integration-manual-span', { attributes: { adapter: 'startSpan' } })
     span.setStatus('ok')
     span.end()
@@ -343,7 +329,6 @@ test('public telemetry adapters serialize authoritative application and SDK meta
       request: '/api/v1/requests',
       metric: '/api/v1/metrics',
       log: '/api/v1/logs',
-      profile: '/api/v1/profiles',
       cron_checkin: '/api/v1/checkins',
       span: '/api/v1/spans',
       trace: '/api/v1/traces',

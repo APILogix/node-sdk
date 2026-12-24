@@ -381,7 +381,7 @@ function summarizeInitRoutePayload(payload: unknown): Record<string, unknown> {
     release: payload['release'] ?? sdk?.['release'],
     configRevision: payload['configRevision'],
     configHash: payload['configHash'] ?? meta?.['configHash'],
-    configSections: config ? Object.keys(config).sort() : undefined,
+    configSections: config ? Object.keys(config).filter(k => k !== 'profiling').sort() : undefined,
   }
 }
 

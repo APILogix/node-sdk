@@ -17,8 +17,9 @@ describe('F-02: Custom Event Routing and Fallback Policy', () => {
     assert.equal(registry.resolve({ type: 'request' } as SDKEvent).route, 'requests')
     assert.equal(registry.resolve({ type: 'metric' } as SDKEvent).route, 'metrics')
     assert.equal(registry.resolve({ type: 'log' } as SDKEvent).route, 'logs')
-    assert.equal(registry.resolve({ type: 'profile' } as SDKEvent).route, 'profiles')
     assert.equal(registry.resolve({ type: 'cron_checkin' } as SDKEvent).route, 'crons')
+    assert.equal(registry.isCanonicalType('profile'), false)
+    assert.equal(registry.resolve({ type: 'profile' } as any).route, 'events')
   })
 
   it('safely routes unrecognized custom event types to the events route', () => {

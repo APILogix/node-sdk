@@ -135,7 +135,6 @@ describe('PRODUCTION_INGEST_ORIGIN and release-config verification', () => {
       errors: { url: `${sampleOrigin}/api/v1/errors` },
       metrics: { url: `${sampleOrigin}/api/v1/metrics` },
       logs: { url: `${sampleOrigin}/api/v1/logs` },
-      profiles: { url: `${sampleOrigin}/api/v1/profiles` },
       events: { url: `${sampleOrigin}/api/v1/events` },
       crons: { url: `${sampleOrigin}/api/v1/checkins` },
     }
@@ -145,7 +144,7 @@ describe('PRODUCTION_INGEST_ORIGIN and release-config verification', () => {
         BACKEND_BASE_URL: sampleOrigin,
         DEFAULT_TRANSPORT_ROUTES: sampleRoutes,
       }),
-      { prodOrigin: sampleOrigin, routeCount: 9 },
+      { prodOrigin: sampleOrigin, routeCount: 8 },
     )
     assert.throws(() =>
       validateReleaseConfig("export const PRODUCTION_INGEST_ORIGIN = ''", {

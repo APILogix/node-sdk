@@ -319,7 +319,7 @@ describe('RemoteConfigMockServer — Empirical Stress & Adversarial Test Suite',
                 environment: `env-${i}`,
               },
               features: {
-                profiling: i % 2 === 0,
+                crons: i % 2 === 0,
               },
             },
           })
@@ -344,7 +344,7 @@ describe('RemoteConfigMockServer — Empirical Stress & Adversarial Test Suite',
           const body = JSON.parse(res.body)
           assert.equal(body.projectId, `isolated-project-${i}`)
           assert.equal(body.environment, `env-${i}`)
-          assert.equal(body.config.features.profiling, i % 2 === 0)
+          assert.equal(body.config.features.crons, i % 2 === 0)
           assert.equal(body.config.transport.routes.traces.url, `${servers[i]!.url}/api/v1/traces`)
         }
 
@@ -784,7 +784,7 @@ describe('RemoteConfigMockServer — Empirical Stress & Adversarial Test Suite',
         let ack200Count = 0
 
         // Arm config change
-        server.simulateConfigChange({ features: { profiling: false } })
+        server.simulateConfigChange({ features: { crons: false } })
 
         // Concurrently fire 50 requests
         const tasks = Array.from({ length: 50 }, (_, i) =>

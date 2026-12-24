@@ -7,7 +7,7 @@ import { HealthMonitor } from '../../src/transport/health-monitor.js'
 import type { SDKEvent } from '../../src/types/event.js'
 import type { EnterpriseRoute } from '../../src/transport/route-registry.js'
 
-const routes: EnterpriseRoute[] = ['errors', 'events', 'traces', 'spans', 'metrics', 'logs', 'profiles', 'crons', 'requests']
+const routes: EnterpriseRoute[] = ['errors', 'events', 'traces', 'spans', 'metrics', 'logs', 'crons', 'requests']
 const limits = Object.fromEntries(routes.map(route => [route, 2])) as Record<EnterpriseRoute, number>
 
 function createBatchManager(fetchImpl: typeof fetch) {

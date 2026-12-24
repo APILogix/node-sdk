@@ -360,7 +360,7 @@ describe('Simplified Remote Configuration (v3.2.0)', () => {
 
     const normalized = normalizeRemoteConfig(PROPOSED_REMOTE_CONFIG)
     assert.equal(normalized.features.tracing, true)
-    assert.equal(normalized.features.profiling, true)
+    assert.equal((normalized.features as any).profiling, undefined)
     assert.equal((normalized.features as any).sessionReplay, undefined)
     assert.equal((normalized.entitlements as any).sessionReplay, undefined)
   })

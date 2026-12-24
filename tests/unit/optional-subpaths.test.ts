@@ -5,9 +5,9 @@ import { createRequire } from 'node:module'
 import { it } from 'node:test'
 import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 
-it('keeps profiling, source-map, and source-context modules unloaded during default full init', async () => {
+it('keeps source-map and source-context modules unloaded during default full init', async () => {
   const config = structuredClone(TEST_REMOTE_CONFIG)
-  Object.assign(config.features, { tracing: true, requestCapture: false, errors: true, metrics: false, profiling: false })
+  Object.assign(config.features, { tracing: true, requestCapture: false, errors: true, metrics: false })
   Object.assign(config.sampling, { traces: 0.1, errors: 1, spans: 0 })
   const server = http.createServer((req, res) => {
     res.setHeader('Content-Type', 'application/json')
@@ -27,7 +27,7 @@ it('keeps profiling, source-map, and source-context modules unloaded during defa
     await sdk.shutdown()
     const loaded = Object.keys(req.cache)
     const heavyOptional = loaded.filter(k =>
-      /profiling-subsystem|source-map-resolver|source-context|source-map-js/.test(k)
+      /source-map-resolver|source-context|source-map-js/.test(k)
     )
     assert.deepEqual(heavyOptional, [])
   } finally {
@@ -38,14 +38,7 @@ it('keeps profiling, source-map, and source-context modules unloaded during defa
   }
 })
 
-it('exposes profiling and source-maps optional subpath entry points cleanly in ESM and CJS', async () => {
-  const profiling = await import('../../src/profiling.js')
-  assert.equal(typeof profiling.ProfilingSubsystem, 'function')
-  assert.equal(typeof profiling.startProfile, 'function')
-  assert.equal(typeof profiling.stopProfile, 'function')
-  assert.equal(typeof profiling.startHeapProfile, 'function')
-  assert.equal(typeof profiling.stopHeapProfile, 'function')
-
+it('exposes source-maps optional subpath entry point cleanly in ESM', async () => {
   const sourceMaps = await import('../../src/source-maps.js')
   assert.equal(typeof sourceMaps.sourceMapResolver, 'object')
   assert.equal(typeof sourceMaps.SourceMapResolver, 'function')

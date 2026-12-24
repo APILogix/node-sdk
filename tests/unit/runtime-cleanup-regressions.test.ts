@@ -34,7 +34,7 @@ function connectionManager(socketTimeoutMs = 3000, idleConnectionTimeoutMs = 250
   return new ConnectionManager({
     maxTotalConnections: 2,
     maxConnectionsPerRoute: { errors: 1, events: 1, traces: 1, spans: 1, metrics: 1,
-      logs: 1, profiles: 1, crons: 1, requests: 1 },
+      logs: 1, crons: 1, requests: 1 },
     connectionTimeoutMs: 100,
     socketTimeoutMs,
     connectionTTLMs,

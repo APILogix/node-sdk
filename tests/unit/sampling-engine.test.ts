@@ -17,7 +17,7 @@
 import { describe, it, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { SamplingEngine } from '../../src/core/sampling-engine.js'
-import { DEFAULT_FEATURES, DEFAULT_OFFLINE_QUEUE, DEFAULT_PROFILING, DEFAULT_SAMPLING } from '../../src/constants/defaults.js'
+import { DEFAULT_OFFLINE_QUEUE, DEFAULT_SAMPLING } from '../../src/constants/defaults.js'
 import type { SamplingConfig } from '../../src/types/config.js'
 
 const baseSamplingConfig: SamplingConfig = {
@@ -26,7 +26,6 @@ const baseSamplingConfig: SamplingConfig = {
   spans: 1.0,
   errors: 1.0,
   messages: 1.0,
-  profiles: 0.02,
   metrics: 1.0,
   logs: 1.0,
   events: 1.0,
@@ -57,8 +56,6 @@ describe('SamplingEngine', () => {
     assert.equal(DEFAULT_SAMPLING.requests, 0.1)
     assert.equal(DEFAULT_SAMPLING.spans, 0)
     assert.equal(DEFAULT_SAMPLING.errors, 1)
-    assert.equal(DEFAULT_FEATURES.profiling, false)
-    assert.equal(DEFAULT_PROFILING.enabled, false)
     assert.equal(DEFAULT_OFFLINE_QUEUE.enabled, false)
     const defaultEngine = SamplingEngine.initialize(DEFAULT_SAMPLING)
     assert.equal(defaultEngine.isAdaptive(), true)
@@ -195,7 +192,6 @@ describe('SamplingEngine', () => {
           spans: 1.0,
           errors: 1.0,
           messages: 1.0,
-          profiles: 0.02,
           metrics: 1.0,
           logs: 1.0,
           events: 1.0,

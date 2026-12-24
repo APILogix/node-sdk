@@ -25,7 +25,6 @@ const allFeaturesOff: FeaturesConfig = {
   errors: false,
   metrics: false,
   logging: false,
-  profiling: false,
   crons: false,
   runtimeMetrics: false,
   eventLoopMonitoring: false,
@@ -38,7 +37,6 @@ const allFeaturesOn: FeaturesConfig = {
   errors: true,
   metrics: true,
   logging: true,
-  profiling: true,
   crons: true,
   runtimeMetrics: true,
   eventLoopMonitoring: true,
@@ -147,16 +145,16 @@ describe('FeatureController', () => {
       let stopped = false
 
       await ctrl.register(
-        'profiling',
+        'crons',
         () => {},
         () => { stopped = true }
       )
 
       await ctrl.handleConfigChange({} as any, {
-        features: { ...allFeaturesOn, profiling: false },
+        features: { ...allFeaturesOn, crons: false },
       } as any)
 
-      assert.equal(ctrl.isEnabled('profiling'), false)
+      assert.equal(ctrl.isEnabled('crons'), false)
     })
   })
 })

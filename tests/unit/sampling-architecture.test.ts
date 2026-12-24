@@ -43,7 +43,6 @@ describe('P1: Sampling Decision Tree & Hybrid Sampling Contract', () => {
       spans: 1,
       errors: 1,
       messages: 1,
-      profiles: 1,
       metrics: 1,
       logs: 1,
       events: 1,

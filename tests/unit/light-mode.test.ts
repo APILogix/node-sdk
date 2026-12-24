@@ -11,7 +11,7 @@ import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 it('light mode delivers error and metric signals without installing OTel providers', async () => {
   const received: Array<{ type: string; metricName?: string }> = []
   const config = structuredClone(TEST_REMOTE_CONFIG)
-  Object.assign(config.features, { tracing: true, errors: true, metrics: true, profiling: true })
+  Object.assign(config.features, { tracing: true, errors: true, metrics: true })
   Object.assign(config.sampling, { errors: 1, metrics: 1 })
   const server = http.createServer(async (req, res) => {
     const chunks: Buffer[] = []

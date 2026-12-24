@@ -28,7 +28,6 @@ function config(base = 'https://collector.example.test'): TransportRemoteConfig 
       requests: { ...existing.routes.requests, url: `${base}/custom-requests` },
       metrics:  { ...existing.routes.metrics,  url: `${base}/custom-metrics` },
       logs:     { ...existing.routes.logs,     url: `${base}/custom-logs` },
-      profiles: { ...existing.routes.profiles, url: `${base}/custom-profiles` },
       crons:    { ...existing.routes.crons,    url: `${base}/custom-crons` },
     },
   }

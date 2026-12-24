@@ -12,7 +12,7 @@ import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 
 const TEST_BASE_URL = 'http://localhost:8000'
 
-const routes: EnterpriseRoute[] = ['errors', 'events', 'traces', 'spans', 'metrics', 'logs', 'profiles', 'crons', 'requests']
+const routes: EnterpriseRoute[] = ['errors', 'events', 'traces', 'spans', 'metrics', 'logs', 'crons', 'requests']
 const limits = Object.fromEntries(routes.map(route => [route, 2])) as Record<EnterpriseRoute, number>
 
 function event(id: string): SDKEvent {

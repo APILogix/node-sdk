@@ -17,8 +17,6 @@ for (const rel of [
     'dist/index.d.ts',
     'dist/light.js',
     'dist/light.d.ts',
-    'dist/profiling.js',
-    'dist/profiling.d.ts',
     'dist/source-maps.js',
     'dist/source-maps.d.ts',
     'dist/register.js',
@@ -35,7 +33,6 @@ for (const rel of [
 for (const rel of [
     'dist/cjs/index.js',
     'dist/cjs/light.js',
-    'dist/cjs/profiling.js',
     'dist/cjs/source-maps.js',
     'dist/cjs/register.js',
     'dist/cjs/internals.js',

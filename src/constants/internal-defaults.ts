@@ -43,24 +43,6 @@ export const LOGGING_DEFAULTS = Object.freeze({
 } as const)
 
 /**
- * Profiling defaults. The remote-config `features.profiling` boolean and
- * `killswitches.disableProfiling` are still authoritative for whether
- * profiling runs at all.
- */
-export const PROFILING_DEFAULTS = Object.freeze({
-  cpu: true,
-  heap: true,
-  /** Hard upper bound on a single profile duration. */
-  maxDurationMs: 30_000,
-  /** Continuous wall-clock profiling defaults */
-  continuous: false,
-  continuousIntervalMs: 60_000,
-  continuousSampleRateHz: 99,
-  sampleIntervalMicroseconds: 10_100,
-  coolingIntervalMs: 0,
-} as const)
-
-/**
  * Tracing internals. Anything that's not in the wire schema lives here.
  *
  * Note: `ignoredRoutes` / `ignoredMethods` are intentionally **not** in

@@ -23,7 +23,7 @@ import { CostGovernor } from '../../src/utils/cost-governor.js'
 import { getLogger, setLogger, type Logger } from '../../src/utils/logger.js'
 import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 
-const ALL_ROUTES: EnterpriseRoute[] = ['errors', 'events', 'traces', 'spans', 'metrics', 'logs', 'profiles', 'crons', 'requests']
+const ALL_ROUTES: EnterpriseRoute[] = ['errors', 'events', 'traces', 'spans', 'metrics', 'logs', 'crons', 'requests']
 const CONN_LIMITS = Object.fromEntries(ALL_ROUTES.map(r => [r, 4])) as Record<EnterpriseRoute, number>
 
 function makeTrace(id: string, pad = 0): SDKEvent {

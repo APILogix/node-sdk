@@ -24,7 +24,7 @@ function stubConfig(instrumentation: unknown) {
     ({ getConfig: () => fakeCfg } as unknown as ConfigManager)
   EntitlementGate.initialize({
     errors: true, tracing: true, requestCapture: true, logging: true, metrics: true,
-    profiling: true, crons: true, customSpans: true, customMetrics: true,
+    crons: true, customSpans: true, customMetrics: true,
   })
   return () => {
     ;(ConfigManager as unknown as { getInstance: typeof prevGetConfig }).getInstance = prevGetConfig

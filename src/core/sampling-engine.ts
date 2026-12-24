@@ -27,14 +27,13 @@ export type SamplingEventType =
   | 'spans'
   | 'errors'
   | 'messages'
-  | 'profiles'
   | 'metrics'
   | 'logs'
   | 'events'
   | 'crons'
 
 const SAMPLING_EVENT_TYPES = [
-  'traces', 'requests', 'spans', 'errors', 'messages', 'profiles',
+  'traces', 'requests', 'spans', 'errors', 'messages',
   'metrics', 'logs', 'events', 'crons',
 ] as const
 
@@ -128,10 +127,6 @@ export class SamplingEngine {
 
   shouldSampleMessage(messageId: string, route?: string): SamplingDecision {
     return this.decide(messageId, 'messages', route)
-  }
-
-  shouldSampleProfile(traceId: string, route?: string): SamplingDecision {
-    return this.decide(traceId, 'profiles', route)
   }
 
   shouldSampleMetric(metricId: string, route?: string): SamplingDecision {
