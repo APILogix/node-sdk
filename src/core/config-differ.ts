@@ -30,28 +30,16 @@ export function diffConfigs(
   const safeOld = (oldConfig ?? {}) as Record<string, unknown>
   const safeNew = (newConfig ?? {}) as Record<string, unknown>
 
-  // Strip removed profiling keys so ignored /v1/init fields never produce diffs or logs.
-  const oldFeatures = withoutKeys(safeOld['features'], ['profiling'])
-  const newFeatures = withoutKeys(safeNew['features'], ['profiling'])
-  const oldKillswitches = withoutKeys(safeOld['killswitches'], ['disableProfiling'])
-  const newKillswitches = withoutKeys(safeNew['killswitches'], ['disableProfiling'])
-  const oldEntitlements = withoutKeys(safeOld['entitlements'], ['profiling'])
-  const newEntitlements = withoutKeys(safeNew['entitlements'], ['profiling'])
-  const oldSampling = stripSamplingProfiles(safeOld['sampling'])
-  const newSampling = stripSamplingProfiles(safeNew['sampling'])
-  const oldTransport = stripTransportProfiles(safeOld['transport'])
-  const newTransport = stripTransportProfiles(safeNew['transport'])
-
-  // 1. Top-Level Section Equality Checks
+  // 1. Top-Level Section Equality Checks (ignoring removed profiling keys with zero allocations)
   const sdkChanged = !deepEqual(safeOld['sdk'], safeNew['sdk'])
-  const featuresChanged = !deepEqual(oldFeatures, newFeatures)
-  const killswitchesChanged = !deepEqual(oldKillswitches, newKillswitches)
-  const samplingChanged = !deepEqual(oldSampling, newSampling)
-  const transportChanged = !deepEqual(oldTransport, newTransport)
+  const featuresChanged = !deepEqualIgnoringKey(safeOld['features'], safeNew['features'], 'profiling')
+  const killswitchesChanged = !deepEqualIgnoringKey(safeOld['killswitches'], safeNew['killswitches'], 'disableProfiling')
+  const samplingChanged = !samplingEqual(safeOld['sampling'], safeNew['sampling'])
+  const transportChanged = !transportEqual(safeOld['transport'], safeNew['transport'])
   const privacyChanged = !deepEqual(safeOld['privacy'], safeNew['privacy'])
   const limitsChanged = !deepEqual(safeOld['limits'], safeNew['limits'])
   const instrumentationChanged = !deepEqual(safeOld['instrumentation'], safeNew['instrumentation'])
-  const entitlementsChanged = !deepEqual(oldEntitlements, newEntitlements)
+  const entitlementsChanged = !deepEqualIgnoringKey(safeOld['entitlements'], safeNew['entitlements'], 'profiling')
 
   // Optional subsystem sections
   const offlineQueueChanged = safeOld['offlineQueue'] !== undefined || safeNew['offlineQueue'] !== undefined
@@ -75,14 +63,14 @@ export function diffConfigs(
 
   // 2. Recursive Property Traversal across all relevant sections
   if (sdkChanged) collectChanges('sdk', safeOld['sdk'], safeNew['sdk'], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
-  if (featuresChanged) collectChanges('features', oldFeatures, newFeatures, changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
-  if (killswitchesChanged) collectChanges('killswitches', oldKillswitches, newKillswitches, changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
-  if (samplingChanged) collectChanges('sampling', oldSampling, newSampling, changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
-  if (transportChanged) collectChanges('transport', oldTransport, newTransport, changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
+  if (featuresChanged) collectChanges('features', safeOld['features'], safeNew['features'], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
+  if (killswitchesChanged) collectChanges('killswitches', safeOld['killswitches'], safeNew['killswitches'], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
+  if (samplingChanged) collectChanges('sampling', safeOld['sampling'], safeNew['sampling'], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
+  if (transportChanged) collectChanges('transport', safeOld['transport'], safeNew['transport'], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
   if (privacyChanged) collectChanges('privacy', safeOld['privacy'], safeNew['privacy'], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
   if (limitsChanged) collectChanges('limits', safeOld['limits'], safeNew['limits'], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
   if (instrumentationChanged) collectChanges('instrumentation', safeOld['instrumentation'], safeNew['instrumentation'], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
-  if (entitlementsChanged) collectChanges('entitlements', oldEntitlements, newEntitlements, changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
+  if (entitlementsChanged) collectChanges('entitlements', safeOld['entitlements'], safeNew['entitlements'], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
 
   if (offlineQueueChanged) collectChanges('offlineQueue', safeOld['offlineQueue'], safeNew['offlineQueue'], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
   if (errorsSectionChanged) collectChanges('errors', safeOld['errors'], safeNew['errors'], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
@@ -244,6 +232,7 @@ function collectChanges(
     } else {
       for (const key of keys) {
         const subPath = prefix ? `${prefix}.${key}` : key
+        if (isIgnoredProfilingPath(subPath)) continue
         collectChanges(subPath, undefined, newObj[key], changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
       }
     }
@@ -261,6 +250,7 @@ function collectChanges(
     } else {
       for (const key of keys) {
         const subPath = prefix ? `${prefix}.${key}` : key
+        if (isIgnoredProfilingPath(subPath)) continue
         collectChanges(subPath, oldObj[key], undefined, changes, fieldChanges, addedKeys, removedKeys, modifiedKeys)
       }
     }
@@ -296,6 +286,7 @@ function collectChanges(
 
   for (const key of allKeys) {
     const subPath = prefix ? `${prefix}.${key}` : key
+    if (isIgnoredProfilingPath(subPath)) continue
     const hasOld = Object.prototype.hasOwnProperty.call(oldObj, key)
     const hasNew = Object.prototype.hasOwnProperty.call(newObj, key)
 
@@ -341,47 +332,113 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function withoutKeys(value: unknown, keys: readonly string[]): unknown {
-  if (!isPlainRecord(value)) return value
-  let copy: Record<string, unknown> | undefined
-  for (const key of keys) {
-    if (key in value) {
-      if (!copy) copy = { ...value }
-      delete copy[key]
-    }
+function isIgnoredProfilingPath(path: string): boolean {
+  if (
+    path === 'features.profiling' ||
+    path === 'killswitches.disableProfiling' ||
+    path === 'entitlements.profiling' ||
+    path === 'sampling.profiles' ||
+    path === 'transport.routes.profiles' ||
+    path === 'transport.connections.maxConnectionsPerRoute.profiles'
+  ) {
+    return true
   }
-  return copy ?? value
+  return path.startsWith('sampling.routes.') && path.endsWith('.profiles')
 }
 
-function stripSamplingProfiles(value: unknown): unknown {
-  if (!isPlainRecord(value)) return value
-  const base = withoutKeys(value, ['profiles']) as Record<string, unknown>
-  const routes = base['routes']
-  if (!isPlainRecord(routes)) return base
-  let updatedRoutes: Record<string, unknown> | undefined
-  for (const [prefix, rates] of Object.entries(routes)) {
-    const cleaned = withoutKeys(rates, ['profiles'])
-    if (cleaned !== rates) {
-      if (!updatedRoutes) updatedRoutes = { ...routes }
-      updatedRoutes[prefix] = cleaned
-    }
+function deepEqualIgnoringKey(a: unknown, b: unknown, ignoredKey: string): boolean {
+  if (a === b) return true
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return deepEqual(a, b)
+  let countA = 0
+  for (const key in a) {
+    if (!Object.prototype.hasOwnProperty.call(a, key) || key === ignoredKey) continue
+    countA++
+    if (!Object.prototype.hasOwnProperty.call(b, key) || !deepEqual(a[key], b[key])) return false
   }
-  return updatedRoutes ? { ...base, routes: updatedRoutes } : base
+  let countB = 0
+  for (const key in b) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || key === ignoredKey) continue
+    countB++
+  }
+  return countA === countB
 }
 
-function stripTransportProfiles(value: unknown): unknown {
-  if (!isPlainRecord(value)) return value
-  let copy: Record<string, unknown> | undefined
-  const routes = withoutKeys(value['routes'], ['profiles'])
-  if (routes !== value['routes']) {
-    copy = { ...value, routes }
+function samplingRoutesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return deepEqual(a, b)
+  let countA = 0
+  for (const prefix in a) {
+    if (!Object.prototype.hasOwnProperty.call(a, prefix)) continue
+    countA++
+    if (!Object.prototype.hasOwnProperty.call(b, prefix) || !deepEqualIgnoringKey(a[prefix], b[prefix], 'profiles')) return false
   }
-  const connections = value['connections']
-  if (isPlainRecord(connections)) {
-    const perRoute = withoutKeys(connections['maxConnectionsPerRoute'], ['profiles'])
-    if (perRoute !== connections['maxConnectionsPerRoute']) {
-      copy = { ...(copy ?? value), connections: { ...connections, maxConnectionsPerRoute: perRoute } }
-    }
+  let countB = 0
+  for (const prefix in b) {
+    if (!Object.prototype.hasOwnProperty.call(b, prefix)) continue
+    countB++
   }
-  return copy ?? value
+  return countA === countB
+}
+
+function samplingEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return deepEqual(a, b)
+  let countA = 0
+  for (const key in a) {
+    if (!Object.prototype.hasOwnProperty.call(a, key) || key === 'profiles') continue
+    countA++
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false
+    const eq = key === 'routes' ? samplingRoutesEqual(a[key], b[key]) : deepEqual(a[key], b[key])
+    if (!eq) return false
+  }
+  let countB = 0
+  for (const key in b) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || key === 'profiles') continue
+    countB++
+  }
+  return countA === countB
+}
+
+function transportConnectionsEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return deepEqual(a, b)
+  let countA = 0
+  for (const key in a) {
+    if (!Object.prototype.hasOwnProperty.call(a, key)) continue
+    countA++
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false
+    const eq = key === 'maxConnectionsPerRoute'
+      ? deepEqualIgnoringKey(a[key], b[key], 'profiles')
+      : deepEqual(a[key], b[key])
+    if (!eq) return false
+  }
+  let countB = 0
+  for (const key in b) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) continue
+    countB++
+  }
+  return countA === countB
+}
+
+function transportEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return deepEqual(a, b)
+  let countA = 0
+  for (const key in a) {
+    if (!Object.prototype.hasOwnProperty.call(a, key)) continue
+    countA++
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false
+    const eq = key === 'routes'
+      ? deepEqualIgnoringKey(a[key], b[key], 'profiles')
+      : key === 'connections'
+        ? transportConnectionsEqual(a[key], b[key])
+        : deepEqual(a[key], b[key])
+    if (!eq) return false
+  }
+  let countB = 0
+  for (const key in b) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) continue
+    countB++
+  }
+  return countA === countB
 }
