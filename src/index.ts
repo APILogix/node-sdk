@@ -91,7 +91,6 @@ export type { CaptureLogLevel } from './capture/captureLog.js'
 export { startProfile, stopProfile, startHeapProfile, stopHeapProfile } from './capture/captureProfile.js'
 export { cpuMonitor } from './utils/cpu-monitor.js'
 export { StorageDetector } from './utils/storage-detector.js'
-export { gpuMonitor } from './utils/gpu-monitor.js'
 export { generateId, generateShortId, isValidUUID, isValidUUIDv7, extractTimestampFromUUIDv7 } from './utils/uuid.js'
 export {
   captureMetric,

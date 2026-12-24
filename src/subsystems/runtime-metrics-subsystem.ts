@@ -25,7 +25,6 @@
  *   - system.disk.total_bytes
  *   - system.disk.free_bytes
  *   - system.disk.used_percent
- *   - gpu.utilization, gpu.memory.used, gpu.memory.total, gpu.temperature (optional)
  *
  * Behavior:
  * - Active when remote config `features.runtimeMetrics = true`.
@@ -43,7 +42,6 @@ import type { RemoteConfigResponse, ConfigDiff } from '../types/config.js'
 import { KillswitchEngine } from '../core/killswitch-engine.js'
 import { cpuMonitor } from '../utils/cpu-monitor.js'
 import { StorageDetector } from '../utils/storage-detector.js'
-import { gpuMonitor } from '../utils/gpu-monitor.js'
 
 export const RUNTIME_METRIC_NAMES = {
   // Core V8 Memory
@@ -86,12 +84,6 @@ export const RUNTIME_METRIC_NAMES = {
   diskTotal: 'system.disk.total_bytes',
   diskFree: 'system.disk.free_bytes',
   diskUsedPercent: 'system.disk.used_percent',
-
-  // GPU Hardware Acceleration
-  gpuUtilization: 'gpu.utilization',
-  gpuMemoryUsed: 'gpu.memory.used',
-  gpuMemoryTotal: 'gpu.memory.total',
-  gpuTemperature: 'gpu.temperature',
 } as const
 
 export interface RuntimeMetricsOptions {
@@ -101,7 +93,6 @@ export interface RuntimeMetricsOptions {
   gcMonitoring?: boolean
   cpuMonitoring?: boolean
   storageMonitoring?: boolean
-  gpuMonitoring?: boolean
 }
 
 /**
@@ -138,7 +129,6 @@ export class RuntimeMetricsSubsystem {
   private gcMonitoring: boolean = true
   private cpuMonitoring: boolean = true
   private storageMonitoring: boolean = true
-  private gpuMonitoring: boolean = true
 
   private timer: NodeJS.Timeout | null = null
   private lagHistogram: IntervalHistogram | null = null
@@ -232,7 +222,6 @@ export class RuntimeMetricsSubsystem {
       if (options.gcMonitoring !== undefined) this.gcMonitoring = options.gcMonitoring
       if (options.cpuMonitoring !== undefined) this.cpuMonitoring = options.cpuMonitoring
       if (options.storageMonitoring !== undefined) this.storageMonitoring = options.storageMonitoring
-      if (options.gpuMonitoring !== undefined) this.gpuMonitoring = options.gpuMonitoring
     }
 
     if (!this.enabled) return
@@ -427,20 +416,6 @@ export class RuntimeMetricsSubsystem {
           setGauge(RUNTIME_METRIC_NAMES.diskFree, storage.freeBytes, undefined, 'bytes')
           setGauge(RUNTIME_METRIC_NAMES.diskUsedPercent, storage.usedPercent, undefined, 'percent')
         }
-      }
-
-      // ─── 7. GPU Acceleration ──────────────────────────────────────────────
-      if (this.gpuMonitoring) {
-        void gpuMonitor.sample().then((gpu) => {
-          if (gpu) {
-            setGauge(RUNTIME_METRIC_NAMES.gpuUtilization, gpu.averageUtilizationPercent, undefined, 'percent')
-            setGauge(RUNTIME_METRIC_NAMES.gpuMemoryUsed, gpu.totalMemoryUsedBytes, undefined, 'bytes')
-            setGauge(RUNTIME_METRIC_NAMES.gpuMemoryTotal, gpu.totalMemoryBytes, undefined, 'bytes')
-            if (gpu.devices.length > 0 && gpu.devices[0]?.temperatureCelsius !== undefined) {
-              setGauge(RUNTIME_METRIC_NAMES.gpuTemperature, gpu.devices[0].temperatureCelsius, undefined, 'celsius')
-            }
-          }
-        }).catch(() => {})
       }
     } catch (err) {
       getLogger().debug('RuntimeMetricsSubsystem collect error', { error: err })

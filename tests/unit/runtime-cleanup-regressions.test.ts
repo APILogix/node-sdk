@@ -278,7 +278,7 @@ it('P3 metrics stats distinguish accepted records from completed flushes', async
 it('P3 runtime metrics use public resource enumeration and preserve the GC high-water baseline', () => {
   const subsystem = RuntimeMetricsSubsystem.getInstance()
   subsystem.start({ gcMonitoring: false, eventLoopMonitoring: false, cpuMonitoring: false,
-    storageMonitoring: false, gpuMonitoring: false })
+    storageMonitoring: false })
   ;(subsystem as any).lastHeapUsedForGc = 100_000
   const realMemory = process.memoryUsage()
   let heapUsed = 20_000
