@@ -1,4 +1,4 @@
-import { ProfilingSubsystem } from '../subsystems/profiling-subsystem.js'
+import { runtimeModules } from '../core/runtime-modules.js'
 import { client } from '../core/client.js'
 import { EntitlementGate } from '../core/entitlement-gate.js'
 import { SamplingEngine } from '../core/sampling-engine.js'
@@ -18,7 +18,7 @@ import { SamplingEngine } from '../core/sampling-engine.js'
 export async function startProfile(profileId: string): Promise<boolean> {
   if (!EntitlementGate.isAllowed('profiling')) return false
   if (!client.initialized) return false
-  const subsystem = ProfilingSubsystem.getInstance()
+  const subsystem = runtimeModules.profiling?.getInstance()
   if (!subsystem) return false
 
   // Deterministic sampling for manual profiles. The backend can throttle
@@ -44,7 +44,7 @@ export async function startProfile(profileId: string): Promise<boolean> {
 export async function stopProfile(profileId: string): Promise<void> {
   if (!EntitlementGate.isAllowed('profiling')) return
   if (!client.initialized) return
-  const subsystem = ProfilingSubsystem.getInstance()
+  const subsystem = runtimeModules.profiling?.getInstance()
   if (!subsystem) return
 
   return subsystem.stopCpuProfile(profileId)
@@ -60,7 +60,7 @@ export async function stopProfile(profileId: string): Promise<void> {
 export async function startHeapProfile(profileId: string): Promise<boolean> {
   if (!EntitlementGate.isAllowed('profiling')) return false
   if (!client.initialized) return false
-  const subsystem = ProfilingSubsystem.getInstance()
+  const subsystem = runtimeModules.profiling?.getInstance()
   if (!subsystem) return false
 
   const samplingEngine = SamplingEngine.getInstance()
@@ -80,7 +80,7 @@ export async function startHeapProfile(profileId: string): Promise<boolean> {
 export async function stopHeapProfile(profileId: string): Promise<void> {
   if (!EntitlementGate.isAllowed('profiling')) return
   if (!client.initialized) return
-  const subsystem = ProfilingSubsystem.getInstance()
+  const subsystem = runtimeModules.profiling?.getInstance()
   if (!subsystem) return
 
   return subsystem.stopHeapProfile(profileId)

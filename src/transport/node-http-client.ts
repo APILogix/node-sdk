@@ -1,7 +1,6 @@
 import http from 'node:http'
 import https from 'node:https'
-import { context as otelContext } from '@opentelemetry/api'
-import { suppressTracing } from '@opentelemetry/core'
+import { withTracingSuppressed } from '../utils/otel-suppress.js'
 
 const MAX_RESPONSE_BODY_BYTES = 256 * 1024
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304])
@@ -201,7 +200,7 @@ export function sendNodeHttpRequest(
   timeoutMs: number,
 ): Promise<Response> {
   const parsed = new URL(url)
-  return otelContext.with(suppressTracing(otelContext.active()), async () => {
+  return withTracingSuppressed(async () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const { response } = await executeOnce(parsed, init, agents, timeoutMs)

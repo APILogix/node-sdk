@@ -96,6 +96,9 @@ for (const file of emitted) {
 const count = emitted.length
 const entryOk =
     fs.existsSync(path.join(outdir, 'index.js')) &&
+    fs.existsSync(path.join(outdir, 'light.js')) &&
+    fs.existsSync(path.join(outdir, 'profiling.js')) &&
+    fs.existsSync(path.join(outdir, 'source-maps.js')) &&
     fs.existsSync(path.join(outdir, 'register.js')) &&
     fs.existsSync(path.join(outdir, 'internals.js')) &&
     fs.existsSync(path.join(outdir, 'transport', 'serialization-worker.js'))

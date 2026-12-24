@@ -30,6 +30,7 @@ import { resolve, dirname, join, relative, isAbsolute, sep } from 'path'
 import type { SourceMapConsumer, RawSourceMap } from 'source-map-js'
 import { getLogger } from '../utils/logger.js'
 import type { StackFrame } from '../types/event.js'
+import { runtimeModules } from '../core/runtime-modules.js'
 import { isTrustedSourceContextFile } from './source-context.js'
 
 interface MappedLocation {
@@ -619,6 +620,11 @@ class SourceMapResolver {
 }
 
 export const sourceMapResolver = new SourceMapResolver()
+runtimeModules.sourceMap = {
+  isInitialized: () => sourceMapResolver.getStats().initialized,
+  resolveStackFrames: frames => sourceMapResolver.resolveStackFrames(frames),
+  reset: () => sourceMapResolver.reset(),
+}
 export { SourceMapResolver }
 export type { SourceMapResolverOptions }
 export type { SourceMapNetworkDependencies }

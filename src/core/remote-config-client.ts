@@ -1,5 +1,4 @@
-import { context } from '@opentelemetry/api'
-import { suppressTracing } from '@opentelemetry/core'
+import { withTracingSuppressed } from '../utils/otel-suppress.js'
 import { BACKEND_BASE_URL, logMissingIngestOriginOnce, resolveApiBaseUrl } from '../constants/defaults.js'
 export { BACKEND_BASE_URL }
 import type { RemoteConfigResponse } from '../types/config.js'
@@ -284,7 +283,7 @@ export class RemoteConfigClient {
           }
         : (this.hasCustomFetch ? this.fetchImpl : currentGlobalFetch)
       const dispatcher = !useNodeHttp ? getProxyDispatcher(url) : undefined
-      const response = await Promise.race([deadline, context.with(suppressTracing(context.active()), () => {
+      const response = await Promise.race([deadline, withTracingSuppressed(() => {
         const request = {
           method: 'POST',
           headers: {

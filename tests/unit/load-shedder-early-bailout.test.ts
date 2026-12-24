@@ -74,6 +74,18 @@ describe('Item K (#15): early pre-allocation load shedding under pressure', () =
     }
   })
 
+  it('rejects completed healthy requests before payload work and preserves error groups', () => {
+    const healthy = new LoadShedder(() => 'HEALTHY')
+    assert.equal(healthy.shouldShedCompletedRequest(200, () => { throw new Error('unexpected lookup') }), false)
+    const critical = new LoadShedder(() => 'CRITICAL')
+    const group = Array.from({ length: 100 }, (_, index) => `request-${index}`)
+      .find(id => new LoadShedder(() => 'CRITICAL').shouldShedEarlySpan(id))!
+    assert.ok(group)
+    assert.equal(critical.shouldShedCompletedRequest(200, () => group), true)
+    assert.equal(critical.shouldShedCompletedRequest(500, () => group), false)
+    assert.equal(critical.shouldShedCompletedRequest(200, () => group), false)
+  })
+
   it('transitions AdaptivePressureMonitor to CRITICAL when p99 event-loop lag reaches overload threshold (>=150 ms)', () => {
     const monitor = new AdaptivePressureMonitor({
       runtimeMetrics: false,

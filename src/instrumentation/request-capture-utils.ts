@@ -17,14 +17,14 @@
  * (b) consistent shape for what we do capture.
  */
 
-import { isSpanContextValid, trace } from '@opentelemetry/api'
+import { trace } from '@opentelemetry/api'
 import { ConfigManager } from '../core/config-manager.js'
 import { FeatureController } from '../core/feature-controller.js'
 import { KillswitchEngine } from '../core/killswitch-engine.js'
 import { SamplingEngine } from '../core/sampling-engine.js'
 import { EntitlementGate } from '../core/entitlement-gate.js'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
-import { extractTraceContext } from '../tracing/context-propagation.js'
+import { extractTraceContext, isValidTraceContextIds } from '../tracing/context-propagation.js'
 import { sha256 } from '../utils/hash.js'
 import { getLogger } from '../utils/logger.js'
 import { safeJsonStringify } from '../utils/safe-json.js'
@@ -48,6 +48,8 @@ export interface CaptureGateInput {
   readonly localIgnorePaths?: readonly (string | RegExp)[] | undefined
   /** Framework-level ignored methods (strings, case-insensitive). */
   readonly localIgnoreMethods?: readonly string[] | undefined
+  /** Set when caller already ran matchesIgnoredPath(path, localIgnorePaths). */
+  readonly ignorePathChecked?: boolean | undefined
 }
 
 export interface CaptureGateDecision {
@@ -93,11 +95,11 @@ export function resolveTraceIdForSampling(
   activeSpan?: { spanContext(): { traceId: string; spanId: string; traceFlags: number } },
 ): string | undefined {
   const spanCtx = activeSpan?.spanContext?.()
-  if (spanCtx && isSpanContextValid(spanCtx)) return spanCtx.traceId
+  if (spanCtx && isValidTraceContextIds(spanCtx)) return spanCtx.traceId
   try {
     const extracted = extractTraceContext(headers)
     const extCtx = extracted ? trace.getSpanContext(extracted) : undefined
-    if (extCtx && isSpanContextValid(extCtx)) return extCtx.traceId
+    if (extCtx && isValidTraceContextIds(extCtx)) return extCtx.traceId
   } catch {
     // Fail-open: callers fall back to requestId.
   }
@@ -108,7 +110,7 @@ export function evaluateCaptureGate(input: CaptureGateInput): CaptureGateDecisio
   const method = (input.method || '').toUpperCase()
 
   // 1. Local ignores (cheapest — set at middleware registration time).
-  if (matchesIgnoredPath(input.path, input.localIgnorePaths)) {
+  if (!input.ignorePathChecked && matchesIgnoredPath(input.path, input.localIgnorePaths)) {
     return denied('local_ignore_path')
   }
   if (input.localIgnoreMethods && input.localIgnoreMethods.some(m => m.toUpperCase() === method)) {
@@ -148,8 +150,12 @@ export function evaluateCaptureGate(input: CaptureGateInput): CaptureGateDecisio
   // 4. A request adapter must never invent privacy policy. Middleware is
   // registered only after initialization, but fail closed if lifecycle races
   // make the active snapshot temporarily unavailable.
-  const privacy = getPrivacyPolicy()
-  if (!privacy) return denied('config_unavailable')
+  let privacy: ReturnType<ConfigManager['getConfig']>['privacy']
+  try {
+    privacy = ConfigManager.getInstance().getConfig().privacy
+  } catch {
+    return denied('config_unavailable')
+  }
 
   // 5. Tenant admission is performed atomically by the canonical event
   // pipeline so manual and automatic request capture share one quota.
@@ -179,7 +185,7 @@ export function evaluateCaptureGate(input: CaptureGateInput): CaptureGateDecisio
     allowBody: privacy.capture.body,
     allowResponse: privacy.capture.response,
     allowCookies: privacy.capture.cookies,
-    maskIp: privacy.maskIp,
+    maskIp: privacy.piiDetection.maskIPs,
     sampledRate,
   }
 }
@@ -394,33 +400,25 @@ export function matchesIgnoredPath(
 
 // ─── Internal helpers ───────────────────────────────────────────────────────
 
-function denied(reason: string): CaptureGateDecision {
-  return {
-    capture: false,
-    reason,
-    allowHeaders: false,
-    allowQuery: false,
-    allowBody: false,
-    allowResponse: false,
-    allowCookies: false,
-    maskIp: true,
-    sampledRate: 0,
-  }
-}
+const DENIED_CACHE = new Map<string, CaptureGateDecision>()
 
-function getPrivacyPolicy(): {
-  capture: { headers: boolean; body: boolean; response: boolean; query: boolean; cookies: boolean }
-  maskIp: boolean
-} | null {
-  try {
-    const privacy = ConfigManager.getInstance().getConfig().privacy
-    return {
-      capture: privacy.capture,
-      maskIp: privacy.piiDetection.maskIPs,
-    }
-  } catch {
-    return null
+function denied(reason: string): CaptureGateDecision {
+  let cached = DENIED_CACHE.get(reason)
+  if (!cached) {
+    cached = Object.freeze({
+      capture: false,
+      reason,
+      allowHeaders: false,
+      allowQuery: false,
+      allowBody: false,
+      allowResponse: false,
+      allowCookies: false,
+      maskIp: true,
+      sampledRate: 0,
+    })
+    if (DENIED_CACHE.size < 64) DENIED_CACHE.set(reason, cached)
   }
+  return cached
 }
 
 function computeBodySize(rawBody: unknown): number | undefined {

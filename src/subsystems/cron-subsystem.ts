@@ -18,9 +18,9 @@
 import type { ConfigDiff, RemoteConfigResponse, CronsConfig } from '../types/config.js'
 import type { CronCheckInEvent, EventMetadata } from '../types/event.js'
 import { getLogger } from '../utils/logger.js'
-import { context } from '@opentelemetry/api'
-import { suppressTracing } from '@opentelemetry/core'
+import { withTracingSuppressed } from '../utils/otel-suppress.js'
 import { EntitlementGate } from '../core/entitlement-gate.js'
+import { runtimeModules } from '../core/runtime-modules.js'
 
 type CronEmitter = (event: CronCheckInEvent) => void
 
@@ -94,7 +94,7 @@ export class CronSubsystem {
       }
 
       const timeoutHandle = setTimeout(() => {
-        context.with(suppressTracing(context.active()), () => {
+        withTracingSuppressed(() => {
           if (!EntitlementGate.isAllowed('crons')) {
             this.inFlight.delete(monitorSlug)
             return
@@ -203,4 +203,9 @@ export class CronSubsystem {
       CronSubsystem.instance.destroy()
     }
   }
+}
+
+runtimeModules.cron = {
+  getInstance: () => CronSubsystem.getInstance(),
+  reset: () => CronSubsystem.reset(),
 }

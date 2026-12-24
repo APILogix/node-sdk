@@ -30,6 +30,7 @@ import { getLogger } from '../utils/logger.js'
 import { generateId } from '../utils/uuid.js'
 import { extractTraceContext } from '../tracing/context-propagation.js'
 import { getTraceAggregator } from '../tracing/trace-aggregator.js'
+import { loadShedder } from '../transport/load-shedder.js'
 import {
   captureBodySnapshot,
   evaluateCaptureGate,
@@ -557,6 +558,9 @@ function captureFastifyCompletion(
       getLogger().error('Failed to end Fastify server span', { error: endErr })
     }
   }
+
+  if (loadShedder.shouldShedCompletedRequest(statusCode,
+    () => currentActiveSpan?.spanContext().traceId || state.store.traceId || state.requestId)) return
 
   // SEC-05: Defer heavy body snapshotting, PII scrubbing, and captureRequest
   // via setImmediate so the HTTP response cycle returns instantly to the event loop.

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { context } from '@opentelemetry/api'
-import { suppressTracing } from '@opentelemetry/core'
+import { withTracingSuppressed } from '../utils/otel-suppress.js'
+import { runtimeModules } from './runtime-modules.js'
 import type { RemoteConfigResponse, SDKInitOptions } from '../types/config.js'
 import { sdkInitOptionsSchema } from '../types/config.js'
 import { client } from './client.js'
@@ -30,20 +30,9 @@ import { quotaController } from './quota-controller.js'
 import { costGovernor } from '../utils/cost-governor.js'
 import { cardinalityGovernor } from '../utils/cardinality-governor.js'
 import { TRACING_DEFAULTS } from '../constants/internal-defaults.js'
-import { initTracer, shutdownTracer } from '../tracing/tracer.js'
-import {
-  registerAutoInstrumentations,
-  prepareBootstrap,
-  registerBootstrapAutoInstrumentations,
-  resetAutoInstrumentations,
-  waitForPendingInstrumentations,
-} from '../instrumentation/auto-instrument.js'
 import { setupGlobalErrorHandlers, resetGlobalErrorHandlers } from '../instrumentation/global-errors.js'
-import { otelMetrics } from '../metrics/otel-adapter.js'
 import { metricsRegistry } from '../metrics/registry.js'
 import { LoggingSubsystem } from '../subsystems/logging-subsystem.js'
-import { ProfilingSubsystem } from '../subsystems/profiling-subsystem.js'
-import { CronSubsystem } from '../subsystems/cron-subsystem.js'
 import { RuntimeMetricsSubsystem } from '../subsystems/runtime-metrics-subsystem.js'
 import { getSessionManager, resetSessionManager } from '../session/session-manager.js'
 import { processEvent } from './event-pipeline.js'
@@ -51,7 +40,6 @@ import { eventQueue } from '../transport/queue.js'
 import { persistentStorage } from '../storage/persistent-storage.js'
 import { persistenceGovernor } from '../storage/persistence-governor.js'
 import { initializePlugins } from '../plugins/index.js'
-import { sourceMapResolver } from '../processors/source-map-resolver.js'
 import { slowRequestDetector } from '../processors/slow-request-detector.js'
 import { errorDeduplicator } from '../processors/deduplicator.js'
 import { detectResourcesAsync, type ResourceAttributes } from '../utils/resource-detector.js'
@@ -71,6 +59,32 @@ export function resolveActivateTimeoutMs(value?: number): number {
 
 const ACTIVATE_TIMEOUT_SENTINEL = Symbol('lynktrace.activateTimeout')
 
+type FullRuntimeModules = {
+  tracer: typeof import('../tracing/tracer.js')
+  autoInstrument: typeof import('../instrumentation/auto-instrument.js')
+  otelMetricsMod: typeof import('../metrics/otel-adapter.js')
+}
+let loadedFullModules: FullRuntimeModules | null = null
+let fullModulesPromise: Promise<FullRuntimeModules> | null = null
+
+function loadFullModules(): Promise<FullRuntimeModules> {
+  if (loadedFullModules) return Promise.resolve(loadedFullModules)
+  if (!fullModulesPromise) {
+    fullModulesPromise = Promise.all([
+      import('../tracing/tracer.js'),
+      import('../instrumentation/auto-instrument.js'),
+      import('../metrics/otel-adapter.js'),
+    ]).then(([tracer, autoInstrument, otelMetricsMod]) => {
+      loadedFullModules = { tracer, autoInstrument, otelMetricsMod }
+      return loadedFullModules
+    }).catch(err => {
+      fullModulesPromise = null
+      throw err
+    })
+  }
+  return fullModulesPromise
+}
+
 function disableTelemetryAfterActivationTimeout(
   expectedManager?: ConfigManager,
   expectedOptions?: SDKInitOptions,
@@ -89,11 +103,11 @@ function disableTelemetryAfterActivationTimeout(
   try { errorDeduplicator.stop() } catch {}
   try { metricsRegistry.stop() } catch {}
   try { adaptivePressure.stop() } catch {}
-  try { CronSubsystem.reset() } catch {}
-  try { ProfilingSubsystem.reset() } catch {}
+  try { runtimeModules.cron?.reset() } catch {}
+  try { runtimeModules.profiling?.reset() } catch {}
   try { LoggingSubsystem.reset() } catch {}
   try { resetGlobalErrorHandlers() } catch {}
-  try { resetAutoInstrumentations() } catch {}
+  try { runtimeModules.autoInstrument?.resetAutoInstrumentations() } catch {}
   try { resetSignalHandlers() } catch {}
   try { resetBeforeExitFlushHandler() } catch {}
   // Do not await resets that might themselves block on a stuck component;
@@ -194,7 +208,7 @@ export async function init(options?: string | Partial<SDKInitOptions> | Record<s
     } else {
       logger.error('SDK disabled: invalid telemetry init options')
     }
-    resetAutoInstrumentations()
+    runtimeModules.autoInstrument?.resetAutoInstrumentations()
     eventQueue.drainAll()
     await enterDormantState(validationError, normalizedOptions)
     if (client.getState() !== 'stopping' && client.getState() !== 'stopped') {
@@ -263,9 +277,13 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
     try { client.setDisabledReason('disabled: missing-origin') } catch {}
     return undefined
   }
-  const coldBootstrap = await prepareBootstrap(stopped)
-  if (stopped()) return undefined
-  registerBootstrapAutoInstrumentations()
+  let coldBootstrap = false
+  if (options.mode !== 'light') {
+    const { autoInstrument } = await loadFullModules()
+    coldBootstrap = await autoInstrument.prepareBootstrap(stopped)
+    if (stopped()) return undefined
+    autoInstrument.registerBootstrapAutoInstrumentations()
+  }
   // The first fetch can synchronously load Node's HTTP client. Let timers
   // and pending application I/O run after installing the cold hooks.
   if (coldBootstrap) {
@@ -464,6 +482,7 @@ export async function activateSDK(
     }
 
     if (options.sourceMaps) {
+      const { sourceMapResolver } = await import('../processors/source-map-resolver.js')
       sourceMapResolver.configure({
         sourceMapPaths: options.sourceMaps.paths ? [...options.sourceMaps.paths] : [],
         allowRemoteSourceMaps: options.sourceMaps.allowRemote ?? false,
@@ -483,32 +502,36 @@ export async function activateSDK(
     const payloadScrubberPromise = configurePayloadScrubber(config)
     void payloadScrubberPromise.catch(() => {})
 
-    const resources = await context.with(suppressTracing(context.active()), () =>
+    const isLight = options.mode === 'light'
+    const fullMods = isLight ? null : await loadFullModules()
+    const resources = await withTracingSuppressed(() =>
       detectResourcesAsync(client.metadata.sdkVersion, undefined, {
         enabled: options.resourceDetection?.cloudMetadata !== false && !client.resource?.['cloud.region'],
         timeoutMs: options.resourceDetection?.timeoutMs ?? 300,
+        useOtelResources: !isLight,
       }),
     )
     if (cancelled()) return undefined
     client.setDetectedResource(sanitizeResourceAttributes(resources))
 
     const startTracing = async (): Promise<void> => {
-      if (cancelled()) return
+      if (cancelled() || !fullMods) return
       const active = manager.getConfig()
       if (active.killswitches.disableTracing) return
-      initTracer(active, (client.resource ?? resources) as ResourceAttributes)
-      registerAutoInstrumentations()
-      await waitForPendingInstrumentations()
+      fullMods.tracer.initTracer(active, (client.resource ?? resources) as ResourceAttributes, options.tailSampling !== false, options.otlpTraces)
+      fullMods.autoInstrument.registerAutoInstrumentations()
+      await fullMods.autoInstrument.waitForPendingInstrumentations()
       if (cancelled() && ownsSingleton()) {
         await stopTracing()
       }
     }
     const stopTracing = async (): Promise<void> => {
-      await shutdownTracer()
-      resetAutoInstrumentations()
+      if (!fullMods) return
+      await fullMods.tracer.shutdownTracer()
+      fullMods.autoInstrument.resetAutoInstrumentations()
     }
 
-    await featureController.register('tracing', startTracing, stopTracing)
+    if (options.mode !== 'light') await featureController.register('tracing', startTracing, stopTracing)
     if (cancelled()) return undefined
     killswitchEngine.registerSubsystem('disableTracing', {
       shutdown: stopTracing,
@@ -518,10 +541,10 @@ export async function activateSDK(
     })
 
     const startMetrics = (): void => {
-      if (cancelled()) return
+      if (cancelled() || !fullMods) return
       const active = manager.getConfig()
       if (active.killswitches.disableMetrics) return
-      otelMetrics.init(
+      fullMods.otelMetricsMod.otelMetrics.init(
         {
           service: active.sdk.service ?? active.sdk.projectId,
           environment: client.metadata.environment,
@@ -531,6 +554,7 @@ export async function activateSDK(
           maxHistogramBuckets: 160,
           percentiles: [50, 75, 90, 95, 99],
           cardinalityLimit: active.metrics?.cardinalityLimit ?? 2_000,
+          otlp: options.otlpMetrics,
         },
         (client.resource ?? resources) as ResourceAttributes,
       )
@@ -538,7 +562,7 @@ export async function activateSDK(
     RuntimeMetricsSubsystem.getInstance().configure(config)
     const stopMetrics = async (): Promise<void> => {
       RuntimeMetricsSubsystem.getInstance().stop()
-      await otelMetrics.shutdown()
+      if (fullMods) await fullMods.otelMetricsMod.otelMetrics.shutdown()
     }
     await featureController.register('metrics', startMetrics, stopMetrics)
     if (cancelled()) return undefined
@@ -566,19 +590,41 @@ export async function activateSDK(
       },
     })
 
+    let otlpLogPipeline: import('../logs/otlp-log-processor.js').OtlpLogPipeline | null = null
     await featureController.register(
       'logging',
-      () => {
+      async () => {
         if (cancelled()) return
         const active = manager.getConfig()
+        if (!isLight && options.otlpLogs && !otlpLogPipeline) {
+          const { createOtlpLogPipeline } = await import('../logs/otlp-log-processor.js')
+          if (cancelled()) return
+          const baseAttrs: Record<string, string | number | boolean> = {
+            'service.name': active.sdk.service ?? active.sdk.projectId,
+            'service.version': client.metadata.release,
+            'deployment.environment.name': client.metadata.environment,
+          }
+          const rawRes = (client.resource ?? resources) as Record<string, unknown>
+          for (const [k, v] of Object.entries(rawRes)) {
+            if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') baseAttrs[k] = v
+          }
+          otlpLogPipeline = createOtlpLogPipeline(options.otlpLogs, baseAttrs)
+        }
         const subsystem = LoggingSubsystem.initialize(
           active,
-          event => { processEvent(event) },
+          otlpLogPipeline ? event => { otlpLogPipeline?.emit(event) } : event => { processEvent(event) },
           client.metadata,
         )
         if (!killswitchEngine.isKilled('disableLogs') && EntitlementGate.isAllowed('logging')) subsystem.start()
       },
-      () => LoggingSubsystem.reset(),
+      async () => {
+        LoggingSubsystem.reset()
+        if (otlpLogPipeline) {
+          const current = otlpLogPipeline
+          otlpLogPipeline = null
+          await current.shutdown()
+        }
+      },
     )
     if (cancelled()) return undefined
     killswitchEngine.registerSubsystem('disableLogs', {
@@ -588,11 +634,13 @@ export async function activateSDK(
       },
     })
 
-    await featureController.register(
+    if (fullMods) await featureController.register(
       'profiling',
       async () => {
         if (cancelled()) return
         const active = manager.getConfig()
+        const { ProfilingSubsystem } = await import('../subsystems/profiling-subsystem.js')
+        if (cancelled()) return
         const subsystem = ProfilingSubsystem.initialize(
           active,
           event => { processEvent(event) },
@@ -608,26 +656,25 @@ export async function activateSDK(
           }
         }
       },
-      async () => {
-        await ProfilingSubsystem.getInstance()?.stop()
-        ProfilingSubsystem.reset()
-      },
+      async () => { await runtimeModules.profiling?.stopAndReset() },
     )
     if (cancelled()) return undefined
     killswitchEngine.registerSubsystem('disableProfiling', {
-      shutdown: async () => { await ProfilingSubsystem.getInstance()?.stop() },
+      shutdown: async () => { await runtimeModules.profiling?.getInstance()?.stop() },
       startup: async () => {
-        if (EntitlementGate.isAllowed('profiling')) await ProfilingSubsystem.getInstance()?.start()
+        if (EntitlementGate.isAllowed('profiling')) await runtimeModules.profiling?.getInstance()?.start()
       },
     })
 
     await featureController.register(
       'crons',
-      () => {
+      async () => {
+        if (cancelled()) return
+        const { CronSubsystem } = await import('../subsystems/cron-subsystem.js')
         if (cancelled()) return
         CronSubsystem.initialize(event => { processEvent(event) }, client.metadata, manager.getConfig().crons)
       },
-      () => CronSubsystem.reset(),
+      () => runtimeModules.cron?.reset(),
     )
 
     if (cancelled()) return undefined
@@ -635,8 +682,8 @@ export async function activateSDK(
       identity: async ({ previous, current }) => {
         client.applyRemoteIdentity(current)
         LoggingSubsystem.getInstance()?.updateMetadata(client.metadata)
-        ProfilingSubsystem.getInstance()?.updateMetadata(client.metadata)
-        CronSubsystem.getInstance()?.updateMetadata(client.metadata)
+        runtimeModules.profiling?.getInstance()?.updateMetadata(client.metadata)
+        runtimeModules.cron?.getInstance()?.updateMetadata(client.metadata)
         // OTel Resource identity is immutable. Restart only providers that
         // remained active; feature/killswitch transitions own starts/stops.
         if (previous.features.tracing && current.features.tracing
@@ -685,6 +732,7 @@ export async function activateSDK(
         await transportRouter.handleConfigChange(diff, current)
       },
       instrumentation: ({ diff, previous, current }) => {
+        if (options.mode === 'light') return
         const tracingLifecycleChanged = diff.sdkChanged
           || diff.changes.has('features.tracing')
           || diff.changes.has('killswitches.disableTracing')
@@ -692,20 +740,20 @@ export async function activateSDK(
           || diff.changes.has('entitlements.customSpans')
         // A lifecycle transition starts/stops instrumentation from the new
         // snapshot. Rebuild only when tracing remained active throughout.
-        if (!tracingLifecycleChanged
+        if (fullMods && !tracingLifecycleChanged
           && previous.features.tracing && current.features.tracing
           && !killswitchEngine.isKilled('disableTracing')) {
-          resetAutoInstrumentations()
-          registerAutoInstrumentations()
+          fullMods.autoInstrument.resetAutoInstrumentations()
+          fullMods.autoInstrument.registerAutoInstrumentations()
         }
       },
       entitlements: async ({ diff, current }) => {
         await entitlementGate.handleConfigChange(diff, current)
 
-        if ((diff.changes.has('entitlements.tracing') || diff.changes.has('entitlements.customSpans'))
+        if (fullMods && (diff.changes.has('entitlements.tracing') || diff.changes.has('entitlements.customSpans'))
           && current.features.tracing && !current.killswitches.disableTracing) {
-          resetAutoInstrumentations()
-          registerAutoInstrumentations()
+          fullMods.autoInstrument.resetAutoInstrumentations()
+          fullMods.autoInstrument.registerAutoInstrumentations()
         }
 
         if (diff.changes.has('entitlements.logging')) {
@@ -716,10 +764,10 @@ export async function activateSDK(
           }
         }
 
-        if (diff.changes.has('entitlements.profiling')
+        if (fullMods && diff.changes.has('entitlements.profiling')
           && current.entitlements.profiling && current.features.profiling
           && !current.killswitches.disableProfiling) {
-          await ProfilingSubsystem.getInstance()?.start()
+          await runtimeModules.profiling?.getInstance()?.start()
         }
 
         if (diff.changes.has('entitlements.errors')) {
@@ -731,9 +779,9 @@ export async function activateSDK(
         }
       },
       offlineQueue: ({ current }) => {
-        if (options.offlineQueue !== false && typeof options.offlineQueue !== 'object') {
+        if (options.offlineQueue === undefined || options.offlineQueue === true) {
           persistentStorage.updateLimits({
-            enabled: current.offlineQueue?.enabled ?? true,
+            enabled: options.offlineQueue === true || current.offlineQueue?.enabled === true,
             maxFileSizeBytes: current.offlineQueue?.maxFileSizeBytes,
             maxEvents: current.offlineQueue?.maxEvents,
             eventTtlMs: current.offlineQueue?.eventTtlMs,
@@ -760,7 +808,7 @@ export async function activateSDK(
     }))
 
     // Await any asynchronous instrumentation setups (e.g. Axios ESM patching)
-    await waitForPendingInstrumentations()
+    if (fullMods) await fullMods.autoInstrument.waitForPendingInstrumentations()
 
     // Only now may capture paths leave the pre-init buffer.
     await payloadScrubberPromise
@@ -865,6 +913,7 @@ function configureAdaptivePressure(config: Readonly<RemoteConfigResponse>): void
     runtimeMetrics: config.features.runtimeMetrics,
     eventLoopMonitoring: config.features.eventLoopMonitoring,
     gcMonitoring: config.features.gcMonitoring,
+    protectApplication: true,
   })
 }
 
@@ -885,7 +934,7 @@ function pressureFeaturesChanged(diff: import('../types/config.js').ConfigDiff):
 }
 
 function updateProfilingConfig(config: Readonly<RemoteConfigResponse>): void {
-  ProfilingSubsystem.getInstance()?.handleConfigChange(config)
+  runtimeModules.profiling?.getInstance()?.handleConfigChange(config)
 }
 
 function filterBufferedEvents(config: Readonly<RemoteConfigResponse>): void {
@@ -959,7 +1008,7 @@ function setupPersistentStorage(
   const optQueue = options.offlineQueue
   const remoteQueue = config.offlineQueue
 
-  let enabled = remoteQueue?.enabled ?? true
+  let enabled = remoteQueue?.enabled ?? false
   let directory: string | undefined
   let maxFileSizeBytes = remoteQueue?.maxFileSizeBytes
   let maxEvents = remoteQueue?.maxEvents
@@ -968,8 +1017,10 @@ function setupPersistentStorage(
 
   if (optQueue === false) {
     enabled = false
+  } else if (optQueue === true) {
+    enabled = true
   } else if (typeof optQueue === 'object' && optQueue !== null) {
-    if (optQueue.enabled !== undefined) enabled = optQueue.enabled
+    enabled = optQueue.enabled ?? true
     if (optQueue.directory !== undefined) directory = optQueue.directory
     if (optQueue.maxFileSizeBytes !== undefined) maxFileSizeBytes = optQueue.maxFileSizeBytes
     if (optQueue.maxEvents !== undefined) maxEvents = optQueue.maxEvents

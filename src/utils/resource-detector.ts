@@ -17,23 +17,24 @@
 import { hostname, platform, arch, release, cpus, totalmem } from 'os'
 import { existsSync, readFileSync } from 'node:fs'
 import { open as openFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { randomUUID } from 'node:crypto'
 import { SDK_NAME } from '../constants/version.js'
 import { sanitizeResourceAttributes } from './resource-context.js'
 import { hasProxyForTarget } from './proxy.js'
 import { nodeHttpFetch } from '../transport/node-http-client.js'
 
 const NATIVE_FETCH = globalThis.fetch
-import {
-  osDetector,
-  resourceFromAttributes,
-  serviceInstanceIdDetector,
-  type Resource,
-} from '@opentelemetry/resources'
-import {
-  ATTR_SERVICE_NAME,
-  ATTR_SERVICE_VERSION,
-  ATTR_DEPLOYMENT_ENVIRONMENT_NAME,
-} from '@opentelemetry/semantic-conventions'
+const ATTR_SERVICE_NAME = 'service.name'
+const ATTR_SERVICE_VERSION = 'service.version'
+const ATTR_DEPLOYMENT_ENVIRONMENT_NAME = 'deployment.environment.name'
+const _resourceReq = createRequire(import.meta.url)
+
+function loadOtelResources(): typeof import('@opentelemetry/resources') {
+  return _resourceReq('@opentelemetry/resources') as typeof import('@opentelemetry/resources')
+}
+
+type Resource = import('@opentelemetry/resources').Resource
 
 export interface ResourceAttributes {
   /** SDK telemetry source */
@@ -100,6 +101,8 @@ export interface MetadataDetectionOptions {
   timeoutMs?: number
   /** Injectable local DMI boundary; values are bounded to 1KB before parsing. */
   readDmiFile?: (filename: string, signal: AbortSignal) => Promise<string>
+  /** Skip loading @opentelemetry/resources (used by light mode). Default: true. */
+  useOtelResources?: boolean
 }
 
 /** Recognize cloud VM firmware hints without classifying arbitrary Hyper-V as Azure. */
@@ -134,7 +137,7 @@ export async function detectResourcesAsync(
           ? globalThis.fetch(input, reqInit)
           : nodeHttpFetch(input, reqInit)
   )
-  const resource = detectResources(sdkVersion)
+  const resource = detectResources(sdkVersion, options.useOtelResources !== false)
   const serverless = detectServerlessEnvironment()
   const isCloudRun = Boolean(process.env.K_SERVICE)
   if (options.enabled === false || (serverless && !isCloudRun) || resource['cloud.region']) return resource
@@ -253,10 +256,12 @@ export async function detectResourcesAsync(
 /**
  * Detect resource attributes. Results are cached — detection happens once.
  */
-export function detectResources(sdkVersion: string): ResourceAttributes {
+export function detectResources(sdkVersion: string, useOtelResources = true): ResourceAttributes {
   if (cachedResource) return cachedResource
 
-  const otelAttributes = detectBaseOtelResource().attributes as Record<string, unknown>
+  const otelAttributes = useOtelResources
+    ? (detectBaseOtelResource().attributes as Record<string, unknown>)
+    : { 'service.instance.id': randomUUID(), ...readOtelEnvironmentAttributes() }
   const containerId = detectContainerId()
   const serverlessEnv = detectServerlessEnvironment()
   const inDocker = isRunningInDocker()
@@ -377,12 +382,13 @@ export function detectOtelResource(
   attributes[ATTR_SERVICE_NAME] = service
   attributes[ATTR_SERVICE_VERSION] = version
   attributes[ATTR_DEPLOYMENT_ENVIRONMENT_NAME] = environment
-  cachedOtelResource = resourceFromAttributes(sanitizeResourceAttributes(attributes))
+  cachedOtelResource = loadOtelResources().resourceFromAttributes(sanitizeResourceAttributes(attributes))
   cachedOtelResourceKey = cacheKey
   return cachedOtelResource
 }
 
 function detectBaseOtelResource(): Resource {
+  const { osDetector, serviceInstanceIdDetector, resourceFromAttributes } = loadOtelResources()
   const attributes: Record<string, unknown> = {}
   // The bulk OTel detector logs raw resources before we can filter them. Its
   // process detector also collects argv/executable/owner, which we never need.

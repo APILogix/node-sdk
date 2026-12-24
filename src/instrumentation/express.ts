@@ -41,8 +41,9 @@ import { SDK_NAME, SDK_VERSION } from '../constants/version.js'
 import { getLogger } from '../utils/logger.js'
 import { generateId } from '../utils/uuid.js'
 import { extractTraceContext } from '../tracing/context-propagation.js'
-import { startSpan } from '../tracing/tracer.js'
+import { startSpan, isLocalTailSamplingEnabled } from '../tracing/tracer.js'
 import { getTraceAggregator } from '../tracing/trace-aggregator.js'
+import { loadShedder } from '../transport/load-shedder.js'
 import {
   captureBodySnapshot,
   evaluateCaptureGate,
@@ -94,14 +95,35 @@ export interface LynkTraceExpressOptions {
 
 const LAYER_PATCH_GUARD = Symbol.for('lynktrace.express.layer-patched')
 const LEGACY_LAYER_PATCH_GUARD = Symbol.for('pulse-sdk.express.layer-patched')
+const ZERO_BIGINT = 0n
+let layersPatched = false
 
-function isLayerIgnored(name: string, ignoreMiddlewares?: readonly (string | RegExp)[]): boolean {
-  if (!ignoreMiddlewares || ignoreMiddlewares.length === 0) return false
-  return ignoreMiddlewares.some((pattern) => {
-    if (typeof pattern === 'string') return name === pattern
-    if (pattern instanceof RegExp) return pattern.test(name)
-    return false
-  })
+function compileIgnoredLayers(ignoreMiddlewares?: readonly (string | RegExp)[]): {
+  names: Set<string> | null
+  regexes: RegExp[] | null
+} {
+  if (!ignoreMiddlewares || ignoreMiddlewares.length === 0) return { names: null, regexes: null }
+  const names = new Set<string>()
+  const regexes: RegExp[] = []
+  for (const pattern of ignoreMiddlewares) {
+    if (typeof pattern === 'string') names.add(pattern)
+    else if (pattern instanceof RegExp) regexes.push(pattern)
+  }
+  return { names: names.size ? names : null, regexes: regexes.length ? regexes : null }
+}
+
+function isLayerIgnoredCompiled(
+  name: string,
+  names: Set<string> | null,
+  regexes: RegExp[] | null,
+): boolean {
+  if (names?.has(name)) return true
+  if (regexes) {
+    for (let i = 0; i < regexes.length; i++) {
+      if (regexes[i]!.test(name)) return true
+    }
+  }
+  return false
 }
 
 /**
@@ -114,8 +136,12 @@ export function ensureExpressLayersInstrumented(
   ignoreMiddlewares?: readonly (string | RegExp)[]
 ): void {
   try {
+    if (layersPatched) return
     const globalState = globalThis as any
-    if (globalState[LAYER_PATCH_GUARD] || globalState[LEGACY_LAYER_PATCH_GUARD]) return
+    if (globalState[LAYER_PATCH_GUARD] || globalState[LEGACY_LAYER_PATCH_GUARD]) {
+      layersPatched = true
+      return
+    }
 
     const router = app?.router || app?._router
     if (!router || !Array.isArray(router.stack) || router.stack.length === 0) return
@@ -134,6 +160,7 @@ export function ensureExpressLayersInstrumented(
 
     const originalHandle = layerProto[handleMethod]
     if (typeof originalHandle !== 'function') return
+    const compiledIgnore = compileIgnoredLayers(ignoreMiddlewares)
 
     layerProto[handleMethod] = function lynktraceLayerHandle(this: any, req: any, res: any, next: any) {
       try {
@@ -145,7 +172,7 @@ export function ensureExpressLayersInstrumented(
           layerName === 'expressInit' ||
           layerName === 'query' ||
           layerName === 'router' ||
-          isLayerIgnored(layerName, ignoreMiddlewares)
+          isLayerIgnoredCompiled(layerName, compiledIgnore.names, compiledIgnore.regexes)
         ) {
           return originalHandle.call(this, req, res, next)
         }
@@ -157,13 +184,17 @@ export function ensureExpressLayersInstrumented(
         if (!activeSpan || activeSpan.isRecording?.() === false || KillswitchEngine.getInstance()?.isKilled('disableTracing')) {
           return originalHandle.call(this, req, res, next)
         }
+        // Skip middleware timing work when this span is unsampled and local tail sampling is off.
+        if (!isLocalTailSamplingEnabled() && (activeSpan.spanContext?.().traceFlags & 1) === 0) {
+          return originalHandle.call(this, req, res, next)
+        }
 
         const startTime = Date.now()
         let startHr: bigint
         try {
           startHr = process.hrtime.bigint()
         } catch {
-          startHr = BigInt(0)
+          startHr = ZERO_BIGINT
         }
         let recorded = false
 
@@ -173,7 +204,7 @@ export function ensureExpressLayersInstrumented(
 
           try {
             let durationMs = 0
-            if (startHr !== BigInt(0)) {
+            if (startHr !== ZERO_BIGINT) {
               const endHr = process.hrtime.bigint()
               durationMs = Number(endHr - startHr) / 1e6
             } else {
@@ -223,6 +254,7 @@ export function ensureExpressLayersInstrumented(
 
     globalState[LAYER_PATCH_GUARD] = true
     globalState[LEGACY_LAYER_PATCH_GUARD] = true
+    layersPatched = true
 
     // Register unpatch callback in global teardown registry so lifecycle reset restores original Layer.prototype methods
     const unpatch = () => {
@@ -231,6 +263,7 @@ export function ensureExpressLayersInstrumented(
       } catch {}
       delete globalState[LAYER_PATCH_GUARD]
       delete globalState[LEGACY_LAYER_PATCH_GUARD]
+      layersPatched = false
     }
     const reg = Symbol.for('lynktrace.auto-instrumentation.teardowns')
     if (!Array.isArray(globalState[reg])) globalState[reg] = []
@@ -254,47 +287,61 @@ export function instrumentExpress(
   )
 }
 
-// Keep these callbacks outside the middleware's lexical scope. Asynchronous
-// errors can outlive the response and must still see its final route/status
-// without retaining the socket, request body or response through the store.
-function installRequestAccessors(extra: Record<string, unknown>, req: Request | undefined, res: Response | undefined) {
-  let status: number, method: string, url: string, route: string
-  Object.defineProperties(extra, {
-    getStatusCode: { value: () => res ? res.statusCode : status, configurable: true, writable: true },
-    getMethod: { value: () => req ? req.method : method, configurable: true, writable: true },
-    getUrl: { value: () => req ? req.originalUrl || req.url : url, configurable: true, writable: true },
-    getRoute: { value: () => req ? normalizeRoute(req) : route, configurable: true, writable: true },
-  })
-  return (finalStatus: number, finalMethod: string, finalUrl: string, finalRoute: string) => {
-    status = finalStatus
-    method = finalMethod
-    url = finalUrl
-    route = finalRoute
-    req = undefined
-    res = undefined
+// Use shared prototype methods + private fields instead of Object.defineProperties
+// and 4 closures per request. Private fields are invisible to enumeration, spread,
+// JSON.stringify, and scope cloning, and release req/res on response completion.
+class RequestExtra {
+  declare tenantId?: string
+  #req: Request | undefined
+  #res: Response | undefined
+  #status = 0
+  #method = ''
+  #url = ''
+  #route = ''
+
+  constructor(req: Request | undefined, res: Response | undefined, tenantId?: string) {
+    this.#req = req
+    this.#res = res
+    if (tenantId) this.tenantId = tenantId
+  }
+
+  getStatusCode(): number { return this.#res ? this.#res.statusCode : this.#status }
+  getMethod(): string { return this.#req ? this.#req.method : this.#method }
+  getUrl(): string { return this.#req ? this.#req.originalUrl || this.#req.url : this.#url }
+  getRoute(): string { return this.#req ? normalizeRoute(this.#req) : this.#route }
+
+  finish(finalStatus: number, finalMethod: string, finalUrl: string, finalRoute: string): void {
+    this.#status = finalStatus
+    this.#method = finalMethod
+    this.#url = finalUrl
+    this.#route = finalRoute
+    this.#req = undefined
+    this.#res = undefined
   }
 }
 
 export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
+  const ignorePaths = options.ignorePaths
+  const ignoreMethods = options.ignoreMethods
+  const instrumentMiddleware = options.instrumentMiddleware !== false
+  const minMiddlewareDurationMs = options.minMiddlewareDurationMs ?? 2
+  const ignoreMiddlewares = options.ignoreMiddlewares
+  const trustedProxies = options.trustedProxies
+  const maxBreadcrumbs = options.maxBreadcrumbs ?? 100
+
   return function lynktraceExpressMiddleware(req: Request, res: Response, next: NextFunction): void {
     let nextCalled = false
-    const safeNext: NextFunction = (err?: unknown) => {
-      if (!nextCalled) {
-        nextCalled = true
-        next(err as Error | undefined)
-      }
-    }
 
     try {
       // Resolve the path *once*, defensively. Express attaches `path` only after
       // routing, so callers placing the middleware before any routes still get
       // a usable value via originalUrl/url.
-      if (options.instrumentMiddleware !== false && (req as any)?.app) {
+      if (!layersPatched && instrumentMiddleware && (req as any)?.app) {
         try {
           ensureExpressLayersInstrumented(
             (req as any).app,
-            options.minMiddlewareDurationMs ?? 2,
-            options.ignoreMiddlewares
+            minMiddlewareDurationMs,
+            ignoreMiddlewares,
           )
         } catch {
           // Fail-open
@@ -309,9 +356,10 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
       }
 
       // Cheap framework-level ignore — short-circuits before we touch any
-      // SDK engines so misconfigured users still pay near-zero overhead.
-      if (matchesIgnoredPath(path, options.ignorePaths)) {
-        safeNext()
+      // SDK engines or allocate closures so dropped requests pay near-zero overhead.
+      if (matchesIgnoredPath(path, ignorePaths)) {
+        nextCalled = true
+        next()
         return
       }
 
@@ -321,45 +369,41 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
       let generatedRequestId: string | undefined
       const headerRequestId = headerString(headers['x-request-id'])
         ?? headerString(headers['x-correlation-id'])
-      const resolveRequestId = (): string => headerRequestId ?? (generatedRequestId ??= generateId())
-      // Tenant id is needed by the gate; resolve it first so admission control
-      // can reject before any allocation.
-      const tenantId = headerString(headers['x-tenant-id'])
 
-      let decision = {
-        capture: false,
-        allowHeaders: false,
-        allowQuery: false,
-        allowBody: false,
-        allowResponse: false,
-        allowCookies: false,
-        maskIp: true,
-        sampledRate: 0,
-      }
+      let decision: ReturnType<typeof evaluateCaptureGate>
       try {
         // Prefer the shared W3C/OTel traceId so request and trace head-sampling
         // make the same deterministic decision (lazy so rate=0/1 skips lookups).
-        const resolveSampleKey = (): string => {
-          const span = trace.getActiveSpan() ?? (req as any)?.__lynktraceServerSpan ?? (req as any)?.__pulseServerSpan
-          return resolveTraceIdForSampling(headers, span) ?? resolveRequestId()
-        }
         decision = evaluateCaptureGate({
           path,
           method: req?.method ?? 'GET',
-          sampleKey: resolveSampleKey,
-          localIgnorePaths: options.ignorePaths,
-          localIgnoreMethods: options.ignoreMethods,
+          sampleKey: () => {
+            const span = trace.getActiveSpan() ?? (req as any)?.__lynktraceServerSpan ?? (req as any)?.__pulseServerSpan
+            return resolveTraceIdForSampling(headers, span) ?? headerRequestId ?? (generatedRequestId ??= generateId())
+          },
+          localIgnorePaths: ignorePaths,
+          ignorePathChecked: true,
+          localIgnoreMethods: ignoreMethods,
         })
       } catch {
-        safeNext()
+        nextCalled = true
+        next()
         return
       }
 
       if (!decision.capture) {
-        safeNext()
+        nextCalled = true
+        next()
         return
       }
-      const requestId = resolveRequestId()
+      const safeNext = (err?: unknown): void => {
+        if (!nextCalled) {
+          nextCalled = true
+          next(err as Error | undefined)
+        }
+      }
+      const requestId = headerRequestId ?? (generatedRequestId ??= generateId())
+      const tenantId = headerString(headers['x-tenant-id'])
 
       // Resolve the rest of the request identity. These values are cheap so
       // we resolve them after the gate to avoid wasting work on dropped
@@ -368,20 +412,19 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
       const sessionId = headerString(headers['x-session-id'])
       const userAgent = headerString(headers['user-agent'])
       const referer = headerString(headers['referer'] ?? headers['referrer'])
-      const clientIp = resolveClientIp(headers, req?.socket?.remoteAddress, options.trustedProxies, decision.maskIp)
+      const clientIp = resolveClientIp(headers, req?.socket?.remoteAddress, trustedProxies, decision.maskIp)
       const startTime = Date.now()
 
-      const extra: Record<string, unknown> = tenantId ? { tenantId } : {}
-      const finishAccessors = installRequestAccessors(extra, req, res)
+      const extra = new RequestExtra(req, res, tenantId)
 
       const store = createContextStore(
         requestId,
-        options.maxBreadcrumbs ?? 100,
+        maxBreadcrumbs,
         {
           userId,
           sessionId,
-          extra,
-          tags: { framework: 'express' },
+          extra: extra as unknown as Record<string, unknown>,
+          tags: EXPRESS_TAGS,
         },
       )
 
@@ -452,7 +495,7 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
               const method = req?.method ?? 'GET'
               const url = req?.originalUrl || req?.url || '/'
 
-              finishAccessors(statusCode, method, url, route)
+              extra.finish(statusCode, method, url, route)
 
               const currentActiveSpan = trace.getActiveSpan() ?? activeSpan
 
@@ -464,6 +507,7 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
                   const enrichmentAttrs: Record<string, string | number | boolean> = {
                     'http.route': route,
                     'http.status_code': statusCode,
+                    'http.response.status_code': statusCode,
                     'lynktrace.request_id': requestId,
                     'pulse.request_id': requestId,
                     'lynktrace.latency_ms': latencyMs,
@@ -481,8 +525,14 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
                     enrichmentAttrs['lynktrace.session_id'] = sessionId
                     enrichmentAttrs['pulse.session_id'] = sessionId
                   }
-                  if (clientIp) enrichmentAttrs['http.client_ip'] = clientIp
-                  if (userAgent) enrichmentAttrs['http.user_agent'] = userAgent
+                  if (clientIp) {
+                    enrichmentAttrs['http.client_ip'] = clientIp
+                    enrichmentAttrs['client.address'] = clientIp
+                  }
+                  if (userAgent) {
+                    enrichmentAttrs['http.user_agent'] = userAgent
+                    enrichmentAttrs['user_agent.original'] = userAgent
+                  }
                   if (referer) enrichmentAttrs['http.referer'] = referer
                   if (responseSize !== undefined) enrichmentAttrs['http.response.body.size'] = responseSize
                   const reqContentLength = extractContentLength(headers['content-length'])
@@ -504,6 +554,9 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
                   getLogger().error('Failed to end server span', { error: endErr })
                 }
               }
+
+              if (loadShedder.shouldShedCompletedRequest(statusCode,
+                () => currentActiveSpan?.spanContext().traceId || store.traceId || requestId)) return
 
               // SEC-05: Defer heavy body snapshotting, PII scrubbing, and captureRequest
               // via setImmediate so the HTTP response cycle returns instantly to the event loop.
@@ -597,7 +650,10 @@ export function lynktraceMiddleware(options: LynkTraceExpressOptions = {}) {
       try {
         getLogger().error('lynktraceMiddleware unhandled exception', { error: unhandledErr })
       } catch {}
-      safeNext()
+      if (!nextCalled) {
+        nextCalled = true
+        next()
+      }
     }
   }
 }
@@ -657,7 +713,12 @@ export const lynktraceExpressErrorHandler = expressErrorHandler
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
 function requestPath(req: Request): string {
-  const path = req?.path || req?.originalUrl || req?.url || '/'
+  // Standard Express req.path parses req.url through a getter. Ordinary
+  // origin-form URLs need only the query delimiter scan below.
+  const rawUrl = req?.url
+  const path = typeof rawUrl === 'string' && rawUrl.startsWith('/') && !rawUrl.startsWith('//') &&
+    !Object.prototype.hasOwnProperty.call(req, 'path')
+    ? rawUrl : req?.path || req?.originalUrl || rawUrl || '/'
   const query = path.indexOf('?')
   return query === -1 ? path : path.slice(0, query) || '/'
 }
@@ -707,6 +768,7 @@ function extractContentLength(value: number | string | string[] | undefined): nu
 
 
 const EMPTY_HEADERS: Readonly<Record<string, string | string[] | undefined>> = Object.freeze({})
+const EXPRESS_TAGS: Readonly<Record<string, string>> = Object.freeze({ framework: 'express' })
 
 function scrubHeadersSafe(headers?: Request['headers'] | Record<string, unknown>): Record<string, unknown> {
   if (!headers || typeof headers !== 'object') return {}

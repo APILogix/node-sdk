@@ -179,3 +179,29 @@ it('reserves bounded slots for owned spans and releases them on reset and comple
   assert.ok(await submit())
   assert.equal(pipelineStats().pending, 0)
 })
+
+it('preserves uniform, omitted, and mixed labels in the same coalesced worker batch', async () => {
+  const policy = SecurityScrubber.createIsolated(config.privacy)
+  const shared = { region: 'ap-south-1' }
+  const other = { region: 'us-east-1' }
+  const uniform = await Promise.all([
+    dispatchPipeline({ event: { ...request, eventId: 'u1' } as SDKEvent, labels: shared }, metadata, policy),
+    dispatchPipeline({ event: { ...request, eventId: 'u2' } as SDKEvent, labels: shared }, metadata, policy),
+  ])
+  assert.deepEqual(uniform.map(r => JSON.parse(r!).resource), [shared, shared])
+
+  const mixedLeadingUndefined = await Promise.all([
+    dispatchPipeline({ event: { ...request, eventId: 'm0' } as SDKEvent }, metadata, policy),
+    dispatchPipeline({ event: { ...request, eventId: 'm1' } as SDKEvent, labels: shared }, metadata, policy),
+    dispatchPipeline({ event: { ...request, eventId: 'm2' } as SDKEvent, labels: other }, metadata, policy),
+    dispatchPipeline({ event: { ...request, eventId: 'm3' } as SDKEvent }, metadata, policy),
+  ])
+  assert.deepEqual(mixedLeadingUndefined.map(r => JSON.parse(r!).resource), [undefined, shared, other, undefined])
+
+  const mixedLeadingShared = await Promise.all([
+    dispatchPipeline({ event: { ...request, eventId: 's0' } as SDKEvent, labels: shared }, metadata, policy),
+    dispatchPipeline({ event: { ...request, eventId: 's1' } as SDKEvent, labels: shared }, metadata, policy),
+    dispatchPipeline({ event: { ...request, eventId: 's2' } as SDKEvent }, metadata, policy),
+  ])
+  assert.deepEqual(mixedLeadingShared.map(r => JSON.parse(r!).resource), [shared, shared, undefined])
+})

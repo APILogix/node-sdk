@@ -66,7 +66,20 @@ describe('F-01: Profile Serialization Main-Thread Fallback Protection', () => {
 
     assert.ok(result.buffer.length > 0, 'Buffer should be non-empty')
     assert.strictEqual(result.tooLarge, false)
-    assert.strictEqual(result.algorithm, 'gzip')
+    assert.strictEqual(result.algorithm, 'none')
+
+    const largeResult = await pool.serializeBatch({
+      events: Array.from({ length: 16 }, (_, i) => ({
+        ...metricEvent,
+        eventId: `metric-test-${i}`,
+        tags: { detail: 'x'.repeat(80) },
+      })),
+      route: 'metrics',
+      compression: 'gzip',
+    })
+    assert.ok(largeResult.originalSize >= 1024)
+    assert.strictEqual(largeResult.tooLarge, false)
+    assert.strictEqual(largeResult.algorithm, 'gzip')
   })
 
   it('ensures BatchManager drops failed profile batches cleanly without looping or stalling', async () => {

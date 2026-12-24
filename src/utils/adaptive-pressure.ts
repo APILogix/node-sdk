@@ -18,6 +18,7 @@
 import { MemoryPressureMonitor, type PressureLevel } from './backpressure.js'
 import { EventLoopLagMonitor } from './event-loop-lag.js'
 import { getLogger } from './logger.js'
+import { performance } from 'node:perf_hooks'
 import type { PressureState } from '../types/telemetry-classes.js'
 
 // ─── Types ──────────────────────────────────────────────────────────────────
@@ -37,6 +38,7 @@ export interface PressureSnapshot {
   readonly memoryLevel: PressureLevel
   readonly effectiveMemoryUtilization: number
   readonly eventLoopLagMs: number
+  readonly eventLoopUtilization: number
   readonly queueUtilization: number
   readonly gcPressure: number
   readonly score: number
@@ -44,7 +46,7 @@ export interface PressureSnapshot {
 }
 
 export interface AdaptivePressureOptions {
-  /** Polling interval in milliseconds. Default: 2000 */
+  /** Polling interval in milliseconds. Default: 1000 */
   readonly pollIntervalMs?: number
   /** Function to get current queue utilization (0.0–1.0). */
   readonly getQueueUtilization?: () => number
@@ -56,12 +58,15 @@ export interface AdaptivePressureOptions {
   readonly eventLoopMonitoring?: boolean
   /** Whether to monitor GC pauses. Default: true */
   readonly gcMonitoring?: boolean
+  /** Internal safety checks continue even when runtime telemetry is disabled. */
+  readonly protectApplication?: boolean
 }
 
 interface AdaptivePressureFeatureFlags {
   runtimeMetrics: boolean
   eventLoopMonitoring: boolean
   gcMonitoring: boolean
+  protectApplication: boolean
 }
 
 // ─── Hysteresis Thresholds ──────────────────────────────────────────────────
@@ -93,6 +98,9 @@ export class AdaptivePressureMonitor {
 
   // High-precision event loop lag via perf_hooks histogram
   private readonly lagMonitor: EventLoopLagMonitor
+  private previousElu: ReturnType<typeof performance.eventLoopUtilization> | undefined
+  private lastEluAt = 0
+  private consecutiveHighElu = 0
 
   // GC tracking
   private gcObserver: PerformanceObserver | null = null
@@ -100,12 +108,13 @@ export class AdaptivePressureMonitor {
   private gcWindowStart = 0
 
   constructor(options: AdaptivePressureOptions = {}) {
-    this.pollIntervalMs = options.pollIntervalMs ?? 2000
+    this.pollIntervalMs = options.pollIntervalMs ?? 1000
     this.getQueueUtilization = options.getQueueUtilization ?? (() => 0)
     this.options = {
       runtimeMetrics: options.runtimeMetrics ?? true,
       eventLoopMonitoring: options.eventLoopMonitoring ?? true,
       gcMonitoring: options.gcMonitoring ?? true,
+      protectApplication: options.protectApplication ?? false,
     }
     this.memoryMonitor = new MemoryPressureMonitor({
       pollIntervalMs: this.pollIntervalMs,
@@ -118,6 +127,7 @@ export class AdaptivePressureMonitor {
       memoryLevel: 'normal',
       effectiveMemoryUtilization: 0,
       eventLoopLagMs: 0,
+      eventLoopUtilization: 0,
       queueUtilization: 0,
       gcPressure: 0,
       score: 0,
@@ -138,6 +148,9 @@ export class AdaptivePressureMonitor {
       this.startGCTracking()
     }
     this.gcWindowStart = Date.now()
+    this.previousElu = performance.eventLoopUtilization()
+    this.lastEluAt = performance.now()
+    this.consecutiveHighElu = 0
 
     this.timer = setInterval(() => {
       try {
@@ -155,6 +168,9 @@ export class AdaptivePressureMonitor {
     this.memoryMonitor.stop()
     this.lagMonitor.stop()
     this.stopGCTracking()
+    this.previousElu = undefined
+    this.lastEluAt = 0
+    this.consecutiveHighElu = 0
     this.levelChangeCallbacks = []
   }
 
@@ -165,6 +181,11 @@ export class AdaptivePressureMonitor {
     this.gcWindowStart = Date.now()
     this.currentState = 'HEALTHY'
     this.recoveryCycles = 0
+    this.previousElu = this.timer ? performance.eventLoopUtilization() : undefined
+    this.lastEluAt = this.timer ? performance.now() : 0
+    this.consecutiveHighElu = 0
+    this.lastSnapshot = { ...this.lastSnapshot, level: 'normal', state: 'HEALTHY',
+      eventLoopLagMs: 0, eventLoopUtilization: 0, score: 0 }
   }
 
   configure(options: AdaptivePressureOptions): void {
@@ -180,6 +201,7 @@ export class AdaptivePressureMonitor {
     if (options.gcMonitoring !== undefined) {
       this.options.gcMonitoring = options.gcMonitoring
     }
+    if (options.protectApplication !== undefined) this.options.protectApplication = options.protectApplication
     if (options.maxMemoryMb !== undefined) {
       this.setMaxMemoryMb(options.maxMemoryMb)
     }
@@ -255,6 +277,9 @@ export class AdaptivePressureMonitor {
     const currentLagMs = this.options.eventLoopMonitoring
       ? (this.lagMonitor.getStats()?.p99 ?? 0)
       : 0
+    const eventLoopUtilization = this.readEventLoopUtilization()
+    if (eventLoopUtilization >= 0.97) this.consecutiveHighElu++
+    else this.consecutiveHighElu = 0
 
     let gcPressure = 0
     if (this.options.gcMonitoring) {
@@ -267,7 +292,7 @@ export class AdaptivePressureMonitor {
       this.gcWindowStart = now
     }
 
-    const memoryState = this.options.runtimeMetrics
+    const memoryState = this.options.runtimeMetrics || this.options.protectApplication
       ? this.memoryMonitor.getState()
       : {
           level: 'normal' as PressureLevel,
@@ -292,7 +317,13 @@ export class AdaptivePressureMonitor {
     const gcScore = scoreGC(gcPressure)
 
     // Composite score: maximum across all monitored signals
-    const compositeScore = Math.max(memoryScore, lagScore, queueScore, gcScore)
+    const compositeScore = Math.max(
+      memoryScore,
+      lagScore,
+      scoreEventLoopUtilization(eventLoopUtilization, this.consecutiveHighElu),
+      queueScore,
+      gcScore,
+    )
 
     // Transition state machine with hysteresis
     const nextState = this.evaluateStateWithHysteresis(compositeScore)
@@ -310,6 +341,7 @@ export class AdaptivePressureMonitor {
         score: compositeScore,
         memoryUtil: `${(memoryState.effectiveUtilization * 100).toFixed(1)}%`,
         lagMs: currentLagMs,
+        eventLoopUtilization: `${(eventLoopUtilization * 100).toFixed(1)}%`,
         queueUtil: `${(queueUtil * 100).toFixed(1)}%`,
         gcPressure: `${gcPressure.toFixed(1)}%`,
       })
@@ -321,6 +353,7 @@ export class AdaptivePressureMonitor {
       memoryLevel: memoryState.level,
       effectiveMemoryUtilization: memoryState.effectiveUtilization,
       eventLoopLagMs: currentLagMs,
+      eventLoopUtilization,
       queueUtilization: queueUtil,
       gcPressure,
       score: compositeScore,
@@ -336,6 +369,18 @@ export class AdaptivePressureMonitor {
         }
       }
     }
+  }
+
+  private readEventLoopUtilization(): number {
+    if (!this.options.protectApplication || !this.previousElu) return 0
+    const now = performance.now()
+    const minWindowMs = Math.min(500, this.pollIntervalMs * 0.5)
+    if (now - this.lastEluAt < minWindowMs) return 0
+    const current = performance.eventLoopUtilization()
+    const delta = performance.eventLoopUtilization(current, this.previousElu)
+    this.previousElu = current
+    this.lastEluAt = now
+    return delta.utilization
   }
 
   private evaluateStateWithHysteresis(score: number): PressureState {
@@ -422,6 +467,14 @@ function scoreLag(lagMs: number): number {
   if (lagMs < 100) return 20
   if (lagMs < 150) return 60
   return 85
+}
+
+function scoreEventLoopUtilization(utilization: number, consecutiveHigh: number): number {
+  if (utilization >= 0.97 && consecutiveHigh >= 2) return 85
+  if (utilization >= 0.97) return 60
+  if (utilization >= 0.90) return 55
+  if (utilization >= 0.80) return 35
+  return 0
 }
 
 function scoreQueue(utilization: number): number {

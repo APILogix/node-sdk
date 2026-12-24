@@ -81,6 +81,10 @@ async function startMockBackend(): Promise<MockBackend> {
               spans: 1,
               requests: 1,
             },
+            limits: {
+              ...TEST_REMOTE_CONFIG.limits,
+              maxMemoryMb: 1024,
+            },
             transport: {
               ...TEST_REMOTE_CONFIG.transport,
               retry: { ...TEST_REMOTE_CONFIG.transport.retry, enabled: false, maxRetries: 0 },

@@ -7,7 +7,7 @@ import type { WireFragment } from '../transport/wire-snapshot.js'
 type Finish = (value?: WireFragment) => void
 type Settings = { policy: SecurityScrubber; revision: number; metadata: NonNullable<PipelineBatch['config']>['metadata'] }
 type Waiters = { callbacks: Finish[]; reserved: number }
-type Group = Settings & Pick<PipelineBatch, 'events' | 'labels'> & Waiters
+type Group = Settings & Pick<PipelineBatch, 'events' | 'labels' | 'sharedLabel'> & Waiters & { hasLabels: boolean }
 const inflight = new Map<number, Waiters & { timer: NodeJS.Timeout }>()
 let sent: Settings | undefined
 let queued: Group | undefined
@@ -23,12 +23,18 @@ const MAX_SMALL_SPANS = 512
 // Let adjacent requests share a message, even when they arrive on separate
 // loop turns. The event limit and policy changes still force immediate send.
 const COALESCE_MS = 4
+const IDLE_WORKER_TTL_MS = 30_000
+let idleTimer: NodeJS.Timeout | undefined
 let completed = 0
 let local = 0
 
 export function pipelineStats() { return { pending, completed, local } }
 
+/** @internal Diagnostic access for the local benchmark harness. */
+export function getPipelineWorkerForDiagnostics(): Worker | undefined { return worker }
+
 export function closePipelineWorker(): void {
+  clearIdleTimer()
   const current = worker
   worker = undefined
   replies?.close()
@@ -53,7 +59,23 @@ function finish(batch: Waiters, results?: (WireFragment | null)[]) {
     else local++
     callbacks[i]!(result)
   }
-  if (!pending) worker?.unref()
+  if (!pending) releaseIdleWorker()
+}
+
+function clearIdleTimer(): void {
+  if (idleTimer) clearTimeout(idleTimer)
+  idleTimer = undefined
+}
+
+function releaseIdleWorker(): void {
+  const idleWorker = worker
+  if (!idleWorker || idleTimer) return
+  idleWorker.unref()
+  idleTimer = setTimeout(() => {
+    idleTimer = undefined
+    if (worker === idleWorker && pending === 0) closePipelineWorker()
+  }, IDLE_WORKER_TTL_MS)
+  idleTimer.unref()
 }
 
 function settle(id: number, results?: (WireFragment | null)[]) {
@@ -126,9 +148,9 @@ export function warmPipelineWorker(policy: SecurityScrubber, metadata: Settings[
   if (worker || Date.now() < retryAt) return
   try {
     worker = start()
-    worker.unref()
+    releaseIdleWorker()
     worker.postMessage({
-      id: 0, config: { privacy: policy.getPrivacyConfig(), metadata }, events: [], labels: [],
+      id: 0, config: { privacy: policy.getPrivacyConfig(), metadata }, events: [],
     } satisfies PipelineBatch)
     if (Object.isFrozen(metadata)) sent = { policy, revision: policy.policyRevision, metadata }
   } catch {
@@ -142,7 +164,7 @@ function send(group: Group) {
   queued = undefined
   if (scheduled) clearTimeout(scheduled)
   scheduled = undefined
-  const { policy, revision, metadata, events, labels, callbacks } = group
+  const { policy, revision, metadata, events, labels, sharedLabel, callbacks } = group
   if (policy.policyRevision !== revision) return finish(group)
   const id = ++sequence
   const timer = setTimeout(() => {
@@ -155,7 +177,12 @@ function send(group: Group) {
     worker.ref()
     const config = sent?.policy === policy && sent.revision === revision && sent.metadata === metadata &&
       Object.isFrozen(metadata) ? undefined : { privacy: policy.getPrivacyConfig(), metadata }
-    worker.postMessage({ id, config, events, labels } satisfies PipelineBatch)
+    const message: PipelineBatch = labels
+      ? { id, config, events, labels }
+      : sharedLabel
+        ? { id, config, events, sharedLabel }
+        : { id, config, events }
+    worker.postMessage(message)
     if (config) sent = { policy, revision, metadata }
   } catch {
     if (!worker) retryAt = Date.now() + 30000
@@ -179,19 +206,35 @@ export function dispatchWire(input: { event: PipelineBatch['events'][number]; la
   if (queued && (queued.policy !== policy || queued.revision !== policy.policyRevision ||
     queued.metadata !== metadata)) send(queued)
   if (!queued) {
-    const group: Group = { policy, revision: policy.policyRevision, metadata, events: [], labels: [], callbacks: [], reserved: 0 }
+    const group: Group = { policy, revision: policy.policyRevision, metadata, events: [], labels: undefined, sharedLabel: undefined, hasLabels: false, callbacks: [], reserved: 0 }
     queued = group
     scheduled = setTimeout(() => send(group), COALESCE_MS)
   }
   const group = queued
+  clearIdleTimer()
   pending++
   if (useReserve) {
     reserved++
     group.reserved++
   }
   return new Promise<WireFragment | undefined>(resolve => {
+    const count = group.events.length
     group.events.push(input.event)
-    group.labels.push(input.labels)
+    const label = input.labels
+    if (group.labels) {
+      group.labels.push(label)
+    } else if (count === 0) {
+      if (label !== undefined) {
+        group.hasLabels = true
+        group.sharedLabel = label
+      }
+    } else if (label !== group.sharedLabel || (label !== undefined) !== group.hasLabels) {
+      const mixed = new Array<object | undefined>(count)
+      if (group.hasLabels) mixed.fill(group.sharedLabel)
+      mixed.push(label)
+      group.labels = mixed
+      group.sharedLabel = undefined
+    }
     group.callbacks.push(resolve)
     if (group.events.length === 64) send(group)
   })

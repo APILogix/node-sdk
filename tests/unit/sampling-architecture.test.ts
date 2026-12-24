@@ -25,11 +25,14 @@ import assert from 'node:assert/strict'
 import {
   RemoteConfigSampler,
   LocalRecordSampler,
+  PressureAwareSampledSampler,
 } from '../../src/tracing/remote-config-sampler.js'
 import { SamplingDecision } from '@opentelemetry/sdk-trace-base'
 import { SpanKind, context, ROOT_CONTEXT } from '@opentelemetry/api'
 import { SamplingEngine } from '../../src/core/sampling-engine.js'
 import { TraceAggregator } from '../../src/tracing/trace-aggregator.js'
+import { adaptivePressure } from '../../src/utils/adaptive-pressure.js'
+import { loadShedder } from '../../src/transport/load-shedder.js'
 
 describe('P1: Sampling Decision Tree & Hybrid Sampling Contract', () => {
   before(() => {
@@ -89,6 +92,38 @@ describe('P1: Sampling Decision Tree & Hybrid Sampling Contract', () => {
       []
     )
     assert.equal(res.decision, SamplingDecision.RECORD, 'Local child must return RECORD to preserve tail sampling capability')
+  })
+
+  it('allows head-only recording without changing the sampled decision', () => {
+    const sampler = new RemoteConfigSampler(false)
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736'
+    assert.equal(sampler.shouldSample(ROOT_CONTEXT, traceId, 'GET', SpanKind.SERVER,
+      { 'http.route': '/always-drop' }, []).decision, SamplingDecision.NOT_RECORD)
+    assert.equal(sampler.shouldSample(ROOT_CONTEXT, traceId, 'GET', SpanKind.SERVER,
+      { 'http.route': '/always-sample' }, []).decision, SamplingDecision.RECORD_AND_SAMPLED)
+  })
+
+  it('rejects non-admitted trace groups before creating spans under critical pressure', () => {
+    const original = adaptivePressure.getState
+    adaptivePressure.getState = () => 'CRITICAL'
+    loadShedder.reset()
+    try {
+      const root = new RemoteConfigSampler()
+      const child = new PressureAwareSampledSampler()
+      let dropped = 0
+      for (let index = 1; index <= 100; index++) {
+        const traceId = index.toString(16).padStart(32, '0')
+        const result = root.shouldSample(ROOT_CONTEXT, traceId, 'GET', SpanKind.SERVER, { 'http.route': '/always-sample' }, [])
+        if (result.decision === SamplingDecision.NOT_RECORD) {
+          dropped++
+          assert.equal(child.shouldSample(ROOT_CONTEXT, traceId).decision, SamplingDecision.NOT_RECORD)
+        }
+      }
+      assert.ok(dropped > 70 && dropped < 100)
+    } finally {
+      adaptivePressure.getState = original
+      loadShedder.reset()
+    }
   })
 
   it('promotes unsampled error trace at tail finalization', () => {

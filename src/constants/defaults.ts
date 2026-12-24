@@ -87,27 +87,27 @@ export const DEFAULT_FEATURES: Readonly<FeaturesConfig> = Object.freeze({
   errors: true,
   metrics: true,
   logging: true,
-  profiling: true,
+  profiling: false,
   crons: true,
   runtimeMetrics: true,
   eventLoopMonitoring: true,
   gcMonitoring: true,
-  adaptiveSampling: false,
+  adaptiveSampling: true,
 })
 
 export const DEFAULT_SAMPLING: Readonly<SamplingConfig> = Object.freeze({
-  traces: 1,
-  requests: 1,
+  traces: 0.1,
+  requests: 0.1,
   spans: 0,
   errors: 1,
   messages: 1,
-  profiles: 1,
+  profiles: 0,
   metrics: 1,
   logs: 1,
   events: 1,
   crons: 1,
   routes: Object.freeze({}),
-  adaptive: false,
+  adaptive: true,
 })
 
 export const DEFAULT_TRANSPORT_ROUTES: Readonly<Record<TransportRouteName, TransportRouteConfig>> = Object.freeze({
@@ -146,7 +146,7 @@ export const DEFAULT_TRANSPORT: Readonly<TransportRemoteConfig> = Object.freeze(
 })
 
 export const DEFAULT_OFFLINE_QUEUE: Readonly<OfflineQueueConfig> = Object.freeze({
-  enabled: true,
+  enabled: false,
   maxFileSizeBytes: 10 * 1024 * 1024,
   maxEvents: 10_000,
   eventTtlMs: 24 * 60 * 60 * 1000,
@@ -155,7 +155,7 @@ export const DEFAULT_OFFLINE_QUEUE: Readonly<OfflineQueueConfig> = Object.freeze
 })
 
 export const DEFAULT_PROFILING: Readonly<ProfilingConfig> = Object.freeze({
-  enabled: true,
+  enabled: false,
   cpu: true,
   heap: true,
   sampleRate: 1,
@@ -166,7 +166,7 @@ export const DEFAULT_ERRORS: Readonly<ErrorsConfig> = Object.freeze({
   captureUncaughtExceptions: true,
   captureConsoleErrors: true,
   stackTraceLimit: 50,
-  attachSourceContext: true,
+  attachSourceContext: false,
   contextLines: 5,
   maxCachedFiles: 50,
   grouping: Object.freeze({

@@ -45,18 +45,27 @@ import type { TelemetryPriority } from '../types/telemetry-classes.js'
 import { client } from './client.js'
 import { getRequestContext, getSpanId, getTraceId } from './context.js'
 import { eventQueue } from '../transport/queue.js'
-import { normalizeEvent, normalizeOwnedSpan, snapshotEvent } from '../processors/normalizer.js'
+import {
+  normalizeEvent,
+  normalizeOwnedSpan,
+  snapshotEvent,
+  rememberSpanAttributes,
+  getValidatedSpanAttributes,
+  isValidatedSpanAttributes,
+  SPAN_ATTR_LONGEST_MASK,
+  SPAN_ATTR_COUNT_SHIFT,
+} from '../processors/normalizer.js'
+export { rememberSpanAttributes }
 import { sanitizeEvent } from '../processors/sanitizer.js'
 import { getLogger } from '../utils/logger.js'
 import { generateId } from '../utils/uuid.js'
 import { epochMs } from '../utils/time.js'
+import { runtimeModules } from './runtime-modules.js'
 import { errorDeduplicator, traceDeduplicator } from '../processors/deduplicator.js'
-import { sourceMapResolver } from '../processors/source-map-resolver.js'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
 import { receiveWorkerEvent, rememberScrubbed } from '../transport/wire-snapshot.js'
 import { dispatchWire, closePipelineWorker, pipelineStats } from '../processors/pipeline-dispatch.js'
 import type { WireFragment } from '../transport/wire-snapshot.js'
-import { attachSourceContext } from '../processors/source-context.js'
 import { applyScopeToEvent } from './scope.js'
 import { loadShedder } from '../transport/load-shedder.js'
 import { isSDKShuttingDown } from './lifecycle.js'
@@ -548,10 +557,10 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
     ) {
       let frames = (event as unknown as { stack: import('../types/event.js').StackFrame[] }).stack
 
-      if (sourceMapResolver.getStats().initialized) {
+      if (runtimeModules.sourceMap?.isInitialized()) {
         try {
           frames = await withTimeout(
-            sourceMapResolver.resolveStackFrames(frames),
+            runtimeModules.sourceMap.resolveStackFrames(frames),
             SOURCE_MAP_TIMEOUT_MS,
             'resolveStackFrames timed out',
           )
@@ -561,10 +570,11 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
         }
       }
 
-      if (ERROR_DEFAULTS.attachSourceContext) {
+      if (config.errors?.attachSourceContext ?? ERROR_DEFAULTS.attachSourceContext) {
         try {
+          const sourceCtx = runtimeModules.sourceContext ?? await import('../processors/source-context.js')
           const enrichedFrames = await withTimeout(
-            attachSourceContext(frames),
+            sourceCtx.attachSourceContext(frames),
             SOURCE_CONTEXT_TIMEOUT_MS,
             'attachSourceContext timed out',
           )
@@ -941,16 +951,25 @@ function canDispatch(): boolean {
 // the small-span allowance without admitting arbitrary user context.
 function isSimpleRequest(event: SDKEvent): boolean {
   const rec = event as unknown as Record<string, unknown>
-  if (rec['body'] !== undefined) return false
-  const headers = rec['headers']
-  if (headers !== undefined) {
-    if (typeof headers !== 'object' || headers === null) return false
-    for (const _k in headers as Record<string, unknown>) return false
-  }
-  const query = rec['query']
-  if (query !== undefined) {
-    if (typeof query !== 'object' || query === null) return false
-    for (const _k in query as Record<string, unknown>) return false
+  let remaining = 2048
+  let fields = 0
+  // Small scalar payloads are cheaper to normalize and scrub locally than to
+  // allocate a job and structured-clone the same object across the worker.
+  for (const section of ['headers', 'query', 'body'] as const) {
+    const record = rec[section]
+    if (record === undefined) continue
+    if (!record || typeof record !== 'object' || Array.isArray(record)) return false
+    const prototype = Object.getPrototypeOf(record)
+    if (prototype !== Object.prototype && prototype !== null) return false
+    for (const key in record as Record<string, unknown>) {
+      if (!Object.hasOwn(record, key)) continue
+      const value = (record as Record<string, unknown>)[key]
+      if (++fields > 16) return false
+      if (typeof value === 'string') remaining -= key.length + value.length
+      else if (typeof value === 'number' || typeof value === 'boolean' || value === null) remaining -= key.length + 8
+      else return false
+      if (remaining < 0) return false
+    }
   }
   return true
 }
@@ -984,27 +1003,11 @@ function boundedTrace(root: unknown): boolean {
   return true
 }
 
-// Only cache dictionaries from the SDK-owned standalone span. The aggregate
-// can reuse the same check by identity, never by a caller-controlled span ID.
-// Avoid allocating `{ count, longest }` per span by packing both into one Smi:
-// low 20 bits = longest value length (<= 1,048,575), high bits = attribute count.
-const LONGEST_MASK = 0xfffff
-const COUNT_SHIFT = 1048576
-const validatedAttributes = new WeakMap<object, number>()
-
-// Called while copying the SDK's scalar OTel attributes. Identity is private
-// and the dictionary cannot change between admission and deferred processing.
-export function rememberSpanAttributes(attrs: object, count: number, longest: number): void {
-  if (count < 0 || longest < 0 || longest > LONGEST_MASK) return
-  validatedAttributes.set(Object.freeze(attrs), count * COUNT_SHIFT + longest)
-}
-
 function fitsCurrentLimits(attrs: unknown, engine: LimitsEngine): boolean {
-  if (!attrs || typeof attrs !== 'object') return false
-  const packed = validatedAttributes.get(attrs)
+  const packed = getValidatedSpanAttributes(attrs)
   if (packed === undefined) return false
-  const longest = packed & LONGEST_MASK
-  const count = (packed - longest) / COUNT_SHIFT
+  const longest = packed & SPAN_ATTR_LONGEST_MASK
+  const count = (packed - longest) / SPAN_ATTR_COUNT_SHIFT
   return engine.fitsSpanAttributes(count, longest)
 }
 
@@ -1013,7 +1016,7 @@ function boundedSpan(span: Record<string, unknown>, owned = false): boolean {
   if (typeof span.name !== 'string' || span.name.length > 256 ||
       (span.statusMessage !== undefined && (typeof span.statusMessage !== 'string' || span.statusMessage.length > 8192))) return false
   if (!attrs || Object.getPrototypeOf(attrs) !== null) return false
-  if (validatedAttributes.has(attrs)) return true
+  if (isValidatedSpanAttributes(attrs)) return true
   let size = 0
   let longest = 0
   let count = 0

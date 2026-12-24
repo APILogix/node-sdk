@@ -25,7 +25,7 @@ export const ERROR_DEFAULTS = Object.freeze({
   /** Node-side `Error.stackTraceLimit` — frames beyond this are dropped. */
   stackTraceLimit: 50,
   /** Whether to read source files and attach surrounding lines to stack frames. */
-  attachSourceContext: true,
+  attachSourceContext: false,
   grouping: Object.freeze({
     enabled: true,
     normalizePaths: true,

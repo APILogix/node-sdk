@@ -8,7 +8,8 @@ export interface PipelineBatch {
   id: number
   config?: { privacy: PrivacyConfig; metadata: EventMetadata } | undefined
   events: SDKEvent[]
-  labels: (object | undefined)[]
+  labels?: (object | undefined)[] | undefined
+  sharedLabel?: object | undefined
 }
 
 // Messages on one port are FIFO. A replacement worker always receives
@@ -16,14 +17,14 @@ export interface PipelineBatch {
 let current: { policy: SecurityScrubber; metadata: EventMetadata } | undefined
 const encoder = new TextEncoder()
 const replies: MessagePort | null = workerData?.replies ?? parentPort
-parentPort?.on('message', ({ id, config, events, labels }: PipelineBatch) => {
+parentPort?.on('message', ({ id, config, events, labels, sharedLabel }: PipelineBatch) => {
   if (config) current = { policy: SecurityScrubber.createIsolated(config.privacy), metadata: config.metadata }
   if (!current) throw new Error('Missing pipeline worker configuration')
   const { policy, metadata } = current
   const results = events.map((event, index) => {
     try {
       const clean = policy.scrub(normalizeEvent(event, metadata))
-      const resource = labels[index]
+      const resource = sharedLabel ?? labels?.[index]
       if (resource) Object.assign(clean, { resource })
       return JSON.stringify(clean)
     } catch {

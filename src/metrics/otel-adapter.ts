@@ -28,10 +28,13 @@ import {
 } from '@opentelemetry/semantic-conventions'
 import { metrics, context, type Meter, type Histogram, type Counter, type UpDownCounter, type Gauge } from '@opentelemetry/api'
 import { suppressTracing } from '@opentelemetry/core'
+import { runtimeModules } from '../core/runtime-modules.js'
+import { registerOtelMetricsAdapter } from './registry.js'
 import { getLogger } from '../utils/logger.js'
 import type { LynkTraceMetricReader } from './pulse-metric-reader.js'
 import { SDK_NAME, SDK_VERSION } from '../constants/version.js'
 import type { ResourceAttributes } from '../utils/resource-detector.js'
+import type { SDKInitOptions } from '../types/config.js'
 import os from 'node:os'
 
 const METER_PROVIDER_SYMBOL = Symbol.for('lynktrace.otel.meter-provider')
@@ -45,6 +48,7 @@ interface GlobalWithMeterProvider {
 // ─── Types ──────────────────────────────────────────────────────────────────
 
 export interface OtelMetricsConfig {
+  otlp?: SDKInitOptions['otlpMetrics']
   /** Flush interval in milliseconds. Default: 10000 (10s) */
   flushIntervalMs?: number
   /** Max bucket size for exponential histogram. Default: 160 */
@@ -120,11 +124,13 @@ class OtelMetricsManager {
         ...(customResources ?? {}),
       })
 
-      this.reader = new LynkTraceMetricReader({ percentiles })
+      const reader = options.otlp
+        ? (load('./otlp-metric-reader.js') as typeof import('./otlp-metric-reader.js')).createOtlpMetricReader(options.otlp)
+        : (this.reader = new LynkTraceMetricReader({ percentiles }))
 
       const meterProviderOptions: MeterProviderOptions = {
         resource,
-        readers: [this.reader],
+        readers: [reader],
         views: [
           { instrumentType: InstrumentType.HISTOGRAM, aggregationCardinalityLimit: cardinalityLimit,
             aggregation: { type: AggregationType.EXPONENTIAL_HISTOGRAM, options: { maxSize: maxBuckets } } },
@@ -145,12 +151,12 @@ class OtelMetricsManager {
       globalState[METER_PROVIDER_SYMBOL_LEGACY] = true
       this.ownsProvider = true
 
-      this.flushTimer = setInterval(() => {
+      if (this.reader) this.flushTimer = setInterval(() => {
         context.with(suppressTracing(context.active()), () => {
           void this.flush()
         })
       }, this.flushIntervalMs)
-      this.flushTimer.unref()
+      this.flushTimer?.unref()
 
       this.initialized = true
 
@@ -255,9 +261,10 @@ class OtelMetricsManager {
    * Force-flush all pending metrics through the event pipeline.
    */
   async flush(internalTelemetry = false): Promise<void> {
-    if (!this.reader || this.stopping) return
+    if (this.stopping) return
     try {
-      await this.reader.collectAndExport(internalTelemetry)
+      if (this.reader) await this.reader.collectAndExport(internalTelemetry)
+      else await this.provider?.forceFlush()
     } catch (err) {
       getLogger().error('Failed to flush OTel metrics', { error: err })
     }
@@ -334,4 +341,6 @@ class OtelMetricsManager {
 // ─── Singleton ──────────────────────────────────────────────────────────────
 
 export const otelMetrics = new OtelMetricsManager()
+registerOtelMetricsAdapter(otelMetrics)
+runtimeModules.otelMetrics = { shutdown: () => otelMetrics.shutdown() }
 export { OtelMetricsManager }

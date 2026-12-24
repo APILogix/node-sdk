@@ -19,6 +19,7 @@ import { extname, normalize, resolve, relative, sep, dirname } from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import type { StackFrame } from '../types/event.js'
+import { runtimeModules } from '../core/runtime-modules.js'
 import { getLogger } from '../utils/logger.js'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
 import { ConfigManager } from '../core/config-manager.js'
@@ -367,4 +368,9 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
   } finally {
     if (timer) clearTimeout(timer)
   }
+}
+
+runtimeModules.sourceContext = {
+  attachSourceContext,
+  reset: () => resetSourceContextCache(),
 }

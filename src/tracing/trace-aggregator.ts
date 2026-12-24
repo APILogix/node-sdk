@@ -43,8 +43,11 @@ import { SamplingEngine } from '../core/sampling-engine.js'
 import type { EventMetadata } from '../types/event.js'
 import { spanDurationTracker } from './span-duration.js'
 import { generateId } from '../utils/uuid.js'
+import { loadShedder } from '../transport/load-shedder.js'
 
 const MAX_TOTAL_BUFFERED_SPANS = 10_000
+const DEFAULT_MAX_BUFFERED_SPAN_BYTES = 16 * 1024 * 1024
+export const SPAN_RETAINED_BYTES = Symbol('lynktrace.spanRetainedBytes')
 const WHEEL_TICK_MS = 10
 const DEFAULT_MAX_FINALIZATIONS_PER_TICK = 32
 
@@ -108,6 +111,7 @@ interface PendingTrace {
   finalizationDeadline: number | null
   /** All buffered span events for this trace, keyed by spanId. */
   spans: Map<string, Record<string, unknown>>
+  retainedBytes: number
   /** The root span event, if it has arrived. */
   rootSpan: Record<string, unknown> | null
   /** When this trace entry was first created (for timeout eviction). */
@@ -121,6 +125,8 @@ interface PendingTrace {
 // ─── Configuration ──────────────────────────────────────────────────────────
 
 export interface TraceAggregatorConfig {
+  /** Global estimated memory ceiling for finished spans held by the assembler. */
+  readonly maxBufferedSpanBytes?: number
   /**
    * Maximum number of pending traces in the buffer.
    * When exceeded, the oldest trace is evicted and flushed as partial.
@@ -169,6 +175,8 @@ export class TraceAggregator {
   private readonly finalizedRing: Array<string | undefined> = new Array<string | undefined>(this.maxFinalizedHistory)
   private finalizedHead = 0
   private bufferedSpanCount = 0
+  private bufferedSpanBytes = 0
+  private readonly maxBufferedSpanBytes: number
   private lateSpansEmitted = 0
   private truncatedSpans = 0
 
@@ -187,6 +195,7 @@ export class TraceAggregator {
   private sweepTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(config: TraceAggregatorConfig = {}) {
+    this.maxBufferedSpanBytes = Math.max(1, config.maxBufferedSpanBytes ?? DEFAULT_MAX_BUFFERED_SPAN_BYTES)
     this.maxPendingTraces = config.maxPendingTraces ?? 2000
     this.orphanTimeoutMs = config.orphanTimeoutMs ?? 30_000
     this.sweepIntervalMs = config.sweepIntervalMs ?? 10_000
@@ -490,14 +499,32 @@ export class TraceAggregator {
     }
 
     let trace = this.pending.get(traceId)
-    if (!trace?.spans.has(spanId) && this.bufferedSpanCount >= MAX_TOTAL_BUFFERED_SPANS) {
+    const estimatedBytes = retainedSpanBytes(spanEvent)
+    const previous = trace?.spans.get(spanId)
+    const byteDelta = estimatedBytes - (previous ? retainedSpanBytes(previous) : 0)
+    if (estimatedBytes > this.maxBufferedSpanBytes) {
+      this.recordTruncatedSpan()
+      return 'ignored'
+    }
+    if ((!previous && this.bufferedSpanCount >= MAX_TOTAL_BUFFERED_SPANS) ||
+      this.bufferedSpanBytes + byteDelta > this.maxBufferedSpanBytes) {
       this.evictOldest()
+      // Eviction can finalize the very trace being admitted. Never recreate
+      // that trace or exceed the global span budget if eviction freed no spans.
+      if (this.finalizedTraces.has(traceId)) return 'late'
+      if ((!previous && this.bufferedSpanCount >= MAX_TOTAL_BUFFERED_SPANS) ||
+        this.bufferedSpanBytes + byteDelta > this.maxBufferedSpanBytes) {
+        this.recordTruncatedSpan()
+        return 'ignored'
+      }
       trace = this.pending.get(traceId)
     }
     if (!trace) trace = this.getOrCreateTrace(traceId)
 
     if (!trace.spans.has(spanId)) this.bufferedSpanCount++
     trace.spans.set(spanId, spanEvent)
+    trace.retainedBytes += byteDelta
+    this.bufferedSpanBytes += byteDelta
     // The synchronous OTel processor immediately calls onSpanEnd, which
     // owns the activity timestamp, deadline and quiescence transition.
     if (endImmediatelyFollows) {
@@ -573,6 +600,8 @@ export class TraceAggregator {
     return this.pending.size
   }
 
+  get bufferedBytes(): number { return this.bufferedSpanBytes }
+
   recordLateSpanEmitted(): void {
     this.lateSpansEmitted++
   }
@@ -616,6 +645,7 @@ export class TraceAggregator {
       lastActivityAt: Date.now(),
       finalizationDeadline: null,
       spans: new Map(),
+      retainedBytes: 0,
       rootSpan: null,
       createdAt: Date.now(),
       finalizationDueAt: null,
@@ -645,6 +675,7 @@ export class TraceAggregator {
     // Remove from pending before processing to prevent re-entry
     this.pending.delete(traceId)
     this.bufferedSpanCount = Math.max(0, this.bufferedSpanCount - trace.spans.size)
+    this.bufferedSpanBytes = Math.max(0, this.bufferedSpanBytes - trace.retainedBytes)
     this.markFinalized(traceId)
 
     // Clean up span duration tracker synchronously to avoid timer handle churn under load
@@ -655,34 +686,49 @@ export class TraceAggregator {
     const logger = getLogger()
 
     try {
-      const spans = Array.from(trace.spans.values())
-      if (spans.length === 0) return
+      const spanCount = trace.spans.size
+      if (spanCount === 0) return
 
-      // Find the root span — either the one we detected or find by missing parentSpanId / remote parent
+      // Single pass over retained spans to resolve root, duration bounds, and
+      // error status without allocating intermediate arrays or closure frames.
       let rootSpanEvent = trace.rootSpan
-      if (!rootSpanEvent) {
-        rootSpanEvent = spans.find(s => !s.parentSpanId || s.parentIsRemote === true) ?? null
+      let earliestSpan: Record<string, unknown> | null = null
+      let earliestStart = Infinity
+      let minStart = Infinity
+      let maxEnd = -Infinity
+      let hasError = false
+      for (const s of trace.spans.values()) {
+        if (!rootSpanEvent && (!s.parentSpanId || s.parentIsRemote === true)) {
+          rootSpanEvent = s
+        }
+        const sStart = s.startTime as number
+        const sEnd = s.endTime as number
+        if (typeof sStart === 'number') {
+          if (sStart < earliestStart) {
+            earliestStart = sStart
+            earliestSpan = s
+          }
+          if (sStart < minStart) minStart = sStart
+        } else if (!earliestSpan) {
+          earliestSpan = s
+        }
+        if (typeof sEnd === 'number' && sEnd > maxEnd) maxEnd = sEnd
+        if (!hasError) {
+          hasError = s.status === 'error' ||
+            (Array.isArray(s.events) && s.events.some((e: any) => e.name === 'exception'))
+        }
       }
 
       const isPartial = !rootSpanEvent
-
       // If no root, pick the span with earliest startTime as synthetic root
       if (!rootSpanEvent) {
-        rootSpanEvent = spans.reduce((earliest, s) => {
-          const eStart = earliest.startTime as number
-          const sStart = s.startTime as number
-          return sStart < eStart ? s : earliest
-        })
+        rootSpanEvent = earliestSpan!
       }
 
       // Calculate total duration from root (or max child end minus min start)
       let totalDuration = (rootSpanEvent.duration as number) ?? 0
-      if (spans.length > 1) {
-        const minStart = spans.reduce((min, s) => Math.min(min, (s.startTime as number) ?? min), (rootSpanEvent.startTime as number) ?? 0)
-        const maxEnd = spans.reduce((max, s) => Math.max(max, (s.endTime as number) ?? max), (rootSpanEvent.endTime as number) ?? 0)
-        if (maxEnd > minStart) {
-          totalDuration = Math.max(totalDuration, maxEnd - minStart)
-        }
+      if (spanCount > 1 && minStart !== Infinity && maxEnd !== -Infinity && maxEnd > minStart) {
+        totalDuration = Math.max(totalDuration, maxEnd - minStart)
       }
 
       // Tail-sampling decision:
@@ -692,11 +738,9 @@ export class TraceAggregator {
         ((rootSpanEvent as any).traceFlags !== undefined ? ((rootSpanEvent as any).traceFlags & 1) === 1 : false)
       )
 
-      // 2. Did ANY span in the trace encounter an error or exception?
-      const hasError = spans.some(s =>
-        s.status === 'error' ||
-        (Array.isArray(s.events) && s.events.some((e: any) => e.name === 'exception'))
-      )
+      // Preserve error groups and shed ordinary traces before allocating the
+      // span tree and its transport document under critical pressure.
+      if (loadShedder.shouldShedEarlySpan(traceId, hasError)) return
 
       // 3. Did total duration exceed the slow trace threshold?
       const isSlow = totalDuration >= this.slowTraceThresholdMs
@@ -711,40 +755,46 @@ export class TraceAggregator {
           hasError,
           isSlow,
           totalDuration,
-          spanCount: spans.length,
+          spanCount,
         })
         return
       }
 
       const isTailPromoted = !isHeadSampled && (hasError || isSlow)
 
-      // Build the tree: Index children by parentSpanId once (O(n))
-      const childrenByParent = new Map<string, Record<string, unknown>[]>()
-      for (const span of spans) {
-        const parentId = span.parentSpanId as string | undefined
-        if (!parentId) continue
-        const list = childrenByParent.get(parentId)
-        if (list) {
-          list.push(span)
-        } else {
-          childrenByParent.set(parentId, [span])
-        }
-      }
-      for (const list of childrenByParent.values()) {
-        if (list.length > 1) list.sort((a, b) => (a.startTime as number) - (b.startTime as number))
-      }
-      const visitedSpanIds = new Set<string>()
-      const rootAggregated = this.buildTree(rootSpanEvent, childrenByParent, visitedSpanIds)
-
-      // Ensure all collected spans are included in the trace tree even if an intermediate parent was dropped or filtered upstream
-      if (visitedSpanIds.size < spans.length) {
-        for (const orphan of spans) {
-          if (!visitedSpanIds.has(orphan.spanId as string)) {
-            rootAggregated.children.push(this.buildTree(orphan, childrenByParent, visitedSpanIds))
+      let rootAggregated: AggregatedSpan
+      if (spanCount === 1) {
+        rootAggregated = createAggregatedNode(rootSpanEvent)
+      } else {
+        // Build the tree: Index children by parentSpanId once (O(n))
+        const childrenByParent = new Map<string, Record<string, unknown>[]>()
+        for (const span of trace.spans.values()) {
+          const parentId = span.parentSpanId as string | undefined
+          if (!parentId) continue
+          const list = childrenByParent.get(parentId)
+          if (list) {
+            list.push(span)
+          } else {
+            childrenByParent.set(parentId, [span])
           }
         }
+        for (const list of childrenByParent.values()) {
+          if (list.length > 1) list.sort((a, b) => (a.startTime as number) - (b.startTime as number))
+        }
+        const visitedSpanIds = new Set<string>()
+        const rootMutable = this.buildTree(rootSpanEvent, childrenByParent, visitedSpanIds)
 
-        rootAggregated.children.sort((a, b) => a.startTime - b.startTime)
+        // Ensure all collected spans are included in the trace tree even if an intermediate parent was dropped or filtered upstream
+        if (visitedSpanIds.size < spanCount) {
+          for (const orphan of trace.spans.values()) {
+            if (!visitedSpanIds.has(orphan.spanId as string)) {
+              rootMutable.children.push(this.buildTree(orphan, childrenByParent, visitedSpanIds))
+            }
+          }
+
+          rootMutable.children.sort((a, b) => a.startTime - b.startTime)
+        }
+        rootAggregated = rootMutable
       }
 
       const traceDocument: TraceDocument = {
@@ -752,7 +802,7 @@ export class TraceAggregator {
         eventId: generateId(),
         traceId,
         rootSpan: rootAggregated,
-        spanCount: spans.length,
+        spanCount,
         totalDuration,
         isPartial,
         metadata: rootSpanEvent.metadata as EventMetadata | undefined,
@@ -770,7 +820,7 @@ export class TraceAggregator {
       // If this trace was unsampled at head time but promoted by tail-sampling,
       // also emit the individual spans marked with tailSampled only when standalone spans are enabled.
       if (isTailPromoted && !SamplingEngine.getInstance()?.standaloneSpansDisabled()) {
-        for (const span of spans) {
+        for (const span of trace.spans.values()) {
           try {
             const spanToEmit = { ...span, eventId: span.eventId ?? generateId(), tailSampled: true, __lynktraceInternal: true, __pulseInternal: true }
             processEvent(spanToEmit as unknown as import('../types/event.js').SDKEvent)
@@ -783,7 +833,7 @@ export class TraceAggregator {
 
       logger.debug('Trace aggregated and emitted', {
         traceId,
-        spanCount: spans.length,
+        spanCount,
         isPartial,
         totalDuration,
         tailSampled: isTailPromoted,
@@ -801,32 +851,9 @@ export class TraceAggregator {
     rootEvent: Record<string, unknown>,
     childrenByParent: ReadonlyMap<string, Record<string, unknown>[]>,
     visited?: Set<string>,
-  ): AggregatedSpan {
-    type MutableAggregatedSpan = {
-      -readonly [Key in keyof AggregatedSpan]: AggregatedSpan[Key] extends readonly (infer Item)[]
-        ? Item[]
-        : AggregatedSpan[Key]
-    }
+  ): MutableAggregatedSpan {
     const visitedSpanIds = visited ?? new Set<string>()
-    const createNode = (event: Record<string, unknown>): MutableAggregatedSpan => ({
-      spanId: event.spanId as string,
-      traceId: event.traceId as string | undefined,
-      parentSpanId: event.parentSpanId as string | undefined,
-      name: event.name as string,
-      kind: event.kind as string | undefined,
-      startTime: event.startTime as number,
-      endTime: event.endTime as number,
-      duration: (event.duration as number) ?? 0,
-      exclusiveDuration: event.exclusiveDuration as number | undefined,
-      status: event.status as string,
-      statusMessage: event.statusMessage as string | undefined,
-      attributes: event.attributes as Record<string, unknown> | undefined,
-      events: event.events as AggregatedSpan['events'],
-      links: event.links as AggregatedSpan['links'],
-      children: [],
-    })
-
-    const root = createNode(rootEvent)
+    const root = createAggregatedNode(rootEvent)
     visitedSpanIds.add(root.spanId)
     // Keep just node references. Reverse order visits each child before
     // its parent without recursive calls or pairs of traversal frames.
@@ -839,7 +866,7 @@ export class TraceAggregator {
         const id = child.spanId as string
         if (visitedSpanIds.has(id)) continue
         visitedSpanIds.add(id)
-        const next = createNode(child)
+        const next = createAggregatedNode(child)
         node.children.push(next)
         nodes.push(next)
       }
@@ -893,6 +920,79 @@ export class TraceAggregator {
       this.flushTrace(oldestTraceId as string)
     }
   }
+}
+
+type MutableAggregatedSpan = {
+  -readonly [Key in keyof AggregatedSpan]: AggregatedSpan[Key] extends readonly (infer Item)[]
+    ? Item[]
+    : AggregatedSpan[Key]
+}
+
+function createAggregatedNode(event: Record<string, unknown>): MutableAggregatedSpan {
+  return {
+    spanId: event.spanId as string,
+    traceId: event.traceId as string | undefined,
+    parentSpanId: event.parentSpanId as string | undefined,
+    name: event.name as string,
+    kind: event.kind as string | undefined,
+    startTime: event.startTime as number,
+    endTime: event.endTime as number,
+    duration: (event.duration as number) ?? 0,
+    exclusiveDuration: event.exclusiveDuration as number | undefined,
+    status: event.status as string,
+    statusMessage: event.statusMessage as string | undefined,
+    attributes: event.attributes as Record<string, unknown> | undefined,
+    events: event.events as AggregatedSpan['events'],
+    links: event.links as AggregatedSpan['links'],
+    children: [],
+  }
+}
+
+function retainedSpanBytes(event: Record<string, unknown>): number {
+  const estimateDesc = Object.getOwnPropertyDescriptor(event, SPAN_RETAINED_BYTES)
+  const estimate = estimateDesc && 'value' in estimateDesc ? estimateDesc.value : undefined
+  if (typeof estimate === 'number' && Number.isFinite(estimate)) return Math.max(1, estimate)
+  return estimateSpanBytesNoGetters(event)
+}
+
+function estimateSpanBytesNoGetters(root: Record<string, unknown>): number {
+  let bytes = 512
+  const seen = new WeakSet<object>()
+  const stack: Array<{ value: unknown; depth: number }> = [{ value: root, depth: 0 }]
+  while (stack.length > 0 && bytes <= 64 * 1024 * 1024) {
+    const { value, depth } = stack.pop()!
+    if (value === null || value === undefined) continue
+    const type = typeof value
+    if (type === 'string') {
+      bytes += (value as string).length * 2
+    } else if (type === 'number' || type === 'boolean' || type === 'bigint') {
+      bytes += 8
+    } else if (type === 'object' && depth < 6) {
+      const obj = value as Record<string, unknown>
+      if (seen.has(obj)) continue
+      seen.add(obj)
+      if (Array.isArray(obj)) {
+        bytes += obj.length * 16
+        const limit = Math.min(obj.length, 512)
+        for (let i = 0; i < limit; i++) {
+          const desc = Object.getOwnPropertyDescriptor(obj, i)
+          if (desc && 'value' in desc) stack.push({ value: desc.value, depth: depth + 1 })
+        }
+      } else {
+        const keys = Object.keys(obj)
+        bytes += keys.length * 32
+        const limit = Math.min(keys.length, 512)
+        for (let i = 0; i < limit; i++) {
+          const key = keys[i]!
+          bytes += key.length * 2
+          // Never trigger accessor getters on unmaterialized or unsampled spans.
+          const desc = Object.getOwnPropertyDescriptor(obj, key)
+          if (desc && 'value' in desc) stack.push({ value: desc.value, depth: depth + 1 })
+        }
+      }
+    }
+  }
+  return Math.max(1, bytes)
 }
 
 // ─── Singleton ──────────────────────────────────────────────────────────────

@@ -18,6 +18,27 @@ const MAX_OBJECT_NODES = 2_000
 const MAX_TOTAL_STRING_CHARS = 512 * 1024
 const MAX_SNAPSHOT_OBJECT_NODES = 1_000
 const MAX_SNAPSHOT_STRING_CHARS = 128 * 1024
+
+// Avoid allocating `{ count, longest }` per span by packing both into one Smi:
+// low 20 bits = longest value length (<= 1,048,575), high bits = attribute count.
+export const SPAN_ATTR_LONGEST_MASK = 0xfffff
+export const SPAN_ATTR_COUNT_SHIFT = 1048576
+const validatedAttributes = new WeakMap<object, number>()
+
+/** Record a private SDK-owned flat scalar span attribute dictionary (no Object.freeze overhead). */
+export function rememberSpanAttributes(attrs: object, count: number, longest: number): void {
+  if (count < 0 || longest < 0 || longest > SPAN_ATTR_LONGEST_MASK) return
+  validatedAttributes.set(attrs, count * SPAN_ATTR_COUNT_SHIFT + longest)
+}
+
+export function getValidatedSpanAttributes(attrs: unknown): number | undefined {
+  if (!attrs || typeof attrs !== 'object') return undefined
+  return validatedAttributes.get(attrs)
+}
+
+export function isValidatedSpanAttributes(attrs: unknown): boolean {
+  return getValidatedSpanAttributes(attrs) !== undefined
+}
 const MAX_TRACE_OBJECT_NODES = 250_000
 const MAX_TRACE_STRING_CHARS = 4 * 1024 * 1024
 let normalizationPasses = 0
@@ -247,7 +268,11 @@ function normalizeSpanNode(
       if (!admitKey(key, budget)) { omitted = true; continue }
       try {
         const nested = record[key]
-        if (nested !== null && typeof nested === 'object') {
+        if (nested === null || nested === undefined || typeof nested === 'number' || typeof nested === 'boolean') {
+          result[key] = nested
+        } else if (key === 'attributes' && isValidatedSpanAttributes(nested)) {
+          result[key] = nested
+        } else if (typeof nested === 'object') {
           seen ??= new WeakSet<object>()
           result[key] = truncateObject(nested, MAX_OBJECT_DEPTH, 1, seen, budget)
         } else {
@@ -336,18 +361,23 @@ function truncateObject(
   }
 
   // Primitive fields dominate event snapshots and never need a cycle guard.
-  seen ??= new WeakSet<object>()
-  if (seen.has(value)) {
+  // Defer WeakSet allocation until a nested object is actually encountered.
+  if (seen?.has(value)) {
     return '[circular]'
   }
-  seen.add(value)
+  seen?.add(value)
 
   if (Array.isArray(value)) {
     const len = value.length
     const limit = len > MAX_ARRAY_LENGTH ? MAX_ARRAY_LENGTH : len
     const truncated = new Array(len > MAX_ARRAY_LENGTH ? limit + 1 : limit)
     for (let i = 0; i < limit; i++) {
-      truncated[i] = truncateObject(value[i], maxDepth, currentDepth + 1, seen, budget)
+      const item = value[i]
+      if (item !== null && typeof item === 'object' && !seen) {
+        seen = new WeakSet<object>()
+        seen.add(value)
+      }
+      truncated[i] = truncateObject(item, maxDepth, currentDepth + 1, seen, budget)
     }
     if (len > MAX_ARRAY_LENGTH) {
       truncated[limit] = `[...${len - MAX_ARRAY_LENGTH} more items]`
@@ -362,7 +392,12 @@ function truncateObject(
     const view = value as unknown as ArrayLike<unknown>
     for (let i = 0; i < MAX_OBJECT_KEYS && budget.remainingNodes > 0; i++) {
       if (!admitKey(String(i), budget)) break
-      result[i] = truncateObject(view[i], maxDepth, currentDepth + 1, seen, budget)
+      const item = view[i]
+      if (item !== null && typeof item === 'object' && !seen) {
+        seen = new WeakSet<object>()
+        seen.add(value)
+      }
+      result[i] = truncateObject(item, maxDepth, currentDepth + 1, seen, budget)
     }
     result['__truncated'] = '[truncated]'
     return result
@@ -397,6 +432,10 @@ function truncateObject(
           result[key] = currentDepth + 1 >= maxDepth ? '[max depth]' : nested
         }
       } else {
+        if (!seen) {
+          seen = new WeakSet<object>()
+          seen.add(value)
+        }
         result[key] = truncateObject(nested, maxDepth, currentDepth + 1, seen, budget)
       }
     } catch {

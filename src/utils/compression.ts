@@ -17,14 +17,17 @@ async function withCompressionSlot<T>(fn: () => Promise<T>): Promise<T> {
     await new Promise<void>(resolve => {
       compressionWaiters.push(resolve)
     })
+  } else {
+    activeCompressions++
   }
-  activeCompressions++
   try {
     return await fn()
   } finally {
-    activeCompressions--
     const next = compressionWaiters.shift()
+    // Hand the occupied slot directly to the next waiter. A new caller
+    // cannot acquire it while the resumed waiter is still a queued microtask.
     if (next) next()
+    else activeCompressions--
   }
 }
 
@@ -51,9 +54,12 @@ export async function compressGzip(data: Buffer): Promise<Buffer> {
  */
 export async function compressBrotli(data: Buffer): Promise<Buffer> {
   return withCompressionSlot(async () => {
+    const chunkSize = Math.max(16_384, Math.min(262_144, Math.ceil(data.length / 4)))
     return await brotliAsync(data, {
+      chunkSize,
       params: {
         [constants.BROTLI_PARAM_QUALITY]: 1,
+        [constants.BROTLI_PARAM_SIZE_HINT]: data.length,
       },
     }) as Buffer
   })
@@ -63,7 +69,7 @@ export async function compressBrotli(data: Buffer): Promise<Buffer> {
  * Minimum payload size for compression to be worthwhile.
  * Below this threshold, compression overhead exceeds savings.
  */
-const MIN_COMPRESSION_BYTES = 1024
+export const MIN_COMPRESSION_BYTES = 1024
 
 /**
  * Compresses data using the specified algorithm.

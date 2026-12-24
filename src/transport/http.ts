@@ -6,8 +6,7 @@ import { SDKError, toError } from '../core/errors.js'
 import { getLogger } from '../utils/logger.js'
 import { compress, contentEncoding, type CompressionAlgorithm } from '../utils/compression.js'
 import { generateId } from '../utils/uuid.js'
-import { context } from '@opentelemetry/api'
-import { suppressTracing } from '@opentelemetry/core'
+import { withTracingSuppressed } from '../utils/otel-suppress.js'
 import { SerializationPool } from './serialization-pool.js'
 import { safeJsonStringify } from '../utils/safe-json.js'
 
@@ -98,7 +97,7 @@ export async function postJson<T>(
       requestHeaders['Content-Encoding'] = encoding
     }
 
-    const response = await context.with(suppressTracing(context.active()), () =>
+    const response = await withTracingSuppressed(() =>
       fetch(url, {
         method: 'POST',
         headers: {

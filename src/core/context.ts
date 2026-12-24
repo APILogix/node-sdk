@@ -247,16 +247,17 @@ export function createContextStore(
  * The context is automatically propagated through all async operations.
  */
 export function withContext<T>(store: ContextStore, fn: () => T): T {
-  const current = otelContext.active()
-  if (contextStorage.getStore() === store && current.getValue(CONTEXT_STORE_KEY) === store) {
+  // Single AsyncLocalStorage scope: contextStorage propagates across all async
+  // boundaries (promises, timers, HTTP callbacks, OTel context.with). Avoid
+  // cloning OTel's BaseContext Map and nesting a second AsyncLocalStorage.run().
+  if (contextStorage.getStore() === store) {
     attachRequestContextToActiveSpan(store)
     return fn()
   }
-  const ctx = current.setValue(CONTEXT_STORE_KEY, store)
-  return contextStorage.run(store, () => otelContext.with(ctx, () => {
+  return contextStorage.run(store, () => {
     attachRequestContextToActiveSpan(store)
     return fn()
-  }))
+  })
 }
 
 export function bindContext<T extends (...args: never[]) => unknown>(

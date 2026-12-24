@@ -1,5 +1,12 @@
 /** Visit hierarchy iteratively; attribute depth limits must not amputate spans. */
 export function mapSpanTree<T>(root: T, map: (node: T) => T): T {
+  if (!root || typeof root !== 'object') return root
+  const rootChildren = (root as { children?: T[] }).children
+  if (!Array.isArray(rootChildren) || rootChildren.length === 0) {
+    const mapped = map(root)
+    ;(mapped as { children?: T[] }).children = []
+    return mapped
+  }
   const seen = new WeakSet<object>()
   const result: T[] = []
   const pending: Array<{ node: T; target: T[] }> = [{ node: root, target: result }]

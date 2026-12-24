@@ -143,7 +143,7 @@ describe('Fix 3: default sampling.spans = 0, embedded tree completeness, tail & 
     assert.equal(registry.resolve({ type: 'span' } as any).route, 'spans')
   })
 
-  it('emits 2 events/req (request + trace) at spans=0 and 5 events/req at spans=1 with equal tree span count', async () => {
+  it('emits 2 events/req (request + trace) at spans=0 and 4 events/req at spans=1 without tracing SDK middleware', async () => {
     const eventsOff = await runExpressTraffic(0)
     const eventsOn = await runExpressTraffic(1)
 
@@ -160,8 +160,13 @@ describe('Fix 3: default sampling.spans = 0, embedded tree completeness, tail & 
     const onSpans = eventsOn.filter(e => e.type === 'span')
     assert.equal(onRequests.length, 1)
     assert.equal(onTraces.length, 1)
-    assert.equal(onSpans.length, 3, `expected 3 standalone spans at spans=1, got ${onSpans.length}`)
-    assert.equal(eventsOn.length, 5, 'spans=1 must emit 5 events/req')
+    assert.equal(onSpans.length, 2, `expected 2 standalone spans (server + route handler, excluding SDK middleware) at spans=1, got ${onSpans.length}`)
+    assert.equal(
+      onSpans.some(s => String(s.name ?? '').includes('lynktraceExpressMiddleware')),
+      false,
+      'SDK middleware span must be excluded via ExpressInstrumentation ignoreLayers',
+    )
+    assert.equal(eventsOn.length, 4, 'spans=1 must emit 4 events/req')
 
     const embeddedOff = countTreeSpans(offTraces[0].rootSpan)
     const embeddedOn = countTreeSpans(onTraces[0].rootSpan)

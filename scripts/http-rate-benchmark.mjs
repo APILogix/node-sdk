@@ -24,8 +24,14 @@ const spawn = async (...args) => {
 if (role === 'collector') {
     const { TEST_REMOTE_CONFIG: c } = await import('../dist-tests/tests/fixtures/remote-config.js')
     Object.assign(c.features, { tracing: true, requestCapture: true, errors: true, metrics: true })
-    Object.assign(c.sampling, { traces: 1, requests: 1, errors: 1, metrics: 1, spans: Number(process.env.SPAN_RATE ?? 0) })
-    if (process.env.ADAPTIVE === '1') c.sampling.adaptive = true
+    Object.assign(c.sampling, { traces: Number(process.env.TRACE_RATE ?? 1), requests: Number(process.env.REQUEST_RATE ?? 1), errors: 1, metrics: 1, spans: Number(process.env.SPAN_RATE ?? 0) })
+    if (process.env.ADAPTIVE === '1') {
+        c.sampling.adaptive = true
+        Object.assign(c.features, { adaptiveSampling: true, runtimeMetrics: true, eventLoopMonitoring: true, gcMonitoring: true })
+        c.instrumentation.eventEmitterPatch = false
+    }
+    if (process.env.MEMORY_LIMIT_MB) c.limits.maxMemoryMb = Number(process.env.MEMORY_LIMIT_MB)
+    if (process.env.COMPLEX_PAYLOAD === '1') c.privacy.capture.query = true
     for (const [name, r] of Object.entries(c.transport.routes))
         Object.assign(r, { url: 'http://127.0.0.1:19221/api/v1/' + name, flushIntervalMs: 100 })
     let counts = {}
@@ -58,6 +64,11 @@ if (role === 'collector') {
             if (req.url === '/v1/init') return res.end(JSON.stringify({ success: true, ...c.sdk, config: c }))
             const b = Buffer.concat(chunks)
             const body = JSON.parse(b[0] === 31 ? gunzipSync(b) : b)
+            if (req.url === '/v1/traces') {
+                for (const resource of body.resourceSpans ?? []) for (const scope of resource.scopeSpans ?? [])
+                    counts.otlpSpan = (counts.otlpSpan ?? 0) + (scope.spans?.length ?? 0)
+                return res.end('{}')
+            }
             for (const e of body.events ?? []) {
                 counts[e.type] = (counts[e.type] ?? 0) + 1
                 if (process.env.VERIFY_IDS) {
@@ -84,52 +95,130 @@ if (role === 'collector') {
         })
         .listen(19221, host, () => send(true))
 } else if (role === 'app') {
-    const sdk = process.argv[3] === 'on' ? await import('../dist/index.js') : null
+    const mode = process.argv[3]
+    const rate = process.argv[4]
+    const sdk = mode === 'on' || mode === 'otlp' ? await import('../dist/index.js') : mode === 'light' ? await import('../dist/light.js') : null
+    let bareProvider, bareInstrumentations
+    if (mode === 'otel') {
+        const { NodeTracerProvider } = await import('@opentelemetry/sdk-trace-node')
+        const { registerInstrumentations } = await import('@opentelemetry/instrumentation')
+        const { HttpInstrumentation } = await import('@opentelemetry/instrumentation-http')
+        const { ExpressInstrumentation } = await import('@opentelemetry/instrumentation-express')
+        bareProvider = new NodeTracerProvider({ spanProcessors: [] })
+        bareProvider.register()
+        bareInstrumentations = registerInstrumentations({ instrumentations: [new HttpInstrumentation(), new ExpressInstrumentation()] })
+    }
     if (sdk) {
         process.env.LYNKTRACE_ENDPOINT = 'http://127.0.0.1:19221'
-        await sdk.init({ apiKey: 'local-benchmark-synthetic', initTimeoutMs: 10000 })
-        if (!sdk.getHealth().initialized) throw Error('init failed')
+        const config = await sdk.init({ apiKey: 'local-benchmark-synthetic', initTimeoutMs: 10000,
+            ...(process.env.TAIL_SAMPLING && { tailSampling: process.env.TAIL_SAMPLING !== '0' }), resourceDetection: { cloudMetadata: false },
+            ...(mode === 'otlp' && { otlpTraces: { url: 'http://127.0.0.1:19221/v1/traces' } }) })
+        if (!config) throw Error('init failed')
     }
     const app = (await import('express')).default()
-    if (sdk) app.use((await import('../dist/instrumentation/express.js')).lynktraceMiddleware())
+    if (mode === 'on' || mode === 'otlp') app.use((await import('../dist/instrumentation/express.js')).lynktraceMiddleware())
     app.get('/api/v1/test-workload', (_, res) => {
         res.setHeader('Content-Type', 'application/json')
         res.end(JSON.stringify({ status: 'ok', time: Date.now() }))
     })
-    const counters = sdk && process.env.PIPE_STATS ? (await import('../dist/processors/pipeline-dispatch.js')).pipelineStats : null
-    let start, cpu, peak, initial
-    const profile = sdk && process.env.PROFILE
+    const pipeline = sdk && (process.env.PIPE_STATS || process.env.PROFILE_DIR) ? await import('../dist/processors/pipeline-dispatch.js') : null
+    const counters = pipeline?.pipelineStats
+    const serialization = sdk && process.env.PROFILE_DIR ? await import('../dist/transport/serialization-pool.js') : null
+    const compression = sdk && process.env.COMPRESSION_STATS ? await import('../dist/transport/compression-diagnostics.js') : null
+    const diagnostics = sdk ? await import('../dist/internals.js').catch(() => null) : null
+    let start, cpu, mainCpu, peak, initial, workers = [], rssAfterInitMiB = process.memoryUsage.rss() / 1048576
+    let gcCount = 0, gcPauseMs = 0
+    const { PerformanceObserver } = await import('node:perf_hooks')
+    const gcObs = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+            gcCount++
+            gcPauseMs += entry.duration
+        }
+    })
+    try { gcObs.observe({ entryTypes: ['gc'] }) } catch {}
+    const profile = process.env.PROFILE_DIR ? `${process.env.PROFILE_DIR}/${mode}-${rate}` : sdk && process.env.PROFILE
     const session = profile && new (await import('node:inspector/promises')).Session()
     if (session) session.connect()
     const lag = monitorEventLoopDelay({ resolution: 5 })
     setInterval(() => (peak = Math.max(peak, process.memoryUsage.rss())), 50)
     process.on('message', async (x) => {
         if (x === 'start') {
+            compression?.startCompressionDiagnostics()
             initial = counters?.()
+            const pipelineWorker = pipeline?.getPipelineWorkerForDiagnostics?.()
+            const serializationWorkers = serialization?.SerializationPool.getInstance()?.getWorkersForDiagnostics?.() ?? []
+            workers = [
+                ...(pipelineWorker ? [{ kind: 'pipeline', worker: pipelineWorker }] : []),
+                ...serializationWorkers.map((worker, index) => ({ kind: `serialization-${index}`, worker })),
+            ]
+            for (const entry of workers) {
+                if (typeof entry.worker.cpuUsage === 'function') entry.cpu = await entry.worker.cpuUsage().catch(() => undefined)
+                if (profile && typeof entry.worker.startCpuProfile === 'function') entry.profile = await entry.worker.startCpuProfile().catch(() => undefined)
+            }
             if (session) {
                 await session.post('Profiler.enable')
                 await session.post('HeapProfiler.startSampling', {samplingInterval: 65536, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true})
                 await session.post('Profiler.start')
             }
             peak = process.memoryUsage.rss()
+            gcCount = 0
+            gcPauseMs = 0
             lag.enable()
             start = now()
             cpu = process.cpuUsage()
+            mainCpu = typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage() : undefined
             send(true)
         }
         if (x === 'end') {
+            const batchSerializationAndCompression = compression?.stopCompressionDiagnostics()
             const t = now() - start,
                 u = process.cpuUsage(cpu)
+            const memory = process.memoryUsage()
+            const peakAtEnd = peak
+            const mainUsage = mainCpu ? process.threadCpuUsage(mainCpu) : undefined
             lag.disable()
+            const workerDiagnostics = []
+            for (const entry of workers) {
+                const usage = entry.cpu ? await entry.worker.cpuUsage(entry.cpu).catch(() => undefined) : undefined
+                const heap = typeof entry.worker.getHeapStatistics === 'function' ? await entry.worker.getHeapStatistics().catch(() => undefined) : undefined
+                workerDiagnostics.push({ kind: entry.kind, threadId: entry.worker.threadId,
+                    ...(usage && { cpuPct: (usage.user + usage.system) / 10 / t }),
+                    ...(heap && { heapMiB: heap.used_heap_size / 1048576, heapTotalMiB: heap.total_heap_size / 1048576 }) })
+            }
             if (session) {
                 const cpuData = await session.post('Profiler.stop')
                 const allocations = await session.post('HeapProfiler.stopSampling')
                 const {writeFileSync} = await import('node:fs')
                 writeFileSync(profile+'.json', JSON.stringify([cpuData.profile, allocations.profile]))
+                for (const entry of workers) {
+                    if (!entry.profile) continue
+                    const data = await entry.profile.stop().catch(() => undefined)
+                    if (data) writeFileSync(`${profile}-${entry.kind}.cpuprofile`, typeof data === 'string' ? data : JSON.stringify(data))
+                }
+                if (process.env.HEAP_SNAPSHOT === '1') {
+                    const { writeHeapSnapshot } = await import('node:v8')
+                    writeHeapSnapshot(profile+'-main.heapsnapshot')
+                    for (const entry of workers) {
+                        const snapshot = await entry.worker.getHeapSnapshot().catch(() => undefined)
+                        if (snapshot) {
+                            const { createWriteStream } = await import('node:fs')
+                            const { pipeline } = await import('node:stream/promises')
+                            await pipeline(snapshot, createWriteStream(`${profile}-${entry.kind}.heapsnapshot`))
+                        }
+                    }
+                }
                 session.disconnect()
             }
             const totals = counters?.()
-            send({ cpuPct: (u.user + u.system) / 10 / t, peakMiB: peak / 1048576, loopP99: lag.percentile(99) / 1e6,
+            const pressureSnap = diagnostics?.adaptivePressure?.getSnapshot?.()
+            const shedSnap = diagnostics?.loadShedder?.getStats?.()
+            send({ cpuPct: (u.user + u.system) / 10 / t, peakMiB: peakAtEnd / 1048576, rssAfterInitMiB, rssEndMiB: memory.rss / 1048576, heapMiB: memory.heapUsed / 1048576, heapTotalMiB: memory.heapTotal / 1048576, externalMiB: memory.external / 1048576, arrayBuffersMiB: memory.arrayBuffers / 1048576, loopP99: lag.percentile(99) / 1e6,
+                gcCount, gcPauseMs,
+                ...(pressureSnap && { pressureState: pressureSnap.state, pressureTransitions: pressureSnap.transitions }),
+                ...(shedSnap && { totalShed: shedSnap.totalShed }),
+                ...(mainUsage && {mainCpuPct: (mainUsage.user + mainUsage.system) / 10 / t}),
+                ...(workerDiagnostics.length && {workerDiagnostics}),
+                ...(batchSerializationAndCompression && {batchSerializationAndCompression}),
                 ...(totals && {workerCompleted: totals.completed - initial.completed, localFallback: totals.local - initial.local, workerPending: totals.pending}) })
         }
         if (x === 'flush') {
@@ -139,6 +228,8 @@ if (role === 'collector') {
         }
         if (x === 'stop') {
             await sdk?.shutdown()
+            bareInstrumentations?.()
+            await bareProvider?.shutdown()
             process.exit(0)
         }
     })
@@ -147,10 +238,10 @@ if (role === 'collector') {
     const http = await import('node:http')
     const collector = await spawn('collector')
     const duration = Number(process.env.SECONDS_PER_RUN || 15)
-    const modes = process.env.SDK_ONLY ? ['on'] : process.env.SDK_FIRST === '1' ? ['on', 'off'] : ['off', 'on']
+    const modes = process.env.BENCH_MODES ? process.env.BENCH_MODES.split(',') : process.env.SDK_ONLY ? ['on'] : process.env.SDK_FIRST === '1' ? ['on', 'off'] : ['off', 'on']
     for (const rate of (process.env.RATES || '1000,5000,10000').split(',').map(Number))
         for (const mode of modes) {
-            const app = await spawn('app', mode)
+            const app = await spawn('app', mode, String(rate))
             const agent = new http.Agent({ keepAlive: true, maxSockets: 256, maxFreeSockets: 256 })
             async function load(r, seconds) {
                 const lat = []
@@ -164,7 +255,8 @@ if (role === 'collector') {
                 function request() {
                     active++
                     const at = now()
-                    const req = http.get({ host, port: 19222, path: '/api/v1/test-workload', agent }, (res) => {
+                    const query = process.env.COMPLEX_PAYLOAD === '1' ? '?filter=' + 'jaipur'.repeat(Math.ceil(Number(process.env.PAYLOAD_CHARS ?? 768) / 6)) : ''
+                    const req = http.get({ host, port: 19222, path: '/api/v1/test-workload' + query, agent }, (res) => {
                         res.resume()
                         res.once('end', () => {
                             active--

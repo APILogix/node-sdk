@@ -18,6 +18,24 @@
             "require": "./dist/cjs/register.js",
             "default": "./dist/register.js"
         },
+        "./light": {
+            "types": "./dist/light.d.ts",
+            "import": "./dist/light.js",
+            "require": "./dist/cjs/light.js",
+            "default": "./dist/light.js"
+        },
+        "./profiling": {
+            "types": "./dist/profiling.d.ts",
+            "import": "./dist/profiling.js",
+            "require": "./dist/cjs/profiling.js",
+            "default": "./dist/profiling.js"
+        },
+        "./source-maps": {
+            "types": "./dist/source-maps.d.ts",
+            "import": "./dist/source-maps.js",
+            "require": "./dist/cjs/source-maps.js",
+            "default": "./dist/source-maps.js"
+        },
         "./internals": {
             "types": "./dist/internals.d.ts",
             "import": "./dist/internals.js",
@@ -59,8 +77,12 @@
     "dependencies": {
         "@fastify/otel": "0.20.1",
         "@opentelemetry/api": "1.9.1",
+        "@opentelemetry/api-logs": "0.222.0",
         "@opentelemetry/context-async-hooks": "2.11.0",
         "@opentelemetry/core": "2.11.0",
+        "@opentelemetry/exporter-logs-otlp-http": "0.222.0",
+        "@opentelemetry/exporter-metrics-otlp-http": "0.222.0",
+        "@opentelemetry/exporter-trace-otlp-http": "0.222.0",
         "@opentelemetry/instrumentation": "0.222.0",
         "@opentelemetry/instrumentation-express": "0.70.0",
         "@opentelemetry/instrumentation-graphql": "0.70.0",
@@ -73,6 +95,7 @@
         "@opentelemetry/instrumentation-redis": "0.70.0",
         "@opentelemetry/instrumentation-undici": "0.32.0",
         "@opentelemetry/resources": "2.11.0",
+        "@opentelemetry/sdk-logs": "0.222.0",
         "@opentelemetry/sdk-metrics": "2.11.0",
         "@opentelemetry/sdk-trace-base": "2.11.0",
         "@opentelemetry/sdk-trace-node": "2.11.0",

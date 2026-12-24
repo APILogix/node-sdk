@@ -50,9 +50,13 @@ class LRUCache<K, V> {
     if (this.capacity === 0) return
     if (this.cache.has(key)) {
       this.delete(key)
-    } else if (this.cache.size >= this.capacity) {
-      this.evict()
     }
+    this.setAbsent(key, value)
+  }
+  /** Insert after a confirmed miss without repeating a Map.has lookup. */
+  setAbsent(key: K, value: V): void {
+    if (this.capacity === 0) return
+    if (this.cache.size >= this.capacity) this.evict()
     this.cache.set(key, value)
   }
   has(key: K): boolean { return this.cache.has(key) }
@@ -106,7 +110,7 @@ class ErrorDeduplicator {
     const existing = this.entries.get(fingerprint) // automatically moves to back
 
     if (!existing) {
-      this.entries.set(fingerprint, { firstSeen: now, lastSeen: now, count: 1 })
+      this.entries.setAbsent(fingerprint, { firstSeen: now, lastSeen: now, count: 1 })
       return { isDuplicate: false, occurrenceCount: 1 }
     }
 
@@ -177,7 +181,7 @@ class ErrorDeduplicator {
       return true
     }
 
-    this.replaySeen.set(key, epochMs())
+    this.replaySeen.setAbsent(key, epochMs())
     return false
   }
 
@@ -226,7 +230,8 @@ class TraceDeduplicator {
     if (lastSeen !== undefined && now - lastSeen < this.suppressionWindowMs) {
       return true
     }
-    this.entries.set(traceId, now)
+    if (lastSeen === undefined) this.entries.setAbsent(traceId, now)
+    else this.entries.set(traceId, now)
     return false
   }
 

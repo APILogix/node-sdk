@@ -313,6 +313,11 @@ function createInitIdentity(options: SDKInitOptions): string {
   const attributes = options.resourceAttributes
     ? Object.fromEntries(Object.keys(options.resourceAttributes).sort().map(key => [key, options.resourceAttributes![key]])) : undefined
   return createHash('sha256').update(options.apiKey).update(JSON.stringify({
+    mode: options.mode ?? 'full',
+    tailSampling: options.tailSampling !== false,
+    otlpTraces: options.otlpTraces,
+    otlpMetrics: options.otlpMetrics,
+    otlpLogs: options.otlpLogs,
     environment: options.environment, region: options.region, serverName: options.serverName,
     resourceAttributes: attributes, resourceDetection: {
       cloudMetadata: options.resourceDetection?.cloudMetadata !== false,

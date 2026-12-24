@@ -75,6 +75,10 @@ const SYSTEM_ID_KEYS = new Set([
   'statusCode',
   'status',
   'http.status_code',
+  'http.response.status_code',
+  'http.request.method',
+  'url.scheme',
+  'server.port',
   'status_code',
   'error.code',
   'code',
@@ -298,7 +302,7 @@ export class SecurityScrubber {
    * Determine if a field or attribute key matches sensitive field/header rules.
    * Checks full key as well as trailing component (e.g. `http.request.header.authorization` -> `authorization`).
    */
-  private isKeySensitive(rawKey: string): boolean {
+  public isKeySensitive(rawKey: string): boolean {
     if (!this.scrubbingConfig.enabled) return false
     const cached = this.keySensitivityCache.get(rawKey)
     if (cached !== undefined) return cached
@@ -365,11 +369,167 @@ export class SecurityScrubber {
    * profile payloads, aggregated trace spans. Returns a new value; never
    * mutates the input. Never throws.
    */
-  scrubValue(value: unknown, depth: number = 0, seen: WeakSet<object> = new WeakSet()): unknown {
+  public isSystemIdKey(key: string): boolean {
+    return SYSTEM_ID_KEYS.has(key)
+  }
+
+  public scrubUrlString(url: string): string {
+    if (this.destroyed) return url
+    if (url.length > MAX_SCRUB_STRING_LENGTH) url = safeSlice(url, MAX_SCRUB_STRING_LENGTH)
+    return this.scrubUrlQueryString(url)
+  }
+
+  /** Fast single-string scrubber without WeakSet or ScrubBudget allocations. */
+  public scrubString(value: string, maxLength: number = MAX_SCRUB_STRING_LENGTH): string {
+    if (this.destroyed) return value
+    const allowed = Math.min(maxLength, MAX_SCRUB_STRING_LENGTH)
+    const truncated = value.length > allowed
+    const str = truncated ? safeSlice(value, allowed) : value
+    if (!truncated && str.length <= SecurityScrubber.MAX_CLEAN_STRING_LEN && this.cleanStrings.has(str)) {
+      return str
+    }
+    const cleaned = this.scrubStringCore(str, 0, undefined, undefined, truncated)
+    return cleaned
+  }
+
+  scrubValue(value: unknown, depth: number = 0, seen?: WeakSet<object>): unknown {
+    if (typeof value === 'string') {
+      if (this.destroyed) return value
+      return this.scrubString(value)
+    }
+    if (value === null || typeof value !== 'object') {
+      if (this.destroyed) return value
+      if (typeof value === 'bigint') return value.toString()
+      if (typeof value === 'function' || typeof value === 'symbol') return '[Unserializable]'
+      return value
+    }
     return this.scrubValueWithBudget(value, depth, seen, {
       remainingNodes: MAX_SCRUB_NODES_PER_EVENT,
       remainingStringChars: MAX_SCRUB_TOTAL_STRING_CHARS,
     })
+  }
+
+  private scrubStringCore(
+    value: string,
+    depth: number,
+    seen: WeakSet<object> | undefined,
+    budget: ScrubBudget | undefined,
+    truncated: boolean,
+  ): string {
+    let str = value
+    let isJsonCandidate = false
+    if (this.scrubbingConfig.enabled && str.length >= 2 && str.length <= 64 * 1024) {
+      const c0 = str.charCodeAt(0)
+      const cEnd = str.charCodeAt(str.length - 1)
+      if ((c0 === 123 && cEnd === 125 && str.includes(':')) ||
+          (c0 === 91 && cEnd === 93 && (str.includes(',') || str.includes('"') || DIGIT_TEST.test(str)))) {
+        isJsonCandidate = true
+        try {
+          const parsed = JSON.parse(str)
+          if (typeof parsed === 'object' && parsed !== null) {
+            const activeBudget = budget ?? {
+              remainingNodes: MAX_SCRUB_NODES_PER_EVENT,
+              remainingStringChars: MAX_SCRUB_TOTAL_STRING_CHARS,
+            }
+            return JSON.stringify(this.scrubValueWithBudget(parsed, depth + 1, seen, activeBudget))
+          }
+        } catch {
+          // Not valid JSON, continue with string pattern scrubbing
+        }
+      }
+    }
+
+    // Single ASCII pre-scan gates both PII regexes and secret/token regexes with zero false negatives.
+    let digitCount = 0
+    let colonCount = 0
+    let hasAt = false
+    let hasDot = false
+    let hasBracket = false
+    let hasB = false
+    let hasE = false
+    let hasUnderscore = false
+    let hasA = false
+    let hasSecretLead = false
+    let hasEqOrColon = false
+    let hasSpace = false
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i)
+      if (ch >= 48 && ch <= 57) {
+        if (digitCount < 13) digitCount++
+      } else if (ch === 58) {
+        if (colonCount < 2) colonCount++
+        hasEqOrColon = true
+      } else if (ch === 61) {
+        hasEqOrColon = true
+      } else if (ch === 32 || ch === 9 || ch === 10 || ch === 11 || ch === 12 || ch === 13 || ch > 127) {
+        hasSpace = true
+      } else if (ch === 64) {
+        hasAt = true
+      } else if (ch === 46) {
+        hasDot = true
+      } else if (ch === 91) {
+        hasBracket = true
+      } else if (ch === 66 || ch === 98) {
+        hasB = true
+      } else if (ch === 101) {
+        hasE = true
+      } else if (ch === 95) {
+        hasUnderscore = true
+      } else if (ch === 65) {
+        hasA = true
+        hasSecretLead = true
+      } else if (ch === 97 || ch === 83 || ch === 115 || ch === 80 || ch === 112 || ch === 84 || ch === 116) {
+        hasSecretLead = true
+      }
+    }
+
+    if (this.piiConfig.enabled && (digitCount >= 4 || hasAt || colonCount >= 2)) {
+      str = this.scrubPiiWithHints(str, digitCount, colonCount, hasAt, hasDot, hasBracket)
+    }
+    if (this.scrubbingConfig.enabled && str.length >= 3) {
+      if (hasB && BEARER_TEST.test(str)) {
+        str = str.replace(/Bearer\s+[A-Za-z0-9_\-\.]+/gi, 'Bearer [Redacted]')
+        str = str.replace(
+          /\b(bearer[-_]token|token[-_]bearer|bearer)[-_][A-Za-z0-9_\-\.]+\b/gi,
+          '[Redacted]',
+        )
+      }
+      if (hasB && BASIC_TEST.test(str)) {
+        str = str.replace(/Basic\s+[A-Za-z0-9+/=]{10,}/gi, 'Basic [Redacted]')
+      }
+      if (hasE && str.includes('eyJ')) {
+        str = replaceJwtTokens(str)
+      }
+      if (hasUnderscore && str.includes('_live_')) {
+        str = str.replace(/\b(sk_live_[0-9a-zA-Z]{24,}|pk_live_[0-9a-zA-Z]{24,}|rk_live_[0-9a-zA-Z]{24,})\b/g, '[Redacted]')
+      }
+      if (hasA && str.includes('AKIA')) {
+        str = str.replace(/\b(AKIA[0-9A-Z]{16})\b/g, '[Redacted]')
+      }
+      if (hasSecretLead && (hasEqOrColon || hasSpace) && SECRET_WORD_TEST.test(str)) {
+        str = str.replace(
+          /\b(api[-_]?key|api[-_]?secret|access[-_]?token|refresh[-_]?token|client[-_]?secret|password|secret|token|authorization|x-api-key|x-auth-token)\s*([:=])\s*([^\s&,;"']+)/gi,
+          '$1$2[Redacted]',
+        )
+        str = str.replace(
+          /\b(token|secret|password|api[-_]?key)\s+([A-Za-z0-9_\-\.]{8,})/gi,
+          (match, prefix, tokenVal) => {
+            if (COMMON_TOKEN_WORDS.has(tokenVal.toLowerCase()) && ALPHA_ONLY.test(tokenVal)) {
+              return match
+            }
+            return `${prefix} [Redacted]`
+          },
+        )
+      }
+    }
+    if (!truncated && !isJsonCandidate && str === value && str.length <= SecurityScrubber.MAX_CLEAN_STRING_LEN) {
+      if (this.cleanStrings.size >= SecurityScrubber.MAX_CLEAN_STRING_CACHE) {
+        const oldest = this.cleanStrings.values().next().value
+        if (oldest !== undefined) this.cleanStrings.delete(oldest)
+      }
+      this.cleanStrings.add(str)
+    }
+    return truncated ? `${str}…[truncated]` : str
   }
 
   private scrubValueWithBudget(
@@ -388,123 +548,14 @@ export class SecurityScrubber {
       if (typeof value === 'string') {
         const allowedChars = Math.min(MAX_SCRUB_STRING_LENGTH, budget.remainingStringChars)
         const truncated = value.length > allowedChars
-        let str = truncated ? safeSlice(value, allowedChars) : value
+        const str = truncated ? safeSlice(value, allowedChars) : value
         budget.remainingStringChars -= str.length
 
         // Proven-clean short strings never retain PII/secrets and bypass all regex/parser scans.
         if (!truncated && str.length <= SecurityScrubber.MAX_CLEAN_STRING_LEN && this.cleanStrings.has(str)) {
           return str
         }
-
-        let isJsonCandidate = false
-        if (this.scrubbingConfig.enabled && str.length >= 2 && str.length <= 64 * 1024) {
-          const c0 = str.charCodeAt(0)
-          const cEnd = str.charCodeAt(str.length - 1)
-          if ((c0 === 123 && cEnd === 125 && str.includes(':')) ||
-              (c0 === 91 && cEnd === 93 && (str.includes(',') || str.includes('"') || DIGIT_TEST.test(str)))) {
-            isJsonCandidate = true
-            try {
-              const parsed = JSON.parse(str)
-              if (typeof parsed === 'object' && parsed !== null) {
-                return JSON.stringify(this.scrubValueWithBudget(parsed, depth + 1, seen, budget))
-              }
-            } catch {
-              // Not valid JSON, continue with string pattern scrubbing
-            }
-          }
-        }
-
-        // Single ASCII pre-scan gates both PII regexes and secret/token regexes with zero false negatives.
-        let digitCount = 0
-        let colonCount = 0
-        let hasAt = false
-        let hasDot = false
-        let hasBracket = false
-        let hasB = false
-        let hasE = false
-        let hasUnderscore = false
-        let hasA = false
-        let hasSecretLead = false
-        let hasEqOrColon = false
-        let hasSpace = false
-        for (let i = 0; i < str.length; i++) {
-          const ch = str.charCodeAt(i)
-          if (ch >= 48 && ch <= 57) {
-            if (digitCount < 13) digitCount++
-          } else if (ch === 58) {
-            if (colonCount < 2) colonCount++
-            hasEqOrColon = true
-          } else if (ch === 61) {
-            hasEqOrColon = true
-          } else if (ch === 32 || ch === 9 || ch === 10 || ch === 11 || ch === 12 || ch === 13 || ch > 127) {
-            hasSpace = true
-          } else if (ch === 64) {
-            hasAt = true
-          } else if (ch === 46) {
-            hasDot = true
-          } else if (ch === 91) {
-            hasBracket = true
-          } else if (ch === 66 || ch === 98) {
-            hasB = true
-          } else if (ch === 101) {
-            hasE = true
-          } else if (ch === 95) {
-            hasUnderscore = true
-          } else if (ch === 65) {
-            hasA = true
-            hasSecretLead = true
-          } else if (ch === 97 || ch === 83 || ch === 115 || ch === 80 || ch === 112 || ch === 84 || ch === 116) {
-            hasSecretLead = true
-          }
-        }
-
-        if (this.piiConfig.enabled && (digitCount >= 4 || hasAt || colonCount >= 2)) {
-          str = this.scrubPiiWithHints(str, digitCount, colonCount, hasAt, hasDot, hasBracket)
-        }
-        if (this.scrubbingConfig.enabled && str.length >= 3) {
-          if (hasB && BEARER_TEST.test(str)) {
-            str = str.replace(/Bearer\s+[A-Za-z0-9_\-\.]+/gi, 'Bearer [Redacted]')
-            str = str.replace(
-              /\b(bearer[-_]token|token[-_]bearer|bearer)[-_][A-Za-z0-9_\-\.]+\b/gi,
-              '[Redacted]',
-            )
-          }
-          if (hasB && BASIC_TEST.test(str)) {
-            str = str.replace(/Basic\s+[A-Za-z0-9+/=]{10,}/gi, 'Basic [Redacted]')
-          }
-          if (hasE && str.includes('eyJ')) {
-            str = replaceJwtTokens(str)
-          }
-          if (hasUnderscore && str.includes('_live_')) {
-            str = str.replace(/\b(sk_live_[0-9a-zA-Z]{24,}|pk_live_[0-9a-zA-Z]{24,}|rk_live_[0-9a-zA-Z]{24,})\b/g, '[Redacted]')
-          }
-          if (hasA && str.includes('AKIA')) {
-            str = str.replace(/\b(AKIA[0-9A-Z]{16})\b/g, '[Redacted]')
-          }
-          if (hasSecretLead && (hasEqOrColon || hasSpace) && SECRET_WORD_TEST.test(str)) {
-            str = str.replace(
-              /\b(api[-_]?key|api[-_]?secret|access[-_]?token|refresh[-_]?token|client[-_]?secret|password|secret|token|authorization|x-api-key|x-auth-token)\s*([:=])\s*([^\s&,;"']+)/gi,
-              '$1$2[Redacted]',
-            )
-            str = str.replace(
-              /\b(token|secret|password|api[-_]?key)\s+([A-Za-z0-9_\-\.]{8,})/gi,
-              (match, prefix, tokenVal) => {
-                if (COMMON_TOKEN_WORDS.has(tokenVal.toLowerCase()) && ALPHA_ONLY.test(tokenVal)) {
-                  return match
-                }
-                return `${prefix} [Redacted]`
-              },
-            )
-          }
-        }
-        if (!truncated && !isJsonCandidate && str === value && str.length <= SecurityScrubber.MAX_CLEAN_STRING_LEN) {
-          if (this.cleanStrings.size >= SecurityScrubber.MAX_CLEAN_STRING_CACHE) {
-            const oldest = this.cleanStrings.values().next().value
-            if (oldest !== undefined) this.cleanStrings.delete(oldest)
-          }
-          this.cleanStrings.add(str)
-        }
-        return truncated ? `${str}…[truncated]` : str
+        return this.scrubStringCore(str, depth, seen, budget, truncated)
       }
       if (typeof value === 'bigint') return value.toString()
       if (typeof value === 'function' || typeof value === 'symbol') return '[Unserializable]'
@@ -516,15 +567,20 @@ export class SecurityScrubber {
         return `[Binary:${value.byteLength}b]`
       }
 
-      seen ??= new WeakSet<object>()
-      if (seen.has(value)) return '[Circular]'
-      seen.add(value)
+      if (seen?.has(value)) return '[Circular]'
+      const hadSeen = seen !== undefined
+      if (hadSeen) seen!.add(value)
       try {
         if (Array.isArray(value)) {
           const limit = Math.min(value.length, MAX_SCRUB_COLLECTION_ITEMS)
           const result: unknown[] = []
           for (let index = 0; index < limit && budget.remainingNodes > 0; index++) {
-            result.push(this.scrubValueWithBudget(value[index], depth + 1, seen, budget))
+            const item = value[index]
+            if (item !== null && typeof item === 'object' && !seen) {
+              seen = new WeakSet<object>()
+              seen.add(value)
+            }
+            result.push(this.scrubValueWithBudget(item, depth + 1, seen, budget))
           }
           if (result.length < value.length) result.push(TRUNCATED)
           return result
@@ -553,6 +609,10 @@ export class SecurityScrubber {
             } else if (typeof v === 'function' || typeof v === 'symbol') {
               result[key] = '[Unserializable]'
             } else if (v !== null && typeof v === 'object') {
+              if (!seen) {
+                seen = new WeakSet<object>()
+                seen.add(value)
+              }
               result[key] = this.scrubValueWithBudget(v, depth + 1, seen, budget)
             } else {
               result[key] = v
@@ -563,6 +623,12 @@ export class SecurityScrubber {
             if (depth + 1 > this.maxDepth) result[key] = this.scrubbingConfig.enabled ? REDACTED : TRUNCATED
             else if (budget.remainingNodes <= 0) result[key] = TRUNCATED
             else { budget.remainingNodes--; result[key] = v }
+          } else if (typeof v === 'object') {
+            if (!seen) {
+              seen = new WeakSet<object>()
+              seen.add(value)
+            }
+            result[key] = this.scrubValueWithBudget(v, depth + 1, seen, budget)
           } else {
             result[key] = this.scrubValueWithBudget(v, depth + 1, seen, budget)
           }
@@ -570,7 +636,7 @@ export class SecurityScrubber {
         if (truncated) result['[Truncated]'] = TRUNCATED
         return result
       } finally {
-        seen.delete(value)
+        if (hadSeen || seen !== undefined) seen?.delete(value)
       }
     } catch (err) {
       if (failClosed) throw err
@@ -662,7 +728,9 @@ export class SecurityScrubber {
       return this.piiConfig.enabled ? this.scrubPiiInString(url) : url
     }
     try {
-      const parsed = new URL(url, 'http://localhost')
+      const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url)
+      const isProtocolRelative = !hasScheme && url.startsWith('//')
+      const parsed = hasScheme ? new URL(url) : new URL(url, 'http://localhost')
       let changed = false
 
       if (parsed.username || parsed.password) {
@@ -678,7 +746,18 @@ export class SecurityScrubber {
         }
       }
 
-      let res = changed ? parsed.toString().replace(/%5BRedacted%5D/gi, REDACTED) : url
+      let res: string
+      if (!changed) {
+        res = url
+      } else if (hasScheme) {
+        res = parsed.toString()
+      } else if (isProtocolRelative) {
+        res = parsed.toString().slice(parsed.protocol.length)
+      } else {
+        const relative = `${parsed.pathname}${parsed.search}${parsed.hash}`
+        res = url.startsWith('/') || !relative.startsWith('/') ? relative : relative.slice(1)
+      }
+      if (changed) res = res.replace(/%5BRedacted%5D/gi, REDACTED)
       if (this.piiConfig.enabled) {
         res = this.scrubPiiInString(res)
       }

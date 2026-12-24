@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { TraceAggregator } from '../../src/tracing/trace-aggregator.js'
+import { TraceAggregator, SPAN_RETAINED_BYTES } from '../../src/tracing/trace-aggregator.js'
 import { client } from '../../src/core/client.js'
 import { ConfigManager } from '../../src/core/config-manager.js'
 import { RemoteConfigClient } from '../../src/core/remote-config-client.js'
@@ -13,6 +13,41 @@ import {
 import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 
 describe('P0-5 TraceAggregator single timer wheel & per-tick finalization cap', () => {
+  it('enforces a retained-byte budget and releases bytes when traces finalize', () => {
+    const aggregator = new TraceAggregator({ maxBufferedSpanBytes: 4096 })
+    const span = { spanId: 'child', parentSpanId: 'root', startTime: 100, endTime: 101,
+      duration: 1, status: 'ok', isSampled: false, [SPAN_RETAINED_BYTES]: 2048 }
+    try {
+      assert.equal(aggregator.addSpan({ ...span, traceId: 'first' }, true), 'buffered')
+      assert.equal(aggregator.addSpan({ ...span, traceId: 'second' }, true), 'buffered')
+      assert.equal(aggregator.bufferedBytes, 4096)
+      assert.equal(aggregator.addSpan({ ...span, traceId: 'third' }, true), 'buffered')
+      assert.equal(aggregator.bufferedBytes, 4096)
+      assert.equal(aggregator.getTraceState('first'), 'FINALIZED')
+      assert.equal(aggregator.addSpan({ ...span, traceId: 'oversized', [SPAN_RETAINED_BYTES]: 5000 }, true), 'ignored')
+      aggregator.flushAll()
+      assert.equal(aggregator.bufferedBytes, 0)
+    } finally {
+      aggregator.stop()
+      aggregator.flushAll()
+    }
+  })
+  it('does not resurrect a trace when the global span cap evicts it', () => {
+    const aggregator = new TraceAggregator()
+    const traceId = 'capacity-trace'
+    try {
+      for (let index = 0; index < 10_000; index++) {
+        assert.equal(aggregator.addSpan({ traceId, spanId: `span-${index}`, parentSpanId: 'root',
+          startTime: 100, endTime: 101, duration: 1, status: 'ok', isSampled: false }, true), 'buffered')
+      }
+      assert.equal(aggregator.addSpan({ traceId, spanId: 'overflow' }, true), 'late')
+      assert.equal(aggregator.getTraceState(traceId), 'FINALIZED')
+      assert.equal(aggregator.pendingCount, 0)
+    } finally {
+      aggregator.stop()
+      aggregator.flushAll()
+    }
+  })
   it('coalesces 100 pending root traces onto a single timer and yields after maxFinalizationsPerTick', async () => {
     const aggregator = new TraceAggregator({
       gracePeriodMs: 15,
@@ -216,6 +251,83 @@ describe('P0-5 TraceAggregator single timer wheel & per-tick finalization cap', 
       snap.drainDueTraces()
       assert.equal(aggregator.pendingCount, 582)
     } finally {
+      aggregator.stop()
+      aggregator.flushAll()
+      await drainPendingEventProcessing(true)
+      resetEventPipeline()
+      if (client.getState() === 'initialized') client.setState('stopping')
+      if (client.getState() === 'stopping') client.setState('stopped')
+      if (client.getState() === 'stopped') client.setState('created')
+      ConfigManager.reset()
+    }
+  })
+
+  it('handles single-span fast path and multi-span orphan duration aggregation identically', async () => {
+    const remoteClient = new RemoteConfigClient({
+      apiKey: 'test-api-key-1234567890abcdef',
+      baseUrl: 'http://127.0.0.1:8000',
+    })
+    const emitted: any[] = []
+    ConfigManager.getInstance().initialize(remoteClient, {
+      ...TEST_REMOTE_CONFIG,
+      features: { ...TEST_REMOTE_CONFIG.features, tracing: true },
+      sampling: { ...TEST_REMOTE_CONFIG.sampling, traces: 1, spans: 0 },
+      killswitches: { ...TEST_REMOTE_CONFIG.killswitches, disableTransport: false },
+    })
+    client.setState('initializing')
+    client.setState('initialized')
+    const capturePlugin = {
+      meta: { name: 'capture-traces', version: '1.0.0' },
+      processEvent(event: any) {
+        if (event.type === 'trace') emitted.push(event)
+        return null
+      },
+    }
+    client.registerPlugin(capturePlugin)
+    const aggregator = new TraceAggregator({ slowTraceThresholdMs: 500 })
+    try {
+      aggregator.addSpan({
+        traceId: 'single-ok', spanId: 'r1', name: 'GET /ok',
+        startTime: 100, endTime: 112, duration: 12, status: 'ok', isSampled: true,
+        attributes: Object.create(null), events: [], links: [],
+      })
+      aggregator.flushTraceImmediately('single-ok')
+
+      aggregator.addSpan({
+        traceId: 'single-err', spanId: 'r2', name: 'GET /err',
+        startTime: 200, endTime: 205, duration: 5, status: 'error', isSampled: false,
+        attributes: Object.create(null), events: [], links: [],
+      })
+      aggregator.flushTraceImmediately('single-err')
+
+      aggregator.addSpan({
+        traceId: 'multi-orphan', spanId: 'root', name: 'GET /multi',
+        startTime: 100, endTime: 120, duration: 20, status: 'ok', isSampled: true,
+        attributes: Object.create(null), events: [], links: [],
+      })
+      aggregator.addSpan({
+        traceId: 'multi-orphan', spanId: 'orphan-child', parentSpanId: 'missing-parent', name: 'db.query',
+        startTime: 90, endTime: 150, duration: 60, status: 'ok', isSampled: true,
+        attributes: Object.create(null), events: [], links: [],
+      })
+      aggregator.flushTraceImmediately('multi-orphan')
+
+      await drainPendingEventProcessing(true)
+      const ok = emitted.find(e => e.traceId === 'single-ok')
+      const err = emitted.find(e => e.traceId === 'single-err')
+      const multi = emitted.find(e => e.traceId === 'multi-orphan')
+      assert.equal(ok?.spanCount, 1)
+      assert.equal(ok?.isPartial, false)
+      assert.equal(ok?.totalDuration, 12)
+      assert.equal(err?.hasError, true)
+      assert.equal(err?.tailSampled, true)
+      assert.equal(multi?.spanCount, 2)
+      assert.equal(multi?.totalDuration, 60)
+      assert.equal(multi?.rootSpan?.children?.length, 1)
+      assert.equal(multi?.rootSpan?.children?.[0]?.spanId, 'orphan-child')
+      assert.equal(aggregator.bufferedBytes, 0)
+    } finally {
+      client.unregisterPlugin(capturePlugin)
       aggregator.stop()
       aggregator.flushAll()
       await drainPendingEventProcessing(true)

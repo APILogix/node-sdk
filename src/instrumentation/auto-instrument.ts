@@ -25,6 +25,7 @@
 // These are fast to load and needed for type safety and guard logic.
 import { createRequire } from 'node:module'
 import { checkNodeRuntime, requireWithDiagnostics } from '../utils/lazy-require.js'
+import { runtimeModules } from '../core/runtime-modules.js'
 import { deferModuleInstrumentation } from './safe-wrapper.js'
 import { client } from '../core/client.js'
 import { getLogger } from '../utils/logger.js'
@@ -59,6 +60,11 @@ function getRegisterInstrumentations() {
 function getHttpInstrumentation() {
   return lazyRequire<typeof import('@opentelemetry/instrumentation-http')>('@opentelemetry/instrumentation-http').HttpInstrumentation
 }
+const SDK_IGNORED_EXPRESS_LAYERS = [
+  'middleware - lynktraceExpressMiddleware',
+  'middleware - pulseExpressMiddleware',
+]
+
 function getExpressInstrumentation() {
   return lazyRequire<typeof import('@opentelemetry/instrumentation-express')>('@opentelemetry/instrumentation-express').ExpressInstrumentation
 }
@@ -1067,7 +1073,7 @@ export function registerAutoInstrumentations(): void {
   if (resolved.express && isTargetPackagePresent(BOOTSTRAP_TARGETS.express)) {
     safeRegister('express', () => {
       const ExpressInstrumentation = getExpressInstrumentation()
-      return new ExpressInstrumentation()
+      return new ExpressInstrumentation({ ignoreLayers: SDK_IGNORED_EXPRESS_LAYERS })
     })
   }
 
@@ -1331,7 +1337,7 @@ export function registerBootstrapAutoInstrumentations(): void {
     if (isTargetPackagePresent(BOOTSTRAP_TARGETS.express)) {
       safeRegister('express', () => {
         const ExpressInstrumentation = getExpressInstrumentation()
-        return new ExpressInstrumentation()
+        return new ExpressInstrumentation({ ignoreLayers: SDK_IGNORED_EXPRESS_LAYERS })
       })
     }
     if (isTargetPackagePresent(BOOTSTRAP_TARGETS.fastify)) {
@@ -1582,3 +1588,5 @@ export const RedisInstrumentation: any = new Proxy({}, { get: (_, p) => (getRedi
 export const PrismaInstrumentation: any = new Proxy({}, { get: (_, p) => (getPrismaInstrumentation() as any)?.[p] })
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const BullMQInstrumentation: any = new Proxy({}, { get: (_, p) => (getBullMQInstrumentation() as any)?.[p] })
+
+runtimeModules.autoInstrument = { resetAutoInstrumentations }

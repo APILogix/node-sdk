@@ -72,6 +72,7 @@ export interface DurationBreakdown {
  * // result.exclusiveDuration === 90
  * ```
  */
+import { runtimeModules } from '../core/runtime-modules.js'
 import { getLogger } from '../utils/logger.js'
 
 let lastAnomalyLogTimeMs = 0
@@ -280,3 +281,4 @@ export class SpanDurationTracker {
 
 /** Singleton instance for the SDK. */
 export const spanDurationTracker = new SpanDurationTracker()
+runtimeModules.spanDuration = { reset: () => spanDurationTracker.reset() }

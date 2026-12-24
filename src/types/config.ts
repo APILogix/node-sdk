@@ -718,6 +718,16 @@ export function isMemoryLimit(mem: unknown): mem is MemoryLimit {
  */
 export interface SDKInitOptions {
   readonly apiKey: string
+  /** Light mode sends errors, logs and metric samples without installing OTel providers. */
+  readonly mode?: 'full' | 'light' | undefined
+  /** Disable recording of unsampled local traces when local tail promotion is unnecessary. */
+  readonly tailSampling?: boolean | undefined
+  /** Send flat sampled spans to an explicitly configured OTLP HTTP collector. */
+  readonly otlpTraces?: { readonly url: string; readonly headers?: Readonly<Record<string, string>> | undefined } | undefined
+  /** Export aggregated metric data to an OTLP HTTP collector. */
+  readonly otlpMetrics?: SDKInitOptions['otlpTraces']
+  /** Export sanitized structured logs to an OTLP HTTP collector. */
+  readonly otlpLogs?: SDKInitOptions['otlpTraces']
   /** Local deployment labels; they never change project authentication or remote policy. */
   readonly environment?: string | undefined
   readonly region?: string | undefined
@@ -793,6 +803,20 @@ export interface SDKInitOptions {
 
 export const sdkInitOptionsSchema = z.object({
   apiKey: z.string().trim().min(1, 'apiKey is required'),
+  mode: z.enum(['full', 'light']).optional(),
+  tailSampling: z.boolean().optional(),
+  otlpTraces: z.object({
+    url: z.string().url().refine(value => /^https?:\/\//i.test(value), 'OTLP requires HTTP or HTTPS'),
+    headers: z.record(z.string(), z.string()).optional(),
+  }).strict().optional(),
+  otlpMetrics: z.object({
+    url: z.string().url().refine(value => /^https?:\/\//i.test(value), 'OTLP requires HTTP or HTTPS'),
+    headers: z.record(z.string(), z.string()).optional(),
+  }).strict().optional(),
+  otlpLogs: z.object({
+    url: z.string().url().refine(value => /^https?:\/\//i.test(value), 'OTLP requires HTTP or HTTPS'),
+    headers: z.record(z.string(), z.string()).optional(),
+  }).strict().optional(),
   environment: z.string().trim().min(1).max(128).optional(),
   region: z.string().trim().min(1).max(128).optional(),
   serverName: z.string().trim().min(1).max(255).optional(),

@@ -3,6 +3,7 @@
 import type { RemoteConfigResponse } from '../types/config.js'
 import type { ProfileEvent, EventMetadata } from '../types/event.js'
 import { PROFILING_DEFAULTS } from '../constants/internal-defaults.js'
+import { runtimeModules } from '../core/runtime-modules.js'
 import { getRequestContext } from '../core/context.js'
 import { getLogger } from '../utils/logger.js'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
@@ -697,4 +698,13 @@ function resolveProfilingConfig(config: Readonly<RemoteConfigResponse>): Profili
     sampleIntervalMicroseconds,
     sampleRateHz,
   }
+}
+
+runtimeModules.profiling = {
+  getInstance: () => ProfilingSubsystem.getInstance(),
+  reset: () => ProfilingSubsystem.reset(),
+  stopAndReset: async () => {
+    await ProfilingSubsystem.getInstance()?.stop()
+    ProfilingSubsystem.reset()
+  },
 }

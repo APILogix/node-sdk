@@ -30,7 +30,7 @@ import {
     computeExclusiveDuration,
     spanDurationTracker,
 } from './span-duration.js'
-import { getTraceAggregator, resetTraceAggregator } from './trace-aggregator.js'
+import { getTraceAggregator, resetTraceAggregator, SPAN_RETAINED_BYTES } from './trace-aggregator.js'
 import { createRequire } from 'node:module'
 import type { NodeTracerProvider } from '@opentelemetry/sdk-trace-node'
 import type { ReadableSpan, SpanProcessor } from '@opentelemetry/sdk-trace-base'
@@ -51,9 +51,10 @@ import {
 } from '@opentelemetry/core'
 import { TRACING_DEFAULTS } from '../constants/internal-defaults.js'
 import { LynkTraceSpan, boundSpanAttributes, type SpanOptions, type SpanLink, type SpanKindName } from './span.js'
+import { runtimeModules } from '../core/runtime-modules.js'
 import { getLogger } from '../utils/logger.js'
 import { generateId } from '../utils/uuid.js'
-import type { RemoteConfigResponse } from '../types/config.js'
+import type { RemoteConfigResponse, SDKInitOptions } from '../types/config.js'
 import { processFinishedSpan, drainPendingEventProcessing, getPipelineHeadroom, rememberSpanAttributes } from '../core/event-pipeline.js'
 import {
     getRequestContext,
@@ -69,8 +70,9 @@ import { sanitizeResourceAttributes } from '../utils/resource-context.js'
 import { ConfigManager } from '../core/config-manager.js'
 import { SamplingEngine } from '../core/sampling-engine.js'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
-import { ProfilingSubsystem } from '../subsystems/profiling-subsystem.js'
 import { EntitlementGate } from '../core/entitlement-gate.js'
+import { LEGACY_TO_STABLE_ATTRIBUTE } from './semantic-attributes.js'
+const EMPTY_SPAN_ITEMS: readonly never[] = Object.freeze([])
 import os from 'node:os'
 
 import { SDK_NAME, SDK_VERSION } from '../constants/version.js'
@@ -83,6 +85,12 @@ const noopTracer: Tracer | null = null
 let initialized = false
 let ownsProvider = false
 let attachedProcessors: SpanProcessor[] = []
+let localTailSamplingActive = true
+
+/** True when TracerProvider is retaining unsampled spans locally for tail sampling. */
+export function isLocalTailSamplingEnabled(): boolean {
+    return localTailSamplingActive
+}
 const TRACER_PROVIDER_SYMBOL = Symbol.for('lynktrace.otel.tracer-provider')
 const LEGACY_TRACER_PROVIDER_SYMBOL = Symbol.for('pulse-sdk.otel.tracer-provider')
 
@@ -147,24 +155,35 @@ function spanLabels(span: ReadableSpan) {
     return cachedLabels.labels
 }
 
+function runBound(fn: Function, receiver: unknown, args: IArguments): unknown {
+    switch (args.length) {
+        case 0: return fn.call(receiver)
+        case 1: return fn.call(receiver, args[0])
+        case 2: return fn.call(receiver, args[0], args[1])
+        case 3: return fn.call(receiver, args[0], args[1], args[2])
+        default: return fn.apply(receiver, args)
+    }
+}
+
+function invokeBound(manager: TracingContextManager, context: Context, fn: Function, receiver: unknown, args: IArguments): unknown {
+    if (manager.active() === context) return runBound(fn, receiver, args)
+    return manager.with(context, runBound, undefined, fn, receiver, args)
+}
+
 export class TracingContextManager extends AsyncLocalStorageContextManager {
     override bind<T>(context: Context, target: T): T {
         // HTTP instrumentation binds many short callbacks per socket read.
-        // A matching function signature preserves listener arity without
-        // defining a new length property on every wrapper. Forward *all*
-        // arguments, including extras, and preserve the emitter as receiver.
+        // Matching function signatures preserve listener arity without defining
+        // a new length property on every wrapper, and module-level dispatchers
+        // avoid allocating per-bind and per-invocation closures.
         if (typeof target === 'function') {
             const manager = this
             const fn = target
-            const invoke = (receiver: unknown, args: IArguments) => {
-                if (manager.active() === context) return Reflect.apply(fn, receiver, args)
-                return manager.with(context, () => Reflect.apply(fn, receiver, args))
-            }
             switch (fn.length) {
-                case 0: return function (this: unknown) { return invoke(this, arguments) } as T
-                case 1: return function (this: unknown, _a: unknown) { return invoke(this, arguments) } as T
-                case 2: return function (this: unknown, _a: unknown, _b: unknown) { return invoke(this, arguments) } as T
-                case 3: return function (this: unknown, _a: unknown, _b: unknown, _c: unknown) { return invoke(this, arguments) } as T
+                case 0: return function (this: unknown) { return invokeBound(manager, context, fn, this, arguments) } as T
+                case 1: return function (this: unknown, _a: unknown) { return invokeBound(manager, context, fn, this, arguments) } as T
+                case 2: return function (this: unknown, _a: unknown, _b: unknown) { return invokeBound(manager, context, fn, this, arguments) } as T
+                case 3: return function (this: unknown, _a: unknown, _b: unknown, _c: unknown) { return invokeBound(manager, context, fn, this, arguments) } as T
             }
         }
         const bound = super.bind(context, target)
@@ -256,7 +275,7 @@ function createSpanSnapshot(sdk: SdkIdentityConfig) {
  * - cookies: false → strip http.request.header.cookie
  */
 function spanToEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['spanContext']>,
-    startTimeMs: number, endTimeMs: number): Record<string, unknown> {
+    startTimeMs: number, endTimeMs: number, skipDurationTracker = false): Record<string, unknown> {
     const attrs = span.attributes
     const status = span.status
     const rawDurationMs = hrTimeToMs(span.duration)
@@ -281,7 +300,8 @@ function spanToEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['spanConte
         if (!capture.headers && (key.startsWith('http.request.header.') || key.startsWith('http.response.header.'))) continue
         if (!capture.body && (key === 'http.request.body' || key === 'http.response.body')) continue
         if (!capture.response && key === 'http.response.body') continue
-        if (!capture.cookies && (key === 'http.request.header.cookie' || key === 'http.request.header.set-cookie')) continue
+        if (!capture.cookies && (key === 'http.request.header.cookie' || key === 'http.request.header.set-cookie' || key === 'http.response.header.set-cookie')) continue
+        if (!capture.query && (key === 'url.query' || key === 'http.query')) continue
         if (!capture.query && typeof value === 'string' && (key === 'http.url' || key === 'http.target' || key === 'url.full')) {
             const query = value.indexOf('?')
             if (query >= 0) value = value.slice(0, query)
@@ -295,6 +315,14 @@ function spanToEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['spanConte
                 scalarSize += key.length + 8
             } else {
                 scalarSize = Infinity
+            }
+            const stable = LEGACY_TO_STABLE_ATTRIBUTE[key]
+            if (stable && count < maxAttrs && attrs[stable] === undefined && filteredAttrs[stable] === undefined) {
+                filteredAttrs[stable] = value
+                count++
+                if (typeof value === 'string') scalarSize += stable.length + value.length
+                else if (typeof value === 'number' || typeof value === 'boolean') scalarSize += stable.length + 8
+                else scalarSize = Infinity
             }
         }
     }
@@ -313,22 +341,19 @@ function spanToEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['spanConte
         rememberSpanAttributes(filteredAttrs, count, longest)
     }
 
-    const childIntervals = spanDurationTracker.getChildIntervals(ctx.traceId, ctx.spanId)
-
-    // Accurate response-time duration: do not inflate parent bounds to envelop late detached children.
-    // Late children are tracked via background spans and span links.
     const durationMs = rawDurationMs
-
-    // Compute exclusive (self) duration by subtracting merged child
-    // span intervals from this span's total duration. This enables
-    // performance attribution: "DB took 50ms, business logic 400ms".
-    const durationBreakdown = computeExclusiveDuration(startTimeMs, endTimeMs, childIntervals, span.name)
+    const exclusiveDuration = skipDurationTracker
+        ? durationMs
+        : computeExclusiveDuration(startTimeMs, endTimeMs, spanDurationTracker.getChildIntervals(ctx.traceId, ctx.spanId), span.name).exclusiveDuration
 
     // Embedded nodes have no event ID or resource. Unsampled spans may be
     // promoted later, after the ReadableSpan has been released.
     const isSampled = (ctx.traceFlags & 1) === 1
 
     return {
+        [SPAN_RETAINED_BYTES]: span.events.length === 0 && span.links.length === 0
+            ? 1024 + scalarSize * 2 + count * 64 + span.name.length * 2 + (status.message?.length ?? 0) * 2
+            : Infinity,
         type: 'span',
         eventId: undefined,
         spanId: ctx.spanId,
@@ -340,19 +365,19 @@ function spanToEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['spanConte
         startTime: startTimeMs,
         endTime: endTimeMs,
         duration: durationMs,
-        exclusiveDuration: durationBreakdown.exclusiveDuration,
+        exclusiveDuration,
         status: statusLabel,
         statusMessage: status.message,
         attributes: filteredAttrs,
         resource: isSampled ? undefined : spanLabels(span),
         isSampled,
         traceFlags: ctx.traceFlags,
-        events: span.events.length === 0 ? [] : span.events.map(e => ({
+        events: span.events.length === 0 ? EMPTY_SPAN_ITEMS : span.events.map(e => ({
             name: e.name,
             timestamp: hrTimeToMs(e.time),
             attributes: e.attributes,
         })),
-        links: span.links.length === 0 ? [] : span.links.map(l => ({
+        links: span.links.length === 0 ? EMPTY_SPAN_ITEMS : span.links.map(l => ({
             traceId: l.context.traceId,
             spanId: l.context.spanId,
             attributes: l.attributes,
@@ -426,6 +451,43 @@ class AggregatorSpanProcessor implements SpanProcessor {
     }
 }
 
+/**
+ * Flat-span processor used when tailSampling is disabled and OTLP is not configured.
+ * Sends sampled spans directly to /api/v1/spans (where pulse-go materializes
+ * events_traces server-side), completely bypassing TraceAggregator, span duration
+ * tracking, debounce wheel timers, and in-process trace deduplication.
+ */
+class FlatSpanProcessor implements SpanProcessor {
+    onStart(_span: Span, _parentContext: Context): void {}
+
+    onEnd(span: ReadableSpan): void {
+        try {
+            const ctx = span.spanContext()
+            if (!ctx?.traceId || !ctx?.spanId || !(ctx.traceFlags & 1)) return
+            const isErrorSpan = span.status?.code === 2
+            if (loadShedder.shouldShedEarlySpan(ctx.traceId, isErrorSpan)) return
+            if (!costGovernor.canCreateSpan(ctx.traceId) || !costGovernor.canContinueTrace(ctx.traceId)) return
+
+            const start = hrTimeToMs(span.startTime)
+            const end = hrTimeToMs(span.endTime)
+            const event = spanToEvent(span, ctx, start, end, true)
+            event.eventId = generateId()
+            event.resource = spanLabels(span)
+            processFinishedSpan(event, true)
+        } catch (err) {
+            getLogger().debug('FlatSpanProcessor.onEnd failed', { error: err })
+        }
+    }
+
+    shutdown(): Promise<void> {
+        return Promise.resolve()
+    }
+
+    forceFlush(): Promise<void> {
+        return Promise.resolve()
+    }
+}
+
 // ─── Initialization ─────────────────────────────────────────────────────────
 
 /**
@@ -434,7 +496,8 @@ class AggregatorSpanProcessor implements SpanProcessor {
  *
  * Idempotent — safe to call multiple times.
  */
-export function initTracer(config: Readonly<RemoteConfigResponse>, customResources?: ResourceAttributes): void {
+export function initTracer(config: Readonly<RemoteConfigResponse>, customResources?: ResourceAttributes,
+    tailSampling = true, otlpTraces?: SDKInitOptions['otlpTraces']): void {
     if (initialized) return
 
     const logger = getLogger()
@@ -446,13 +509,22 @@ export function initTracer(config: Readonly<RemoteConfigResponse>, customResourc
         }
 
         const load = createRequire(import.meta.url)
-        const { ParentBasedSampler, AlwaysOnSampler, AlwaysOffSampler } =
+        const { ParentBasedSampler, AlwaysOffSampler } =
             load('@opentelemetry/sdk-trace-base') as typeof import('@opentelemetry/sdk-trace-base')
+        const localTailSampling = tailSampling && !otlpTraces
+        localTailSamplingActive = localTailSampling
+        const createProcessor = (): SpanProcessor => {
+            if (otlpTraces) {
+                const { createOtlpSpanProcessor } = load('./otlp-processor.js') as typeof import('./otlp-processor.js')
+                return createOtlpSpanProcessor(otlpTraces)
+            }
+            return localTailSampling ? new AggregatorSpanProcessor() : new FlatSpanProcessor()
+        }
         const existingProvider = getExistingGlobalProvider()
         if (existingProvider && existingProvider !== provider) {
             ownsProvider = false
             const sdkProcessors: SpanProcessor[] = [
-                new AggregatorSpanProcessor(),
+                createProcessor(),
             ]
             let attached = false
             if (typeof existingProvider.addSpanProcessor === 'function') {
@@ -478,7 +550,7 @@ export function initTracer(config: Readonly<RemoteConfigResponse>, customResourc
             initialized = true
             globalState[TRACER_PROVIDER_SYMBOL] = true
             globalState[LEGACY_TRACER_PROVIDER_SYMBOL] = true
-            getTraceAggregator().start()
+            if (localTailSampling) getTraceAggregator().start()
             return
         }
 
@@ -512,20 +584,20 @@ export function initTracer(config: Readonly<RemoteConfigResponse>, customResourc
         // Create provider with resource
         // Use RemoteConfigSampler for deterministic FNV-1a sampling with route overrides
         const { NodeTracerProvider } = load('@opentelemetry/sdk-trace-node') as typeof import('@opentelemetry/sdk-trace-node')
-        const { RemoteConfigSampler, LocalRecordSampler } =
+        const { RemoteConfigSampler, LocalRecordSampler, PressureAwareSampledSampler } =
             load('./remote-config-sampler.js') as typeof import('./remote-config-sampler.js')
-        const remoteConfigSampler = new RemoteConfigSampler()
+        const remoteConfigSampler = new RemoteConfigSampler(localTailSampling)
         provider = new NodeTracerProvider({
             resource,
             sampler: new ParentBasedSampler({
                 root: remoteConfigSampler as any, // RemoteConfigSampler implements shouldSample
-                localParentSampled: new AlwaysOnSampler(),
-                localParentNotSampled: new LocalRecordSampler(),
-                remoteParentSampled: new AlwaysOnSampler(),
+                localParentSampled: new PressureAwareSampledSampler(),
+                localParentNotSampled: localTailSampling ? new LocalRecordSampler() : new AlwaysOffSampler(),
+                remoteParentSampled: new PressureAwareSampledSampler(),
                 remoteParentNotSampled: new AlwaysOffSampler(),
             }),
             spanProcessors: [
-                new AggregatorSpanProcessor(),
+                createProcessor(),
             ],
         })
 
@@ -558,7 +630,7 @@ export function initTracer(config: Readonly<RemoteConfigResponse>, customResourc
         // Start the trace aggregator's background sweep timer.
         // This must happen AFTER the tracer is initialized so exported
         // spans can flow through the aggregator.
-        getTraceAggregator().start()
+        if (localTailSampling) getTraceAggregator().start()
 
         logger.info('OpenTelemetry tracer initialized', {
             service: config.sdk.service ?? config.sdk.projectId,
@@ -712,7 +784,7 @@ export async function withSpan<T>(
 
         if (isRoot) {
             try {
-                const subsystem = ProfilingSubsystem.getInstance()
+                const subsystem = runtimeModules.profiling?.getInstance()
                 if (subsystem) void subsystem.startCpuProfile(pulseSpan.traceId, pulseSpan.spanId)
             } catch (err) {
                 logger.warn('Failed to start CPU profile for root span', { error: err })
@@ -766,7 +838,7 @@ export async function withSpan<T>(
             if (timeoutTimer) clearTimeout(timeoutTimer)
             if (isRoot) {
                 try {
-                    const subsystem = ProfilingSubsystem.getInstance()
+                    const subsystem = runtimeModules.profiling?.getInstance()
                     if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId)
                 } catch (err) {
                     logger.warn('Failed to stop CPU profile for root span', { error: err })
@@ -820,7 +892,7 @@ export function withSpanSync<T>(
 
         if (isRoot) {
             try {
-                const subsystem = ProfilingSubsystem.getInstance()
+                const subsystem = runtimeModules.profiling?.getInstance()
                 if (subsystem) void subsystem.startCpuProfile(pulseSpan.traceId, pulseSpan.spanId)
             } catch (err) {
                 getLogger().warn('Failed to start CPU profile for root span', { error: err })
@@ -840,7 +912,7 @@ export function withSpanSync<T>(
         } finally {
             if (isRoot) {
                 try {
-                    const subsystem = ProfilingSubsystem.getInstance()
+                    const subsystem = runtimeModules.profiling?.getInstance()
                     if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId)
                 } catch (err) {
                     getLogger().warn('Failed to stop CPU profile for root span', { error: err })
@@ -916,7 +988,7 @@ export function trace<T>(
         const pulseSpan = new LynkTraceSpan(span, parentSpanId)
         if (isRoot) {
             try {
-                const subsystem = ProfilingSubsystem.getInstance()
+                const subsystem = runtimeModules.profiling?.getInstance()
                 if (subsystem) void subsystem.startCpuProfile(pulseSpan.traceId, pulseSpan.spanId)
             } catch (err) {
                 getLogger().warn('Failed to start CPU profile for root span', { error: err })
@@ -931,7 +1003,7 @@ export function trace<T>(
                         pulseSpan.setStatus('ok')
                         if (isRoot) {
                             try {
-                                const subsystem = ProfilingSubsystem.getInstance()
+                                const subsystem = runtimeModules.profiling?.getInstance()
                                 if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId)
                             } catch (err) {
                                 getLogger().warn('Failed to stop CPU profile for root span', { error: err })
@@ -945,7 +1017,7 @@ export function trace<T>(
                         pulseSpan.setStatus('error', err instanceof Error ? err.message : String(err))
                         if (isRoot) {
                             try {
-                                const subsystem = ProfilingSubsystem.getInstance()
+                                const subsystem = runtimeModules.profiling?.getInstance()
                                 if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId)
                             } catch (e) {
                                 getLogger().warn('Failed to stop CPU profile for root span', { error: e })
@@ -960,7 +1032,7 @@ export function trace<T>(
             pulseSpan.setStatus('ok')
             if (isRoot) {
                 try {
-                    const subsystem = ProfilingSubsystem.getInstance()
+                    const subsystem = runtimeModules.profiling?.getInstance()
                     if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId)
                 } catch (err) {
                     getLogger().warn('Failed to stop CPU profile for root span', { error: err })
@@ -973,7 +1045,7 @@ export function trace<T>(
             pulseSpan.setStatus('error', err instanceof Error ? err.message : String(err))
             if (isRoot) {
                 try {
-                    const subsystem = ProfilingSubsystem.getInstance()
+                    const subsystem = runtimeModules.profiling?.getInstance()
                     if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId)
                 } catch (e) {
                     getLogger().warn('Failed to stop CPU profile for root span', { error: e })
@@ -1220,7 +1292,7 @@ export async function withBackgroundSpan<T>(
         const pulseSpan = new LynkTraceSpan(span, undefined)
 
         try {
-            const subsystem = ProfilingSubsystem.getInstance()
+            const subsystem = runtimeModules.profiling?.getInstance()
             if (subsystem) void subsystem.startCpuProfile(pulseSpan.traceId, pulseSpan.spanId)
         } catch (err) {
             logger.warn('Failed to start CPU profile for background span', { error: err })
@@ -1286,7 +1358,7 @@ export async function withBackgroundSpan<T>(
         } finally {
             if (timeoutTimer) clearTimeout(timeoutTimer)
             try {
-                const subsystem = ProfilingSubsystem.getInstance()
+                const subsystem = runtimeModules.profiling?.getInstance()
                 if (subsystem) void subsystem.stopCpuProfile(pulseSpan.traceId)
             } catch (err) {
                 logger.warn('Failed to stop CPU profile for background span', { error: err })
@@ -1597,7 +1669,10 @@ async function flushPendingTracesInChunks(): Promise<void> {
 }
 
 export async function flushTracer(): Promise<void> {
-    if (!provider) return
+    if (!provider) {
+        for (const processor of attachedProcessors) await processor.forceFlush()
+        return
+    }
     try {
         try {
             await flushPendingTracesInChunks()
@@ -1752,3 +1827,5 @@ function withRequestContextAttributes(attributes?: Attributes): Attributes {
 function toAttrString(value: unknown): string | undefined {
     return typeof value === 'string' && value.length > 0 ? value : undefined
 }
+
+runtimeModules.tracer = { flushTracer, shutdownTracer }

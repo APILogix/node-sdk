@@ -117,7 +117,7 @@ class PersistentStorage {
   private directoryPath: string = ''
   private filePrefix: string = 'lynktrace-events'
   private dataFile: string = ''
-  private enabled: boolean = true
+  private enabled: boolean = false
   private maxFileSizeBytes: number = DEFAULT_MAX_FILE_SIZE_BYTES
   private maxEvents: number = DEFAULT_MAX_EVENTS
   private eventTtlMs: number = DEFAULT_EVENT_TTL_MS

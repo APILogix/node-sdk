@@ -133,13 +133,19 @@ export const headerGetter: TextMapGetter<Record<string, string | string[] | unde
 /**
  * Standard setter for injecting headers into an outgoing request.
  */
-function isHexAscii(value: string, expectedLen: number): boolean {
-  if (value.length !== expectedLen) return false
+function isHexAscii(value: unknown, expectedLen: number): value is string {
+  if (typeof value !== 'string' || value.length !== expectedLen) return false
+  let nonZero = false
   for (let i = 0; i < expectedLen; i++) {
     const c = value.charCodeAt(i)
     if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102))) return false
+    if (c !== 48) nonZero = true
   }
-  return true
+  return nonZero
+}
+
+export function isValidTraceContextIds(value: { traceId: unknown; spanId: unknown }): boolean {
+  return isHexAscii(value.traceId, 32) && isHexAscii(value.spanId, 16)
 }
 
 export const headerSetter: TextMapSetter<Record<string, string>> = {
@@ -171,11 +177,11 @@ export function extractTraceContext(
     let extracted = propagation.extract(current, headers, headerGetter)
     let spanContext = trace.getSpanContext(extracted)
 
-    let valid = spanContext !== undefined && trace.isSpanContextValid(spanContext)
+    let valid = spanContext !== undefined && isValidTraceContextIds(spanContext)
     if (!valid) {
       const direct = fallbackW3CPropagator.extract(current, headers, headerGetter)
       const directSpanContext = trace.getSpanContext(direct)
-      if (directSpanContext && trace.isSpanContextValid(directSpanContext)) {
+      if (directSpanContext && isValidTraceContextIds(directSpanContext)) {
         extracted = direct
         spanContext = directSpanContext
         valid = true

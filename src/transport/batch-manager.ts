@@ -5,14 +5,14 @@ import { TransportEventQueue, estimateEventBytes, MAX_BUFFERED_BYTES_PER_ROUTE, 
 import { ConnectionManager } from './connection-manager.js'
 import { HealthMonitor } from './health-monitor.js'
 import type { EnterpriseRoute, RouteDefinition } from './route-registry.js'
-import { context as otelContext } from '@opentelemetry/api'
-import { suppressTracing } from '@opentelemetry/core'
+import { withTracingSuppressed } from '../utils/otel-suppress.js'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
 import { sanitizeEvent } from '../processors/sanitizer.js'
 import { persistentStorage } from '../storage/persistent-storage.js'
 import { persistenceGovernor } from '../storage/persistence-governor.js'
 import { costGovernor } from '../utils/cost-governor.js'
-import { compressGzip } from '../utils/compression.js'
+import { compressGzip, MIN_COMPRESSION_BYTES } from '../utils/compression.js'
+import { compressionStarted, compressionCompleted } from './compression-diagnostics.js'
 import { ConfigManager, inspectTelemetryResponse } from '../core/config-manager.js'
 import { quotaController } from '../core/quota-controller.js'
 import { toError } from '../core/errors.js'
@@ -38,7 +38,7 @@ let cachedResourceRevision = -1
 let cachedResourceValue: Readonly<Record<string, ResourceValue>> | undefined
 
 function getCachedResourceAttributes(scrubber: SecurityScrubber | null): Readonly<Record<string, ResourceValue>> {
-  const raw = client.resource ?? detectResources(client.metadata.sdkVersion)
+  const raw = client.resource ?? detectResources(client.metadata.sdkVersion, client.options?.mode !== 'light' && client.initialized)
   const revision = scrubber ? scrubber.policyRevision : -1
   if (
     cachedResourceValue &&
@@ -572,13 +572,14 @@ export class BatchManager {
       const isGzip = (this.options.compression ?? (this.options.route === 'crons' ? 'none' : 'gzip')) === 'gzip'
       const compressionAlgo = isGzip ? 'gzip' : 'none'
       const scrubber = SecurityScrubber.getInstance()
-      const privacyConfig = scrubber?.getPrivacyConfig()
       const pool = SerializationPool.getInstance()
 
       let wireBody: Buffer
       let originalPayloadBytes: number
+      let effectiveCompression: 'gzip' | 'brotli' | 'none' = compressionAlgo
 
       try {
+        const compressionStart = isGzip ? compressionStarted() : undefined
         let serializeResult: import('./serialization-pool.js').SerializeBatchResult
         let offloadThreshold = WORKER_SERIALIZATION_THRESHOLD_BYTES
         let explicitOffload = false
@@ -589,10 +590,6 @@ export class BatchManager {
             explicitOffload = true
           }
         } catch {}
-        // Estimate batch payload: if small single event or few events with small payload, skip worker IPC
-        const estimatedBytes = events.reduce((acc, ev) => acc + (typeof (ev as any).message === 'string' ? (ev as any).message.length : 256), 0)
-        const shouldOffload = Boolean(pool && (this.options.route === 'profiles' || events.length > 5 || estimatedBytes >= offloadThreshold))
-
         // Attach detected resource attributes to batch envelope, omitting undefined values
         const resource = getCachedResourceAttributes(scrubber)
 
@@ -605,17 +602,23 @@ export class BatchManager {
         } else if (prepared) {
           const encoded = encodeWire(prepared)
           const tooLarge = encoded.byteLength > this.options.maxPayloadBytes
-          const buffer = isGzip && !tooLarge ? await compressGzip(encoded) : encoded
+          const shouldCompress = isGzip && !tooLarge && encoded.byteLength >= MIN_COMPRESSION_BYTES
+          const compressed = shouldCompress ? await compressGzip(encoded) : encoded
+          const useCompressed = shouldCompress && compressed.byteLength < encoded.byteLength
           serializeResult = {
-            buffer, algorithm: compressionAlgo, originalSize: encoded.byteLength,
-            compressedSize: buffer.byteLength, tooLarge,
+            buffer: useCompressed ? compressed : encoded,
+            algorithm: useCompressed ? 'gzip' : 'none',
+            originalSize: encoded.byteLength,
+            compressedSize: useCompressed ? compressed.byteLength : encoded.byteLength,
+            tooLarge,
           }
-        } else if (shouldOffload && pool) {
+        } else if (pool && (this.options.route === 'profiles' || events.length > 5 ||
+          events.reduce((bytes, event) => bytes + ('message' in event && typeof event.message === 'string' ? event.message.length : 256), 0) >= offloadThreshold)) {
           serializeResult = await pool.serializeBatch({
             events,
             route: this.options.route,
             timestamp: Date.now(),
-            privacyConfig,
+            privacyConfig: scrubber?.getPrivacyConfig(),
             compression: compressionAlgo,
             maxPayloadBytes: this.options.maxPayloadBytes,
             resource,
@@ -626,16 +629,20 @@ export class BatchManager {
           const jsonStr = safeJsonStringify(payload)
           const rawBuf = Buffer.from(jsonStr, 'utf8')
           const tooLarge = rawBuf.byteLength > this.options.maxPayloadBytes
-          const compressed = isGzip && !tooLarge ? await compressGzip(rawBuf) : rawBuf
+          const shouldCompress = isGzip && !tooLarge && rawBuf.byteLength >= MIN_COMPRESSION_BYTES
+          const compressed = shouldCompress ? await compressGzip(rawBuf) : rawBuf
+          const useCompressed = shouldCompress && compressed.byteLength < rawBuf.byteLength
           serializeResult = {
-            buffer: compressed,
-            algorithm: compressionAlgo,
+            buffer: useCompressed ? compressed : rawBuf,
+            algorithm: useCompressed ? 'gzip' : 'none',
             originalSize: rawBuf.byteLength,
-            compressedSize: compressed.byteLength,
+            compressedSize: useCompressed ? compressed.byteLength : rawBuf.byteLength,
             tooLarge,
           }
         }
 
+        effectiveCompression = serializeResult.algorithm
+        if (effectiveCompression === 'gzip' && !serializeResult.tooLarge) compressionCompleted(compressionStart)
         if (serializeResult.tooLarge) {
           if (events.length === 1) {
             this.totalDropped++
@@ -756,7 +763,7 @@ export class BatchManager {
         'x-lynktrace-internal': '1',
         'x-pulse-internal': '1',
         Connection: this.options.keepAlive ? 'keep-alive' : 'close',
-        ...(isGzip ? { 'Content-Encoding': 'gzip' } : {}),
+        ...(effectiveCompression === 'gzip' ? { 'Content-Encoding': 'gzip' } : effectiveCompression === 'brotli' ? { 'Content-Encoding': 'br' } : {}),
         ...(typeof activeRev === 'number' ? { 'X-Config-Revision': String(activeRev) } : {}),
         ...(activeHash ? { 'X-Config-Hash': activeHash } : {}),
       }
@@ -783,7 +790,7 @@ export class BatchManager {
           method: this.options.definition.method,
           eventCount: events.length,
           eventTypes,
-          compression: compressionAlgo,
+          compression: effectiveCompression,
           configuredCompression: this.options.compression,
         })
       sdkConsoleDebug('batch sending', {
@@ -791,21 +798,21 @@ export class BatchManager {
           method: this.options.definition.method,
           eventCount: events.length,
           eventTypes,
-          compression: compressionAlgo,
+          compression: effectiveCompression,
         })
         logTransportConsole('request', {
           route: this.options.route,
           method: this.options.definition.method,
           eventCount: events.length,
           eventTypes,
-          compression: compressionAlgo,
+          compression: effectiveCompression,
         })
         sdkConsoleDebug('batch send request', {
           route: this.options.route,
           method: this.options.definition.method,
           eventCount: events.length,
           eventTypes,
-          compression: compressionAlgo,
+          compression: effectiveCompression,
         })
 
         const { url, fallbackUrl } = this.options.definition
@@ -843,7 +850,7 @@ export class BatchManager {
           redirect: 'manual',
           ...(dispatcher ? { dispatcher } : {}),
         } as RequestInit
-        const response = await otelContext.with(suppressTracing(otelContext.active()), () =>
+        const response = await withTracingSuppressed(() =>
           fallbackUrl
             ? sendWithFallback(sendImpl, url, fallbackUrl, request, controller.signal,
               Math.min(this.options.socketTimeoutMs, deadline === undefined ? Infinity : Math.max(1, deadline - Date.now())), events.length)
@@ -1253,7 +1260,7 @@ export class BatchManager {
     const waitMs = this.getEffectiveMaxWaitMs(extended)
     this.timer = setTimeout(() => {
       this.timer = null
-      otelContext.with(suppressTracing(otelContext.active()), () => {
+      withTracingSuppressed(() => {
         this.pump(true, undefined, 'timer')
       })
     }, waitMs)
@@ -1264,7 +1271,7 @@ export class BatchManager {
     if (this.rateLimitTimer || this.destroyed) return
     this.rateLimitTimer = setTimeout(() => {
       this.rateLimitTimer = null
-      otelContext.with(suppressTracing(otelContext.active()), () => {
+      withTracingSuppressed(() => {
         this.pump(false, undefined, 'other')
       })
     }, Math.max(5, waitMs))

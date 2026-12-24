@@ -22,8 +22,33 @@
  */
 
 import { getLogger } from '../utils/logger.js'
-import { otelMetrics } from './otel-adapter.js'
 import { cardinalityGovernor } from '../utils/cardinality-governor.js'
+import { client } from '../core/client.js'
+import { processEvent } from '../core/event-pipeline.js'
+import type { MetricType } from '../types/event.js'
+
+export interface OtelMetricsAdapter {
+    isInitialized(): boolean
+    recordHistogram(name: string, value: number, attributes: Record<string, string>, unit?: string): void
+    incrementCounter(name: string, value: number, attributes: Record<string, string>, unit?: string): void
+    addUpDownCounter(name: string, value: number, attributes: Record<string, string>, unit?: string): void
+    setGauge(name: string, value: number, attributes: Record<string, string>, unit?: string): void
+    flush(internalTelemetry?: boolean): Promise<void>
+    getStats(): {
+        initialized: boolean
+        histogramCount: number
+        counterCount: number
+        upDownCounterCount: number
+        gaugeCount: number
+    }
+}
+
+let otelMetricsAdapter: OtelMetricsAdapter | null = null
+
+/** Register the OTel metrics backend (kept decoupled so light mode avoids @opentelemetry/sdk-metrics). */
+export function registerOtelMetricsAdapter(adapter: OtelMetricsAdapter | null): void {
+    otelMetricsAdapter = adapter
+}
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -121,9 +146,11 @@ class MetricsRegistry {
             return
         }
 
-        if (otelMetrics.isInitialized()) {
-            otelMetrics.recordHistogram(name, value, sanitized, options.unit)
+        if (otelMetricsAdapter?.isInitialized()) {
+            otelMetricsAdapter.recordHistogram(name, value, sanitized, options.unit)
             this.totalRecorded++
+        } else if (client.options?.mode === 'light') {
+            this.emitSample(name, value, 'histogram', sanitized, options)
         } else {
             getLogger().debug('Histogram recorded but OTel metrics not initialized', { name })
         }
@@ -146,9 +173,11 @@ class MetricsRegistry {
             return
         }
 
-        if (otelMetrics.isInitialized()) {
-            otelMetrics.incrementCounter(name, value, sanitized, options.unit)
+        if (otelMetricsAdapter?.isInitialized()) {
+            otelMetricsAdapter.incrementCounter(name, value, sanitized, options.unit)
             this.totalRecorded++
+        } else if (client.options?.mode === 'light') {
+            this.emitSample(name, value, 'counter', sanitized, options, true)
         }
     }
 
@@ -169,9 +198,11 @@ class MetricsRegistry {
             return
         }
 
-        if (otelMetrics.isInitialized()) {
-            otelMetrics.addUpDownCounter(name, value, sanitized, options.unit)
+        if (otelMetricsAdapter?.isInitialized()) {
+            otelMetricsAdapter.addUpDownCounter(name, value, sanitized, options.unit)
             this.totalRecorded++
+        } else if (client.options?.mode === 'light') {
+            this.emitSample(name, value, 'counter', sanitized, options, false)
         }
     }
 
@@ -192,19 +223,33 @@ class MetricsRegistry {
             return
         }
 
-        if (otelMetrics.isInitialized()) {
-            otelMetrics.setGauge(name, value, sanitized, options.unit)
+        if (otelMetricsAdapter?.isInitialized()) {
+            otelMetricsAdapter.setGauge(name, value, sanitized, options.unit)
             this.totalRecorded++
+        } else if (client.options?.mode === 'light') {
+            this.emitSample(name, value, 'gauge', sanitized, options)
         }
+    }
+
+    private emitSample(name: string, value: number, type: MetricType, tags: MetricLabels,
+        options: MetricOptions, isMonotonic?: boolean): void {
+        if (!Number.isFinite(value) || (isMonotonic && value < 0)) return
+        const accepted = processEvent({
+            type: 'metric', metricName: name, metricType: type, value, tags,
+            unit: options.unit, timestamp: options.timestamp ?? Date.now(),
+            ...(type === 'counter' ? { temporality: 'delta', isMonotonic } : {}),
+        })
+        if (accepted) this.totalRecorded++
+        else this.totalDropped++
     }
 
     /**
      * Flush pending metrics through the OTel reader → event pipeline.
      */
     async flush(internalTelemetry = false): Promise<void> {
-        if (otelMetrics.isInitialized()) {
+        if (otelMetricsAdapter?.isInitialized()) {
             try {
-                await otelMetrics.flush(internalTelemetry)
+                await otelMetricsAdapter.flush(internalTelemetry)
                 this.totalFlushed++
             } catch {
                 // Best-effort: the next normal flush cycle will retry.
@@ -226,7 +271,7 @@ class MetricsRegistry {
             gaugeCount: number
         } | undefined
     } {
-        const otelStats = otelMetrics.getStats()
+        const otelStats = otelMetricsAdapter?.getStats()
         return {
             initialized: this.initialized,
             registeredMetrics: this.registeredMetrics.size,
@@ -234,7 +279,7 @@ class MetricsRegistry {
             totalRecorded: this.totalRecorded,
             totalDropped: this.totalDropped,
             cardinalityStats: cardinalityGovernor.getStats(),
-            otelStats: otelStats.initialized
+            otelStats: otelStats?.initialized
                 ? {
                     histogramCount: otelStats.histogramCount,
                     counterCount: otelStats.counterCount,

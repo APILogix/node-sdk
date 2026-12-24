@@ -100,6 +100,7 @@ export class LoadShedder {
   }
   private totalShed = 0
   private totalAdmitted = 0
+  private lastWarningAt = -Infinity
   private groupsAdmitted = 0
   private groupsShed = 0
   private readonly seenGroups = new Map<string, boolean>()
@@ -227,15 +228,14 @@ export class LoadShedder {
       this.groupsShed++
       this.pruneSeenGroups()
     }
-    if (this.totalShed % 100 === 1) {
-      getLogger().warn('Load shedder active — dropping telemetry early', {
-        priority: 'p2_request',
-        pressureLevel: this.getPressureLevel(),
-        pressureState: state,
-        totalShed: this.totalShed,
-      })
-    }
+    this.logShed('p2_request', state)
     return true
+  }
+
+  /** Resolve the correlation ID only when a completed request can be shed. */
+  shouldShedCompletedRequest(statusCode: number, resolveGroup: () => string): boolean {
+    if (normalizePressureState(this.getPressureState()) !== 'CRITICAL') return false
+    return this.shouldShedEarlySpan(resolveGroup(), statusCode >= 400)
   }
 
   /**
@@ -300,14 +300,7 @@ export class LoadShedder {
         this.pruneSeenGroups()
       }
 
-      if (this.totalShed % 100 === 1) {
-        getLogger().warn('Load shedder active — dropping telemetry', {
-          priority,
-          pressureLevel: this.getPressureLevel(),
-          pressureState: state,
-          totalShed: this.totalShed,
-        })
-      }
+      this.logShed(priority, state)
     } else {
       this.admittedCounts[priority]++
       this.totalAdmitted++
@@ -332,6 +325,15 @@ export class LoadShedder {
 
   getPressureLevel(): CompositePressureLevel {
     return adaptivePressure.getLevel()
+  }
+
+  private logShed(priority: TelemetryPriority, state: PressureState): void {
+    const now = Date.now()
+    if (now - this.lastWarningAt < 10_000) return
+    this.lastWarningAt = now
+    getLogger().warn('Load shedder active — dropping telemetry', {
+      priority, pressureLevel: this.getPressureLevel(), pressureState: state, totalShed: this.totalShed,
+    })
   }
 
   getStats(): LoadShedderStats {
@@ -362,6 +364,7 @@ export class LoadShedder {
     }
     this.totalShed = 0
     this.totalAdmitted = 0
+    this.lastWarningAt = -Infinity
     this.groupsAdmitted = 0
     this.groupsShed = 0
     this.seenGroups.clear()

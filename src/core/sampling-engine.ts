@@ -52,12 +52,16 @@ export class SamplingEngine {
   private static instance: SamplingEngine | null = null
 
   private config: SamplingConfig
+  private routePrefixes: readonly string[]
+  private spansDisabled: boolean
   private adaptive: boolean = false
   private destroyed: boolean = false
 
   private constructor(config: SamplingConfig, options?: SamplingEngineOptions) {
     this.config = { ...config }
-    this.adaptive = options?.adaptive ?? false
+    this.routePrefixes = this.getRoutePrefixes(config)
+    this.spansDisabled = this.computeSpansDisabled(config)
+    this.adaptive = options?.adaptive ?? config.adaptive ?? false
   }
 
   static initialize(config: SamplingConfig, options?: SamplingEngineOptions): SamplingEngine {
@@ -105,8 +109,12 @@ export class SamplingEngine {
 
   /** Only skip standalone export when no route can override the zero rate. */
   standaloneSpansDisabled(): boolean {
-    if (this.config.spans !== 0) return false
-    const routes = this.config.routes
+    return this.spansDisabled
+  }
+
+  private computeSpansDisabled(config: SamplingConfig): boolean {
+    if (config.spans !== 0) return false
+    const routes = config.routes
     if (!routes) return true
     for (const route in routes) {
       if (Object.hasOwn(routes, route) && (routes[route]?.spans ?? 0) > 0) return false
@@ -157,6 +165,8 @@ export class SamplingEngine {
     }
 
     this.config = { ...newSampling }
+    this.routePrefixes = this.getRoutePrefixes(newSampling)
+    this.spansDisabled = this.computeSpansDisabled(newSampling)
     if (newSampling?.adaptive !== undefined) {
       this.adaptive = newSampling.adaptive
     } else if (newConfig?.features?.adaptiveSampling !== undefined) {
@@ -233,19 +243,15 @@ export class SamplingEngine {
    */
   private findRouteRates(route: string): RouteSamplingRates | null {
     const routes = this.config.routes
-    if (!routes || Object.keys(routes).length === 0) return null
-
-    let bestMatch: string | null = null
-    let bestLength = 0
-
-    for (const pattern of Object.keys(routes)) {
-      if (route.startsWith(pattern) && pattern.length > bestLength) {
-        bestMatch = pattern
-        bestLength = pattern.length
-      }
+    if (!routes) return null
+    for (const pattern of this.routePrefixes) {
+      if (route.startsWith(pattern)) return routes[pattern] ?? null
     }
+    return null
+  }
 
-    return bestMatch !== null ? routes[bestMatch] ?? null : null
+  private getRoutePrefixes(config: SamplingConfig): readonly string[] {
+    return Object.keys(config.routes ?? {}).filter(Boolean).sort((a, b) => b.length - a.length)
   }
 
   /**

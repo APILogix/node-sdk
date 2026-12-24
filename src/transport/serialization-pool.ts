@@ -1,6 +1,6 @@
 import { Worker } from 'worker_threads'
 import { getLogger } from '../utils/logger.js'
-import { type CompressionAlgorithm, compressGzip, compressBrotli } from '../utils/compression.js'
+import { type CompressionAlgorithm, compressGzip, compressBrotli, MIN_COMPRESSION_BYTES } from '../utils/compression.js'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
 import { sanitizeEvent } from '../processors/sanitizer.js'
 import type { PrivacyConfig } from '../types/config.js'
@@ -178,6 +178,9 @@ export class SerializationPool {
     return SerializationPool.instance
   }
 
+  /** @internal Diagnostic access for the local benchmark harness. */
+  getWorkersForDiagnostics(): readonly Worker[] { return [...this.workers] }
+
   async serialize(
     events: unknown,
     compression: CompressionAlgorithm,
@@ -316,11 +319,15 @@ export class SerializationPool {
 
     let compressedBuf: Buffer = buf
     let algorithm = compression
-    if (compression === 'gzip') {
+    if (originalSize < MIN_COMPRESSION_BYTES || compression === 'none') {
+      algorithm = 'none'
+    } else if (compression === 'gzip') {
       compressedBuf = Buffer.from(await compressGzip(buf))
     } else if (compression === 'brotli') {
       compressedBuf = Buffer.from(await compressBrotli(buf))
-    } else {
+    }
+    if (algorithm !== 'none' && compressedBuf.byteLength >= originalSize) {
+      compressedBuf = buf
       algorithm = 'none'
     }
 

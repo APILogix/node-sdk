@@ -110,6 +110,7 @@ export class EventLoopLagMonitor extends EventEmitter {
 
   /** Reset the histogram to clear startup/warmup outliers. */
   reset(): void {
+    this.lastStats = null
     if (this.histogram) {
       this.histogram.reset()
     }

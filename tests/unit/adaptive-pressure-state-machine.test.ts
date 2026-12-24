@@ -97,4 +97,17 @@ describe('Adaptive Pressure State Machine & Hysteresis', () => {
     monitor.resetWarmup()
     assert.equal(monitor.getState(), 'HEALTHY')
   })
+
+  it('protects a saturated main thread even when runtime telemetry is disabled', () => {
+    const monitor = new AdaptivePressureMonitor({ runtimeMetrics: false, eventLoopMonitoring: false,
+      gcMonitoring: false, protectApplication: true, maxMemoryMb: 1024 })
+    ;(monitor as unknown as { readEventLoopUtilization(): number }).readEventLoopUtilization = () => 0.99
+    // A single 1s ELU spike enters PRESSURED without falsely shedding P2 traffic.
+    monitor.poll()
+    assert.equal(monitor.getState(), 'PRESSURED')
+    assert.equal(monitor.getSnapshot().eventLoopUtilization, 0.99)
+    // Two consecutive saturated polls escalate to CRITICAL to protect the app.
+    monitor.poll()
+    assert.equal(monitor.getState(), 'CRITICAL')
+  })
 })

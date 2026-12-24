@@ -15,6 +15,12 @@ const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 for (const rel of [
     'dist/index.js',
     'dist/index.d.ts',
+    'dist/light.js',
+    'dist/light.d.ts',
+    'dist/profiling.js',
+    'dist/profiling.d.ts',
+    'dist/source-maps.js',
+    'dist/source-maps.d.ts',
     'dist/register.js',
     'dist/register.d.ts',
     'dist/internals.js',
@@ -28,6 +34,9 @@ for (const rel of [
 // 2. CJS build artifacts (esbuild) must exist for every export condition.
 for (const rel of [
     'dist/cjs/index.js',
+    'dist/cjs/light.js',
+    'dist/cjs/profiling.js',
+    'dist/cjs/source-maps.js',
     'dist/cjs/register.js',
     'dist/cjs/internals.js',
     'dist/cjs/transport/serialization-worker.js',

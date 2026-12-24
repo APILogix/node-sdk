@@ -29,20 +29,21 @@ import { eventQueue } from '../transport/queue.js'
 import { TransportRouter } from '../transport/transport-router.js'
 import { client } from './client.js'
 import { getLogger, stdoutDrainer, stderrDrainer } from '../utils/logger.js'
+import { runtimeModules } from './runtime-modules.js'
 import { teardownPlugins } from '../plugins/index.js'
-import { shutdownTracer, flushTracer } from '../tracing/tracer.js'
+
 import { resetSessionManager } from '../session/session-manager.js'
 import { resetGlobalErrorHandlers, isProcessCrashing } from '../instrumentation/global-errors.js'
 import { errorDeduplicator, traceDeduplicator } from '../processors/deduplicator.js'
-import { sourceMapResolver } from '../processors/source-map-resolver.js'
-import { spanDurationTracker } from '../tracing/span-duration.js'
-import { resetSourceContextCache } from '../processors/source-context.js'
+
+
+
 import { clearScope } from './scope.js'
 import { persistentStorage } from '../storage/persistent-storage.js'
 import { metricsRegistry } from '../metrics/registry.js'
-import { otelMetrics } from '../metrics/otel-adapter.js'
+
 import { drainPendingEventProcessing, resetEventPipeline } from './event-pipeline.js'
-import { resetAutoInstrumentations } from '../instrumentation/auto-instrument.js'
+
 import { ConfigManager } from './config-manager.js'
 import { FeatureController } from './feature-controller.js'
 import { KillswitchEngine } from './killswitch-engine.js'
@@ -51,8 +52,8 @@ import { SamplingEngine } from './sampling-engine.js'
 import { LimitsEngine } from './limits-engine.js'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
 import { LoggingSubsystem } from '../subsystems/logging-subsystem.js'
-import { ProfilingSubsystem } from '../subsystems/profiling-subsystem.js'
-import { CronSubsystem } from '../subsystems/cron-subsystem.js'
+
+
 import { RuntimeMetricsSubsystem } from '../subsystems/runtime-metrics-subsystem.js'
 import { tenantGovernor } from './tenant-isolation.js'
 import { cardinalityGovernor } from '../utils/cardinality-governor.js'
@@ -259,9 +260,11 @@ async function flushWithinDeadline(deadline: number, reason: import('../transpor
       }
     }
   }
-  try { await flushTracer() } catch {}
+  if (runtimeModules.tracer) { try { await runtimeModules.tracer.flushTracer() } catch {} }
   if (Date.now() >= deadline) return
   try { await metricsRegistry.flush() } catch {}
+  if (Date.now() >= deadline) return
+  if (runtimeModules.otlpLogs) { try { await runtimeModules.otlpLogs.flush() } catch {} }
   if (Date.now() >= deadline) return
 
   await drainPendingEventProcessing(false)
@@ -529,7 +532,7 @@ async function runOrchestratedShutdown(stepErrors: ShutdownStepError[], deadline
   // 4. Force-flush OTel tracer so finished spans land in transport before
   //    the transport itself shuts down.
   await runStep('tracer.flush', () =>
-    withTimeout(flushTracer(), SUBSYSTEM_STEP_TIMEOUT_MS, 'tracer flush timed out'),
+    runtimeModules.tracer ? withTimeout(runtimeModules.tracer.flushTracer(), SUBSYSTEM_STEP_TIMEOUT_MS, 'tracer flush timed out') : Promise.resolve(),
     stepErrors
   )
 
@@ -546,7 +549,7 @@ async function runOrchestratedShutdown(stepErrors: ShutdownStepError[], deadline
     // the meter provider. Previously the call was fire-and-forget which
     // meant graceful shutdown could lose the last batch.
     await metricsRegistry.flush()
-    await withTimeout(otelMetrics.shutdown(), SUBSYSTEM_STEP_TIMEOUT_MS, 'metrics shutdown timed out')
+    if (runtimeModules.otelMetrics) await withTimeout(runtimeModules.otelMetrics.shutdown(), SUBSYSTEM_STEP_TIMEOUT_MS, 'metrics shutdown timed out')
     RuntimeMetricsSubsystem.resetInstance()
     metricsRegistry.stop()
   }, stepErrors)
@@ -566,14 +569,19 @@ async function runOrchestratedShutdown(stepErrors: ShutdownStepError[], deadline
 
   // 9. Shut down the tracer provider (releases context manager + processors).
   await runStep('tracer.shutdown', () =>
-    withTimeout(shutdownTracer(), SUBSYSTEM_STEP_TIMEOUT_MS, 'tracer shutdown timed out'),
+    runtimeModules.tracer ? withTimeout(runtimeModules.tracer.shutdownTracer(), SUBSYSTEM_STEP_TIMEOUT_MS, 'tracer shutdown timed out') : Promise.resolve(),
     stepErrors
   )
 
   // 10. Reset reactive subsystems (LIFO order vs. init).
-  await runStep('cron.reset', () => Promise.resolve(CronSubsystem.reset()), stepErrors)
-  await runStep('profiling.reset', () => Promise.resolve(ProfilingSubsystem.reset()), stepErrors)
-  await runStep('logging.reset', () => Promise.resolve(LoggingSubsystem.reset()), stepErrors)
+  await runStep('cron.reset', () => Promise.resolve(runtimeModules.cron?.reset()), stepErrors)
+  await runStep('profiling.reset', () => Promise.resolve(runtimeModules.profiling?.reset()), stepErrors)
+  await runStep('logging.reset', async () => {
+    LoggingSubsystem.reset()
+    if (runtimeModules.otlpLogs) {
+      await withTimeout(runtimeModules.otlpLogs.shutdown(), SUBSYSTEM_STEP_TIMEOUT_MS, 'otlp logs shutdown timed out')
+    }
+  }, stepErrors)
   await runStep('session.reset', () => Promise.resolve(resetSessionManager()), stepErrors)
 
   // 11. Reset global error handlers (process listeners + console.error wrap).
@@ -657,13 +665,13 @@ async function runUnconditionalCleanup(stepErrors: ShutdownStepError[], deadline
   runSync('security-scrubber.reset', () => SecurityScrubber.reset(), stepErrors)
   runSync('logging-subsystem.reset', () => LoggingSubsystem.reset(), stepErrors)
   runSync('global-errors.reset', () => resetGlobalErrorHandlers(), stepErrors)
-  runSync('profiling-subsystem.reset', () => ProfilingSubsystem.reset(), stepErrors)
-  runSync('cron-subsystem.reset', () => CronSubsystem.reset(), stepErrors)
+  runSync('profiling-subsystem.reset', () => runtimeModules.profiling?.reset(), stepErrors)
+  runSync('cron-subsystem.reset', () => runtimeModules.cron?.reset(), stepErrors)
   runSync('runtime-metrics-subsystem.reset', () => RuntimeMetricsSubsystem.resetInstance(), stepErrors)
   runSync('session.reset', () => resetSessionManager(), stepErrors)
   runSync('signal-handlers.reset', () => resetSignalHandlers(), stepErrors)
   runSync('before-exit-handler.reset', () => resetBeforeExitFlushHandler(), stepErrors)
-  runSync('auto-instrumentations.reset', () => resetAutoInstrumentations(), stepErrors)
+  runSync('auto-instrumentations.reset', () => runtimeModules.autoInstrument?.resetAutoInstrumentations(), stepErrors)
   // tenantGovernor is a module-level singleton (see tenant-isolation.ts).
   // Without an explicit reset here, a long-running process that re-inits
   // the SDK accumulates per-tenant rate-limit state across init cycles.
@@ -678,9 +686,9 @@ async function runUnconditionalCleanup(stepErrors: ShutdownStepError[], deadline
   runSync('persistence-governor.reset', () => persistenceGovernor.reset(), stepErrors)
   runSync('fingerprint-cache.reset', () => resetFingerprintCache(), stepErrors)
   runSync('trace-deduplicator.reset', () => traceDeduplicator.reset(), stepErrors)
-  runSync('source-map-resolver.reset', () => sourceMapResolver.reset(), stepErrors)
-  runSync('span-duration.reset', () => spanDurationTracker.reset(), stepErrors)
-  runSync('source-context.reset', () => resetSourceContextCache(), stepErrors)
+  runSync('source-map-resolver.reset', () => runtimeModules.sourceMap?.reset(), stepErrors)
+  runSync('span-duration.reset', () => runtimeModules.spanDuration?.reset(), stepErrors)
+  runSync('source-context.reset', () => runtimeModules.sourceContext?.reset(), stepErrors)
   runSync('resource-cache.reset', () => resetResourceCache(), stepErrors)
   runSync('proxy.reset', () => resetProxyDispatcher(), stepErrors)
   runSync('scope.clear', () => clearScope(), stepErrors)

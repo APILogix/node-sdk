@@ -18,8 +18,10 @@ import type { SamplingResult } from '@opentelemetry/sdk-trace-base'
 import { SamplingDecision } from '@opentelemetry/sdk-trace-base'
 import type { Context, SpanKind, Attributes, Link } from '@opentelemetry/api'
 import { SamplingEngine } from '../core/sampling-engine.js'
+import { loadShedder } from '../transport/load-shedder.js'
 
 export class RemoteConfigSampler {
+  constructor(private readonly recordUnsampled = true) {}
   shouldSample(
     _context: Context,
     traceId: string,
@@ -28,16 +30,17 @@ export class RemoteConfigSampler {
     attributes: Attributes,
     _links: Link[]
   ): SamplingResult {
+    if (loadShedder.shouldShedEarlySpan(traceId)) return { decision: SamplingDecision.NOT_RECORD }
     const samplingEngine = SamplingEngine.getInstance()
 
     if (!samplingEngine) {
       // Record locally so error-bearing spans remain eligible, but do not
       // mark ordinary spans sampled without an authoritative snapshot.
-      return { decision: SamplingDecision.RECORD }
+      return { decision: this.recordUnsampled ? SamplingDecision.RECORD : SamplingDecision.NOT_RECORD }
     }
 
-    const httpUrl = attributes['http.url'] as string | undefined
-    const httpTarget = attributes['http.target'] as string | undefined
+    const httpUrl = (attributes['url.full'] ?? attributes['http.url']) as string | undefined
+    const httpTarget = (attributes['url.path'] ?? attributes['http.target']) as string | undefined
     const httpRoute = attributes['http.route'] as string | undefined
     const url = httpRoute ?? httpTarget ?? httpUrl ?? ''
 
@@ -51,7 +54,7 @@ export class RemoteConfigSampler {
       // PipelineSpanExporter will promote error-bearing spans to exported
       // even when not sampled — this is the SDK-side tail-sampling strategy
       // for error-priority capture.
-      : { decision: SamplingDecision.RECORD }
+      : { decision: this.recordUnsampled ? SamplingDecision.RECORD : SamplingDecision.NOT_RECORD }
   }
 
   toString(): string {
@@ -75,17 +78,27 @@ export class RemoteConfigSampler {
 export class LocalRecordSampler {
   shouldSample(
     _context: Context,
-    _traceId: string,
+    traceId: string,
     _spanName: string,
     _spanKind: SpanKind,
     _attributes: Attributes,
     _links: Link[]
   ): SamplingResult {
-    return { decision: SamplingDecision.RECORD }
+    return { decision: loadShedder.shouldShedEarlySpan(traceId) ? SamplingDecision.NOT_RECORD : SamplingDecision.RECORD }
   }
 
   toString(): string {
     return 'LocalRecordSampler'
   }
+}
+
+/** Preserve upstream sampling unless local application protection sheds the group. */
+export class PressureAwareSampledSampler {
+  shouldSample(_context: Context, traceId: string): SamplingResult {
+    return { decision: loadShedder.shouldShedEarlySpan(traceId)
+      ? SamplingDecision.NOT_RECORD : SamplingDecision.RECORD_AND_SAMPLED }
+  }
+
+  toString(): string { return 'PressureAwareSampledSampler' }
 }
 
