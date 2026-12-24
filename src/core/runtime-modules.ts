@@ -1,7 +1,7 @@
 /**
  * Lightweight optional-module registry so `@lynktrace/node/light` never
  * statically imports OpenTelemetry SDKs, auto-instrumentation,
- * source maps, or source-context file reading.
+ * or source-context file reading.
  *
  * Full-mode `init()` registers all modules; standalone tests or callers that
  * import a heavy module directly automatically register it on load so
@@ -24,11 +24,6 @@ export interface OptionalRuntimeModules {
   }
   cron?: {
     getInstance: typeof import('../subsystems/cron-subsystem.js').CronSubsystem.getInstance
-    reset: () => void
-  }
-  sourceMap?: {
-    isInitialized: () => boolean
-    resolveStackFrames: (frames: import('../types/event.js').StackFrame[]) => Promise<import('../types/event.js').StackFrame[]>
     reset: () => void
   }
   sourceContext?: {

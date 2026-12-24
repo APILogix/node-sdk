@@ -480,14 +480,6 @@ export async function activateSDK(
       client.registerEventProcessor(processor)
     }
 
-    if (options.sourceMaps) {
-      const { sourceMapResolver } = await import('../processors/source-map-resolver.js')
-      sourceMapResolver.configure({
-        sourceMapPaths: options.sourceMaps.paths ? [...options.sourceMaps.paths] : [],
-        allowRemoteSourceMaps: options.sourceMaps.allowRemote ?? false,
-        embedSourceContent: options.sourceMaps.embedSourceContent ?? false,
-      })
-    }
     if (options.handleSignals !== false) {
       registerSignalHandlers()
     }

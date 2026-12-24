@@ -13,7 +13,6 @@ describe('SDK initialization option boundary', () => {
       beforeSendTimeoutMs: 1_000,
       initTimeoutMs: 500,
       initRetries: 2,
-      sourceMaps: { paths: ['./dist'], allowRemote: false },
     })
     assert.equal(result.success, true)
   })
@@ -51,6 +50,7 @@ describe('SDK initialization option boundary', () => {
     transport: { batchSize: 10 },
     dataScrubbing: { redactRequestBody: true },
     otelMetrics: { cardinalityLimit: 100 },
+    sourceMaps: { paths: ['./dist'], allowRemote: false },
   })) {
     it(`rejects removed local policy field ${name}`, () => {
       const result = sdkInitOptionsSchema.safeParse({ apiKey: 'test-key', [name]: value })

@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { it } from 'node:test'
 import { TEST_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 
-it('keeps source-map and source-context modules unloaded during default full init', async () => {
+it('keeps source-context module unloaded during default full init', async () => {
   const config = structuredClone(TEST_REMOTE_CONFIG)
   Object.assign(config.features, { tracing: true, requestCapture: false, errors: true, metrics: false })
   Object.assign(config.sampling, { traces: 0.1, errors: 1, spans: 0 })
@@ -27,7 +27,7 @@ it('keeps source-map and source-context modules unloaded during default full ini
     await sdk.shutdown()
     const loaded = Object.keys(req.cache)
     const heavyOptional = loaded.filter(k =>
-      /source-map-resolver|source-context|source-map-js/.test(k)
+      /source-context|source-map-js/.test(k)
     )
     assert.deepEqual(heavyOptional, [])
   } finally {
@@ -36,12 +36,4 @@ it('keeps source-map and source-context modules unloaded during default full ini
     server.closeAllConnections()
     server.close()
   }
-})
-
-it('exposes source-maps optional subpath entry point cleanly in ESM', async () => {
-  const sourceMaps = await import('../../src/source-maps.js')
-  assert.equal(typeof sourceMaps.sourceMapResolver, 'object')
-  assert.equal(typeof sourceMaps.SourceMapResolver, 'function')
-  assert.equal(typeof sourceMaps.attachSourceContext, 'function')
-  assert.equal(typeof sourceMaps.resetSourceContextCache, 'function')
 })

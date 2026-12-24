@@ -70,13 +70,11 @@ export type { OtelMetricsConfig } from './metrics/otel-adapter.js'
 
 export { errorDeduplicator } from './processors/deduplicator.js'
 export { persistentStorage } from './storage/persistent-storage.js'
-export { sourceMapResolver } from './processors/source-map-resolver.js'
 export { metricsRegistry } from './metrics/registry.js'
 export { persistenceGovernor } from './storage/persistence-governor.js'
 
 export type { PersistentStorageOptions } from './storage/persistent-storage.js'
 export type { DurabilityTier, PersistenceGovernorOptions, PersistenceStats } from './storage/persistence-governor.js'
-export type { SourceMapResolverOptions } from './processors/source-map-resolver.js'
 export type { MetricRegistryOptions, HistogramOptions, CounterOptions, MetricLabels } from './metrics/registry.js'
 
 // ─── Session ────────────────────────────────────────────────────────────────

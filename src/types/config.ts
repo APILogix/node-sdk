@@ -758,11 +758,6 @@ export interface SDKInitOptions {
    * Optional callback invoked right before process termination on uncaughtException.
    */
   readonly onFatalError?: ((error: Error) => void) | undefined
-  readonly sourceMaps?: {
-    readonly paths?: readonly string[] | undefined
-    readonly allowRemote?: boolean | undefined
-    readonly embedSourceContent?: boolean | undefined
-  } | undefined
   /**
    * Offline queue / persistent storage configuration.
    * Pass `false` to completely disable disk persistence (recommended for purely ephemeral/stateless serverless runtimes).
@@ -824,14 +819,6 @@ export const sdkInitOptionsSchema = z.object({
   exitOnUncaughtException: z.boolean().optional(),
   crashTimeoutMs: z.number().int().min(100).max(30000).optional(),
   onFatalError: z.custom<(error: Error) => void>(value => typeof value === 'function').optional(),
-  sourceMaps: z
-    .object({
-      paths: z.array(z.string()).readonly().optional(),
-      allowRemote: z.boolean().optional(),
-      embedSourceContent: z.boolean().optional(),
-    })
-    .strict()
-    .optional(),
   offlineQueue: z
     .union([
       z.boolean(),

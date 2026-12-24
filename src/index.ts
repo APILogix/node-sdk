@@ -270,7 +270,6 @@ import { MemoryPressureMonitor } from './utils/backpressure.js'
 import { client } from './core/client.js'
 import { errorDeduplicator } from './processors/deduplicator.js'
 import { persistentStorage } from './storage/persistent-storage.js'
-import { sourceMapResolver } from './processors/source-map-resolver.js'
 import { metricsRegistry } from './metrics/registry.js'
 
 import { adaptivePressure } from './utils/adaptive-pressure.js'
@@ -326,7 +325,6 @@ export function getHealth(): {
     /** Events surfaced by the most recent replay (undelivered from prior session). */
     totalReplayed: number
   }
-  sourceMaps: { cacheSize: number; hitRate: number }
   metrics: { histogramCount: number; counterCount: number; gaugeCount: number; totalFlushed: number; totalRecorded: number }
 } {
   const memState = getSharedMemoryMonitor().getState()
@@ -334,7 +332,6 @@ export function getHealth(): {
   const sessionHealth = sessionMgr?.getSessionHealth()
   const dedupStats = errorDeduplicator.getStats()
   const persistenceStats = persistentStorage.getStats()
-  const sourceMapStats = sourceMapResolver.getStats()
   const metricsStats = metricsRegistry.getStats()
   const transportHealth = TransportRouter.getInstance()?.getHealth()
   const pressureSnapshot = adaptivePressure.getSnapshot()
@@ -399,10 +396,6 @@ export function getHealth(): {
       replayCount: persistenceStats.replayCount,
       lastReplayAt: persistenceStats.lastReplayAt,
       totalReplayed: persistenceStats.totalReplayed,
-    },
-    sourceMaps: {
-      cacheSize: sourceMapStats.cacheSize,
-      hitRate: sourceMapStats.hitRate,
     },
     metrics: {
       histogramCount: metricsStats.otelStats?.histogramCount ?? 0,

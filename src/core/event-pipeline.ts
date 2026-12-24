@@ -105,7 +105,6 @@ class AsyncWorkTimeoutError extends Error {
  * can never stall the pipeline. On timeout the original frames are kept.
  */
 const SOURCE_CONTEXT_TIMEOUT_MS = 250
-const SOURCE_MAP_TIMEOUT_MS = 250
 /**
  * Hard cap on in-flight pipeline tasks. Under sustained load faster than
  * the pipeline drains, an unbounded set would exhaust memory; excess events
@@ -549,26 +548,13 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
 
     event = applyScopeToEvent(event as unknown as Record<string, unknown>, true) as unknown as SDKEvent
 
-    // Step 7: Resolve source maps (if configured) and attach source context to error stack frames
+    // Step 7: Attach source context to error stack frames
     if (
       event.type === 'error' &&
       'stack' in event &&
       Array.isArray((event as unknown as Record<string, unknown>).stack)
     ) {
-      let frames = (event as unknown as { stack: import('../types/event.js').StackFrame[] }).stack
-
-      if (runtimeModules.sourceMap?.isInitialized()) {
-        try {
-          frames = await withTimeout(
-            runtimeModules.sourceMap.resolveStackFrames(frames),
-            SOURCE_MAP_TIMEOUT_MS,
-            'resolveStackFrames timed out',
-          )
-          event = { ...event, stack: frames } as unknown as SDKEvent
-        } catch {
-          // Best-effort: retain unmapped frames on timeout/error
-        }
-      }
+      const frames = (event as unknown as { stack: import('../types/event.js').StackFrame[] }).stack
 
       if (config.errors?.attachSourceContext ?? ERROR_DEFAULTS.attachSourceContext) {
         try {

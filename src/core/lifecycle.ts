@@ -684,7 +684,6 @@ async function runUnconditionalCleanup(stepErrors: ShutdownStepError[], deadline
   runSync('persistence-governor.reset', () => persistenceGovernor.reset(), stepErrors)
   runSync('fingerprint-cache.reset', () => resetFingerprintCache(), stepErrors)
   runSync('trace-deduplicator.reset', () => traceDeduplicator.reset(), stepErrors)
-  runSync('source-map-resolver.reset', () => runtimeModules.sourceMap?.reset(), stepErrors)
   runSync('span-duration.reset', () => runtimeModules.spanDuration?.reset(), stepErrors)
   runSync('source-context.reset', () => runtimeModules.sourceContext?.reset(), stepErrors)
   runSync('resource-cache.reset', () => resetResourceCache(), stepErrors)
