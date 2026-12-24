@@ -1,6 +1,6 @@
 /**
  * RuntimeMetricsSubsystem — continuously monitors Node.js, V8 runtime diagnostics,
- * CPU consumption, memory, disk storage, and hardware accelerators.
+ * process CPU consumption, memory, and disk storage.
  *
  * Emits reserved runtime metrics conforming to the LynkTrace & Pulse Ingestion contracts:
  *   - runtime.heap.used
@@ -17,9 +17,6 @@
  *   - runtime.cpu.utilization
  *   - runtime.cpu.user
  *   - runtime.cpu.system
- *   - runtime.cpu.loadavg.1m, 5m, 15m
- *   - container.cpu.throttling.periods
- *   - container.cpu.throttling.time_ms
  *   - system.memory.free
  *   - system.memory.total
  *   - system.disk.total_bytes
@@ -40,7 +37,6 @@ import { getLogger } from '../utils/logger.js'
 import { setGauge, recordHistogram, incrementCounter } from '../capture/captureMetric.js'
 import type { RemoteConfigResponse, ConfigDiff } from '../types/config.js'
 import { KillswitchEngine } from '../core/killswitch-engine.js'
-import { cpuMonitor } from '../utils/cpu-monitor.js'
 import { StorageDetector } from '../utils/storage-detector.js'
 
 export const RUNTIME_METRIC_NAMES = {
@@ -68,15 +64,10 @@ export const RUNTIME_METRIC_NAMES = {
   gcCount: 'runtime.gc.count',
   gcReclaimed: 'runtime.gc.reclaimed.bytes',
 
-  // Process & System CPU
+  // Process CPU (process.cpuUsage())
   cpuUtilization: 'runtime.cpu.utilization',
   cpuUser: 'runtime.cpu.user',
   cpuSystem: 'runtime.cpu.system',
-  loadAvg1m: 'runtime.cpu.loadavg.1m',
-  loadAvg5m: 'runtime.cpu.loadavg.5m',
-  loadAvg15m: 'runtime.cpu.loadavg.15m',
-  cgroupThrottledPeriods: 'container.cpu.throttling.periods',
-  cgroupThrottledTimeMs: 'container.cpu.throttling.time_ms',
 
   // Host Memory & Storage
   systemMemoryFree: 'system.memory.free',
@@ -135,6 +126,9 @@ export class RuntimeMetricsSubsystem {
   private gcObserver: PerformanceObserver | null = null
   private previousElu: ReturnType<typeof performance.eventLoopUtilization> | null = null
   private lastHeapUsedForGc: number = 0
+  private lastCpuUsage: NodeJS.CpuUsage | null = null
+  private lastCpuTimestampNs: bigint | null = null
+  private cpuCoreCount: number | null = null
 
   static getInstance(): RuntimeMetricsSubsystem {
     if (!RuntimeMetricsSubsystem.instance) {
@@ -246,8 +240,8 @@ export class RuntimeMetricsSubsystem {
       } catch {}
     }
 
-    // 3. Initialize CPU Monitor baseline
-    cpuMonitor.reset()
+    // 3. Initialize process-only CPU baseline
+    this.resetProcessCpuBaseline()
 
     // 4. Enable GC Observer if monitoring enabled
     if (this.gcMonitoring && !this.gcObserver) {
@@ -332,6 +326,8 @@ export class RuntimeMetricsSubsystem {
 
     this.previousElu = null
     this.lastHeapUsedForGc = 0
+    this.lastCpuUsage = null
+    this.lastCpuTimestampNs = null
   }
 
   collect(): void {
@@ -390,22 +386,12 @@ export class RuntimeMetricsSubsystem {
         } catch {}
       }
 
-      // ─── 5. Process & System CPU Metrics ──────────────────────────────────
+      // ─── 5. Process-only CPU Metrics (process.cpuUsage()) ─────────────────
       if (this.cpuMonitoring) {
-        const cpuStats = cpuMonitor.sample()
+        const cpuStats = this.sampleProcessCpu()
         setGauge(RUNTIME_METRIC_NAMES.cpuUtilization, cpuStats.normalizedCpuPercent, undefined, 'percent')
         setGauge(RUNTIME_METRIC_NAMES.cpuUser, cpuStats.userCpuPercent, undefined, 'percent')
         setGauge(RUNTIME_METRIC_NAMES.cpuSystem, cpuStats.systemCpuPercent, undefined, 'percent')
-        setGauge(RUNTIME_METRIC_NAMES.loadAvg1m, cpuStats.loadAverage1m, undefined, '1')
-        setGauge(RUNTIME_METRIC_NAMES.loadAvg5m, cpuStats.loadAverage5m, undefined, '1')
-        setGauge(RUNTIME_METRIC_NAMES.loadAvg15m, cpuStats.loadAverage15m, undefined, '1')
-
-        if (cpuStats.throttledPeriodsDelta !== undefined) {
-          incrementCounter(RUNTIME_METRIC_NAMES.cgroupThrottledPeriods, cpuStats.throttledPeriodsDelta, undefined, '1')
-        }
-        if (cpuStats.throttledTimeMsDelta !== undefined) {
-          incrementCounter(RUNTIME_METRIC_NAMES.cgroupThrottledTimeMs, cpuStats.throttledTimeMsDelta, undefined, 'ms')
-        }
       }
 
       // ─── 6. Storage & Disk Capacity ───────────────────────────────────────
@@ -420,5 +406,41 @@ export class RuntimeMetricsSubsystem {
     } catch (err) {
       getLogger().debug('RuntimeMetricsSubsystem collect error', { error: err })
     }
+  }
+
+  private resetProcessCpuBaseline(): void {
+    this.lastCpuUsage = process.cpuUsage()
+    this.lastCpuTimestampNs = process.hrtime.bigint()
+  }
+
+  private sampleProcessCpu(): { normalizedCpuPercent: number; userCpuPercent: number; systemCpuPercent: number } {
+    if (!this.lastCpuUsage || !this.lastCpuTimestampNs) {
+      this.resetProcessCpuBaseline()
+    }
+    const currentCpu = process.cpuUsage()
+    const currentTimestampNs = process.hrtime.bigint()
+
+    let userCpuPercent = 0
+    let systemCpuPercent = 0
+    let normalizedCpuPercent = 0
+
+    if (this.lastCpuUsage && this.lastCpuTimestampNs) {
+      const elapsedMicroseconds = Number(currentTimestampNs - this.lastCpuTimestampNs) / 1000
+      if (elapsedMicroseconds > 0) {
+        const userDiff = currentCpu.user - this.lastCpuUsage.user
+        const systemDiff = currentCpu.system - this.lastCpuUsage.system
+        const totalPercent = ((userDiff + systemDiff) / elapsedMicroseconds) * 100
+        if (this.cpuCoreCount === null) {
+          this.cpuCoreCount = Math.max(1, os.cpus().length)
+        }
+        userCpuPercent = Math.round((userDiff / elapsedMicroseconds) * 10000) / 100
+        systemCpuPercent = Math.round((systemDiff / elapsedMicroseconds) * 10000) / 100
+        normalizedCpuPercent = Math.round((totalPercent / this.cpuCoreCount) * 100) / 100
+      }
+    }
+
+    this.lastCpuUsage = currentCpu
+    this.lastCpuTimestampNs = currentTimestampNs
+    return { normalizedCpuPercent, userCpuPercent, systemCpuPercent }
   }
 }

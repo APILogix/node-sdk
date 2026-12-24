@@ -71,6 +71,13 @@ describe('RuntimeMetricsSubsystem — Enterprise Node.js Vitals', () => {
     assert.equal(RUNTIME_METRIC_NAMES.eventLoopLag, 'runtime.eventloop.lag')
     assert.equal(RUNTIME_METRIC_NAMES.eventLoopUtilization, 'runtime.eventloop.utilization')
     assert.equal(RUNTIME_METRIC_NAMES.gcPause, 'runtime.gc.pause')
+    assert.equal(RUNTIME_METRIC_NAMES.cpuUtilization, 'runtime.cpu.utilization')
+    assert.equal(RUNTIME_METRIC_NAMES.cpuUser, 'runtime.cpu.user')
+    assert.equal(RUNTIME_METRIC_NAMES.cpuSystem, 'runtime.cpu.system')
+    const names = Object.values(RUNTIME_METRIC_NAMES) as string[]
+    assert.equal(names.some(n => n.includes('loadavg')), false)
+    assert.equal(names.some(n => n.includes('throttling')), false)
+    assert.equal(names.some(n => n.startsWith('gpu.')), false)
   })
 
   it('stops and starts gracefully without throwing', () => {
