@@ -194,7 +194,7 @@ describe('Killswitch purge and automatic TTL recovery', () => {
     const fakeClient = {
       fetchLatest: async () => {
         fetches++
-        return { config: makeConfig('http://127.0.0.1:1', 2, { disableSDK: false, disableTransport: false }, 300) }
+        return makeConfig('http://127.0.0.1:1', 2, { disableSDK: false, disableTransport: false }, 300)
       },
     } as unknown as RemoteConfigClient
     const origRandom = Math.random

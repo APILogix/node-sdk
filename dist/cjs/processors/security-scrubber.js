@@ -490,6 +490,12 @@ class SecurityScrubber {
       }
       this.cleanStrings.add(str);
     }
+    if (truncated && this.piiConfig.enabled && this.piiConfig.maskCreditCards !== false) {
+      str = str.replace(/(?<!\d)\d(?:[\d -]{2,22})$/, (match) => {
+        const digits = match.replace(/[\s-]/g, "");
+        return digits.length >= 4 && digits.length <= 19 ? REDACTED : match;
+      });
+    }
     return truncated ? `${str}\u2026[truncated]` : str;
   }
   scrubValueWithBudget(value, depth, seen, budget, failClosed = false) {

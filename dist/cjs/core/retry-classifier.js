@@ -20,7 +20,8 @@ var retry_classifier_exports = {};
 __export(retry_classifier_exports, {
   classifyError: () => classifyError,
   isPermanentError: () => isPermanentError,
-  isRetryableError: () => isRetryableError
+  isRetryableError: () => isRetryableError,
+  isSlowBackoffError: () => isSlowBackoffError
 });
 module.exports = __toCommonJS(retry_classifier_exports);
 var import_errors = require("./errors.js");
@@ -37,9 +38,12 @@ function classifyError(error) {
       if (typeof status === "number" && (status >= 500 || status === 408 || status === 425 || status === 429)) {
         return { retryable: true, permanent: false, reason: `http_${status}_transient_invalid_json` };
       }
-      return { retryable: false, permanent: true, reason: "invalid_json" };
+      return { retryable: true, permanent: false, slowBackoff: true, reason: "invalid_json" };
     }
-    if (error.code === "INVALID_INIT_RESPONSE" || error.code === "INVALID_REMOTE_CONFIG" || error.code === "INVALID_INIT_OPTIONS" || error.code === "INVALID_API_KEY" || error.code === "SDK_API_KEY_MISSING" || error.code === "SDK_ALREADY_INITIALIZED" || error.code === "INVALID_URL") {
+    if (error.code === "INVALID_INIT_RESPONSE" || error.code === "INVALID_REMOTE_CONFIG") {
+      return { retryable: true, permanent: false, slowBackoff: true, reason: error.code.toLowerCase() };
+    }
+    if (error.code === "INVALID_INIT_OPTIONS" || error.code === "INVALID_API_KEY" || error.code === "SDK_API_KEY_MISSING" || error.code === "SDK_ALREADY_INITIALIZED" || error.code === "INVALID_URL") {
       return { retryable: false, permanent: true, reason: error.code.toLowerCase() };
     }
     if (error.code === "HTTP_ERROR") {
@@ -50,7 +54,7 @@ function classifyError(error) {
           return { retryable: false, permanent: true, reason: `http_${status}_auth_forbidden`, retryAfterMs };
         }
         if (status === 404) {
-          return { retryable: false, permanent: true, reason: "http_404_not_found", retryAfterMs };
+          return { retryable: true, permanent: false, slowBackoff: true, reason: "http_404_not_found", retryAfterMs };
         }
         if (status === 400) {
           return { retryable: false, permanent: true, reason: "http_400_bad_request", retryAfterMs };
@@ -79,9 +83,13 @@ function isRetryableError(error) {
 function isPermanentError(error) {
   return classifyError(error).permanent;
 }
+function isSlowBackoffError(error) {
+  return classifyError(error).slowBackoff === true;
+}
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   classifyError,
   isPermanentError,
-  isRetryableError
+  isRetryableError,
+  isSlowBackoffError
 });

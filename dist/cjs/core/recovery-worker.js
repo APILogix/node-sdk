@@ -19,6 +19,8 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 var recovery_worker_exports = {};
 __export(recovery_worker_exports, {
   BackgroundRecoveryWorker: () => BackgroundRecoveryWorker,
+  DEFAULT_SLOW_BASE_DELAY_MS: () => DEFAULT_SLOW_BASE_DELAY_MS,
+  DEFAULT_SLOW_MAX_DELAY_MS: () => DEFAULT_SLOW_MAX_DELAY_MS,
   getDefaultBaseDelayMs: () => getDefaultBaseDelayMs
 });
 module.exports = __toCommonJS(recovery_worker_exports);
@@ -44,11 +46,16 @@ function getDefaultBaseDelayMs() {
   return 1e3;
 }
 const DEFAULT_MAX_DELAY_MS = 3e5;
+const DEFAULT_SLOW_BASE_DELAY_MS = 6e4;
+const DEFAULT_SLOW_MAX_DELAY_MS = 6e5;
 class BackgroundRecoveryWorker {
   static activeInstance = null;
   options;
   baseDelayMs;
   maxDelayMs;
+  slowBaseDelayMs;
+  slowMaxDelayMs;
+  initialSlowBackoff;
   activateFn;
   abortController = new AbortController();
   attempt = 0;
@@ -59,6 +66,9 @@ class BackgroundRecoveryWorker {
     this.options = options;
     this.baseDelayMs = workerOptions?.baseDelayMs ?? getDefaultBaseDelayMs();
     this.maxDelayMs = workerOptions?.maxDelayMs ?? DEFAULT_MAX_DELAY_MS;
+    this.slowBaseDelayMs = workerOptions?.slowBaseDelayMs ?? DEFAULT_SLOW_BASE_DELAY_MS;
+    this.slowMaxDelayMs = workerOptions?.slowMaxDelayMs ?? DEFAULT_SLOW_MAX_DELAY_MS;
+    this.initialSlowBackoff = workerOptions?.initialSlowBackoff === true;
     this.activateFn = workerOptions?.activateFn;
   }
   static getInstance() {
@@ -93,7 +103,7 @@ class BackgroundRecoveryWorker {
     this.running = true;
     const logger = (0, import_logger.getLogger)();
     logger.debug("SDK entering background recovery mode.");
-    this.scheduleNextAttempt();
+    this.scheduleNextAttempt(void 0, this.initialSlowBackoff);
   }
   stop() {
     if (this.stopped) return;
@@ -108,21 +118,23 @@ class BackgroundRecoveryWorker {
       BackgroundRecoveryWorker.activeInstance = null;
     }
   }
-  scheduleNextAttempt(retryAfterMs) {
+  scheduleNextAttempt(retryAfterMs, slowBackoff = false) {
     if (this.stopped || (0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped") {
       this.stop();
       return;
     }
+    const base = slowBackoff ? this.slowBaseDelayMs : this.baseDelayMs;
+    const max = slowBackoff ? this.slowMaxDelayMs : this.maxDelayMs;
     let delayMs;
     if (typeof retryAfterMs === "number" && retryAfterMs > 0) {
-      delayMs = Math.min(this.maxDelayMs, retryAfterMs);
+      delayMs = Math.min(max, retryAfterMs);
     } else {
       const exponential = Math.min(
-        this.maxDelayMs,
-        this.baseDelayMs * Math.pow(2, this.attempt)
+        max,
+        base * Math.pow(2, this.attempt)
       );
       const jitter = 0.5 + Math.random();
-      delayMs = Math.round(Math.min(this.maxDelayMs, exponential * jitter));
+      delayMs = Math.round(Math.min(max, exponential * jitter));
     }
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -203,7 +215,7 @@ class BackgroundRecoveryWorker {
         }
         return;
       }
-      this.scheduleNextAttempt(decision.retryAfterMs);
+      this.scheduleNextAttempt(decision.retryAfterMs, decision.slowBackoff === true);
     } finally {
       import_client.client.clearPendingIdentity();
     }
@@ -212,5 +224,7 @@ class BackgroundRecoveryWorker {
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   BackgroundRecoveryWorker,
+  DEFAULT_SLOW_BASE_DELAY_MS,
+  DEFAULT_SLOW_MAX_DELAY_MS,
   getDefaultBaseDelayMs
 });

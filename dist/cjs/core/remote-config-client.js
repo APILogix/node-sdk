@@ -151,7 +151,8 @@ class RemoteConfigClient {
         return await this.post("/v1/init", attemptTimeoutMs, void 0, signal);
       } catch (error) {
         lastError = error;
-        if (signal?.aborted || attempt === this.initRetries || !(0, import_retry_classifier.isRetryableError)(error)) throw error;
+        const decision = (0, import_retry_classifier.classifyError)(error);
+        if (signal?.aborted || attempt === this.initRetries || !decision.retryable || decision.slowBackoff) throw error;
         const afterAttemptMs = this.initTimeoutMs - (Date.now() - startedAt);
         if (afterAttemptMs <= 1) break;
         const retryAfterMs2 = retryAfterFrom(error);

@@ -34,6 +34,48 @@ let originalOnce = null;
 let originalPrependListener = null;
 let originalPrependOnceListener = null;
 const contextListenerCache = /* @__PURE__ */ new WeakMap();
+const spanCleanupRegistry = /* @__PURE__ */ new WeakMap();
+function registerSpanCleanup(span, slot) {
+  let entry = spanCleanupRegistry.get(span);
+  if (!entry) {
+    entry = { hooked: false, slots: /* @__PURE__ */ new Set() };
+    spanCleanupRegistry.set(span, entry);
+  }
+  if (entry.slots.size > 64) {
+    for (const ref of entry.slots) {
+      if (!ref.deref()) entry.slots.delete(ref);
+    }
+  }
+  entry.slots.add(new WeakRef(slot));
+  if (entry.hooked) return;
+  const spanObj = span;
+  if (typeof spanObj.end !== "function") return;
+  const origEnd = spanObj.end;
+  try {
+    entry.hooked = true;
+    const currentEntry = entry;
+    spanObj.end = function contextCleanupSpanEnd(...args) {
+      try {
+        return origEnd.apply(this, args);
+      } finally {
+        for (const ref of currentEntry.slots) {
+          const target = ref.deref();
+          if (target) {
+            target.bound = void 0;
+            target.spanRef = null;
+          }
+        }
+        currentEntry.slots.clear();
+        spanCleanupRegistry.delete(span);
+        try {
+          spanObj.end = origEnd;
+        } catch {
+        }
+      }
+    };
+  } catch {
+  }
+}
 const otelBoundEmitters = /* @__PURE__ */ new WeakSet();
 function isSpanEnded(span) {
   if (!span || typeof span !== "object") return true;
@@ -81,15 +123,16 @@ function patchEventEmitter() {
       perContextCache = /* @__PURE__ */ new WeakMap();
       contextListenerCache.set(activeCtx, perContextCache);
     }
-    let bound = activeCtx;
-    let spanRef = activeSpan;
+    const slot = { bound: activeCtx, spanRef: activeSpan };
+    registerSpanCleanup(activeSpan, slot);
     const wrapper = function contextBoundListener(...args) {
-      if (!bound || isSpanEnded(spanRef)) {
-        bound = void 0;
-        spanRef = null;
+      if (!slot.bound || isSpanEnded(slot.spanRef)) {
+        slot.bound = void 0;
+        slot.spanRef = null;
         return listener.apply(this, args);
       } else {
-        return bound === import_api.context.active() ? listener.apply(this, args) : import_api.context.with(bound, listener, this, ...args);
+        const ctx = slot.bound;
+        return ctx === import_api.context.active() ? listener.apply(this, args) : import_api.context.with(ctx, listener, this, ...args);
       }
     };
     Object.defineProperty(wrapper, "listener", { value: listener, configurable: true });
@@ -105,13 +148,13 @@ function patchEventEmitter() {
     if (!activeSpan || isSpanEnded(activeSpan) || isGlobalOrSystemEmitter(emitter)) {
       return (prepend ? originalPrependOnceListener : originalOnce).call(emitter, event, listener);
     }
-    let bound = activeCtx;
-    let spanRef = activeSpan;
+    const slot = { bound: activeCtx, spanRef: activeSpan };
+    registerSpanCleanup(activeSpan, slot);
     const wrapper = function contextBoundOnceListener(...args) {
       this.removeListener(event, wrapper);
-      const ctx = bound && !isSpanEnded(spanRef) ? bound : void 0;
-      bound = void 0;
-      spanRef = null;
+      const ctx = slot.bound && !isSpanEnded(slot.spanRef) ? slot.bound : void 0;
+      slot.bound = void 0;
+      slot.spanRef = null;
       return ctx && ctx !== import_api.context.active() ? import_api.context.with(ctx, listener, this, ...args) : listener.apply(this, args);
     };
     Object.defineProperty(wrapper, "listener", { value: listener, configurable: true });

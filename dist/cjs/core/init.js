@@ -1088,6 +1088,7 @@ async function enterDormantState(_error, options) {
   const recoveryOptions = options ?? import_client.client.options;
   if (recoveryOptions && !(0, import_lifecycle.isSDKShuttingDown)() && import_client.client.getState() === "recovering") {
     import_recovery_worker.BackgroundRecoveryWorker.start(recoveryOptions, {
+      initialSlowBackoff: Boolean(decision.slowBackoff),
       activateFn: async (response) => {
         const recoveryRemoteClient = new import_remote_config_client.RemoteConfigClient({
           apiKey: recoveryOptions.apiKey,
