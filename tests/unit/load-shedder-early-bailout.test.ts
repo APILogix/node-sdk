@@ -86,16 +86,22 @@ describe('Item K (#15): early pre-allocation load shedding under pressure', () =
     assert.equal(critical.shouldShedCompletedRequest(200, () => group), false)
   })
 
-  it('transitions AdaptivePressureMonitor to CRITICAL when p99 event-loop lag reaches overload threshold (>=150 ms)', () => {
+  it('transitions AdaptivePressureMonitor to CRITICAL when p99 event-loop lag reaches overload threshold (>=150 ms) for 3 consecutive polls', () => {
     const monitor = new AdaptivePressureMonitor({
       runtimeMetrics: false,
       eventLoopMonitoring: true,
       gcMonitoring: false,
+      warmupMs: 0,
+      requiredConsecutiveBadSamples: 3,
     })
     // Simulate severe event-loop lag without waiting for real blocking
     ;(monitor as unknown as { lagMonitor: { getStats: () => { p99: number } } }).lagMonitor = {
       getStats: () => ({ p99: 184 }),
     }
+    monitor.poll()
+    assert.equal(monitor.getState(), 'HEALTHY')
+    monitor.poll()
+    assert.equal(monitor.getState(), 'HEALTHY')
     monitor.poll()
     assert.equal(monitor.getState(), 'CRITICAL')
   })
