@@ -1,7 +1,7 @@
 import type { SDKEvent, Event } from '../types/event.js'
 import type { TransportRetryConfig } from '../types/config.js'
 import { getLogger } from '../utils/logger.js'
-import { TransportEventQueue, estimateEventBytes, MAX_BUFFERED_BYTES_PER_ROUTE, routeEvictionRank, type QueueDropInfo } from './transport-event-queue.js'
+import { TransportEventQueue, estimateEventBytes, MAX_BUFFERED_BYTES_PER_ROUTE, routeEvictionRank, type QueueDropInfo, type QueueDropReason } from './transport-event-queue.js'
 import type { SharedBufferBudget } from '../utils/buffer-budget.js'
 import { ConnectionManager } from './connection-manager.js'
 import { HealthMonitor } from './health-monitor.js'
@@ -212,6 +212,7 @@ export class BatchManager {
   private readonly activeSendPromises = new Set<Promise<void>>()
   private readonly activeBatches = new Set<readonly SDKEvent[]>()
   private readonly activeAbortControllers = new Set<AbortController>()
+  private purgedGeneration = 0
   private readonly handedOffEvents = new WeakSet<object>()
   private delayedEventCount = 0
   private delayedBytes = 0
@@ -336,6 +337,49 @@ export class BatchManager {
         if (++failedRounds >= Math.max(5, this.options.retry.maxRetries + 1)) break
       }
     }
+  }
+
+  /**
+   * Drop every queued and retrying event immediately and abort in-flight sends
+   * without requeuing or persisting them (used when transport/SDK killswitches activate).
+   */
+  purge(reason: QueueDropReason = 'transport_disabled'): number {
+    this.purgedGeneration++
+    this.clearTimer()
+    this.clearRateLimitTimer()
+
+    let dropped = 0
+    for (const [timer, pending] of this.pendingRetryTimers) {
+      clearTimeout(timer)
+      this.options.budget?.release(pending.bytes)
+      dropped += pending.events.length
+      pending.resolve()
+    }
+    this.delayedEventCount = 0
+    this.delayedBytes = 0
+    this.pendingRetryTimers.clear()
+    this.pendingRetryPromises.clear()
+    this.retryAttempts.clear()
+    this.firstAttemptTimestamps.clear()
+
+    const queued = this.options.queue.size()
+    if (queued > 0) {
+      this.options.queue.clear()
+      dropped += queued
+    }
+    this.firstQueuedAt = 0
+
+    for (const controller of this.activeAbortControllers) controller.abort()
+
+    if (dropped > 0) {
+      this.totalDropped += dropped
+      this.options.onDrop?.({
+        route: this.options.route,
+        reason,
+        count: dropped,
+      })
+    }
+    return dropped
   }
 
   /**
@@ -552,12 +596,21 @@ export class BatchManager {
 
   private async sendBatch(batch: { events: SDKEvent[] }, deadline?: number): Promise<void> {
     const startedAt = Date.now()
+    const purgeGen = this.purgedGeneration
     const { events } = batch
     let lease: Awaited<ReturnType<ConnectionManager['acquire']>> = null
     try {
       lease = await this.options.connectionManager.acquire(this.options.route)
     } catch (error) {
       getLogger().warn('[TransportRouter] Connection acquisition failed', { route: this.options.route, error })
+    }
+    if (this.purgedGeneration !== purgeGen) {
+      this.options.healthMonitor.cancelProbe(this.options.route)
+      this.activeBatches.delete(events)
+      lease?.release(true)
+      this.activeSends--
+      this.batched -= events.length
+      return
     }
     if (!lease) {
       this.options.healthMonitor.cancelProbe(this.options.route)
@@ -566,7 +619,7 @@ export class BatchManager {
       this.batched -= events.length
       this.totalFailed += events.length
       await this.persistOnFailure(events, 'connection_acquire_failed')
-      this.retryOrRetain(events)
+      if (this.purgedGeneration === purgeGen) this.retryOrRetain(events)
       return
     }
 
@@ -938,13 +991,16 @@ export class BatchManager {
             failureKind: 'http_response',
             eventCount: events.length,
           })
+          if (this.purgedGeneration !== purgeGen) return
           this.options.healthMonitor.recordFailure(this.options.route)
           this.totalFailed += events.length
 
           await this.persistOnFailure(events, `http_${response.status}`)
 
-          const retryAfterMs = retryAfterHeader ? parseRetryAfterHeader(retryAfterHeader) : null
-          this.retryOrRetain(events, retryAfterMs)
+          if (this.purgedGeneration === purgeGen) {
+            const retryAfterMs = retryAfterHeader ? parseRetryAfterHeader(retryAfterHeader) : null
+            this.retryOrRetain(events, retryAfterMs)
+          }
         } else {
           await response.body?.cancel().catch(() => undefined)
           getLogger().warn('[TransportRouter] Non-retryable batch response', {
@@ -998,11 +1054,15 @@ export class BatchManager {
       const aborted = normalizedError.name === 'AbortError'
         || normalizedError.message.toLowerCase().includes('aborted')
       const abortReason = aborted ? (this.destroyed ? 'shutdown' : 'timeout') : undefined
+      if (this.purgedGeneration !== purgeGen) {
+        this.totalDropped += events.length
+        return
+      }
       this.options.healthMonitor.recordFailure(this.options.route)
       this.totalFailed += events.length
 
       await this.persistOnFailure(events, 'network_error')
-      this.retryOrRetain(events)
+      if (this.purgedGeneration === purgeGen) this.retryOrRetain(events)
       getLogger().warn('[TransportRouter] Batch send failed', {
         route: this.options.route,
         error: normalizedError,
@@ -1027,7 +1087,7 @@ export class BatchManager {
       } else if (this.firstQueuedAt === 0) {
         this.firstQueuedAt = Date.now()
       }
-      this.pump()
+      if (this.purgedGeneration === purgeGen) this.pump()
     }
   }
 

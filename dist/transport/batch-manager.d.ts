@@ -1,6 +1,6 @@
 import type { SDKEvent } from '../types/event.js';
 import type { TransportRetryConfig } from '../types/config.js';
-import { TransportEventQueue, type QueueDropInfo } from './transport-event-queue.js';
+import { TransportEventQueue, type QueueDropInfo, type QueueDropReason } from './transport-event-queue.js';
 import type { SharedBufferBudget } from '../utils/buffer-budget.js';
 import { ConnectionManager } from './connection-manager.js';
 import { HealthMonitor } from './health-monitor.js';
@@ -88,6 +88,7 @@ export declare class BatchManager {
     private readonly activeSendPromises;
     private readonly activeBatches;
     private readonly activeAbortControllers;
+    private purgedGeneration;
     private readonly handedOffEvents;
     private delayedEventCount;
     private delayedBytes;
@@ -117,6 +118,11 @@ export declare class BatchManager {
     enqueue(event: SDKEvent): boolean;
     /** Drain without event-loop polling; waits only on tracked work promises. */
     flush(timeoutMs?: number, reason?: FlushReason): Promise<void>;
+    /**
+     * Drop every queued and retrying event immediately and abort in-flight sends
+     * without requeuing or persisting them (used when transport/SDK killswitches activate).
+     */
+    purge(reason?: QueueDropReason): number;
     /**
      * Stop new work, cancel delayed retries, abort active requests, and return
      * any batches that could not be quiesced within the bounded wait.

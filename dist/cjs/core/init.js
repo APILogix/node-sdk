@@ -494,14 +494,19 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start",
       return void 0;
     }
     if (config.killswitches.disableTransport || config.killswitches.disableSDK) transportRouter.disable();
+    const purgeDisabledQueues = () => {
+      transportRouter.disable();
+      import_load_shedder.pressureMetricAggregator.clear();
+      import_queue.eventQueue.clear();
+    };
     killswitchEngine.registerSubsystem("disableTransport", {
-      shutdown: () => transportRouter.disable(),
+      shutdown: purgeDisabledQueues,
       startup: () => {
         if (!manager.getConfig().killswitches.disableSDK) transportRouter.enable();
       }
     });
     killswitchEngine.registerSubsystem("disableSDK", {
-      shutdown: () => transportRouter.disable(),
+      shutdown: purgeDisabledQueues,
       startup: () => {
         if (!manager.getConfig().killswitches.disableTransport) transportRouter.enable();
       }

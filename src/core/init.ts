@@ -442,14 +442,19 @@ export async function activateSDK(
     }
     if (config.killswitches.disableTransport || config.killswitches.disableSDK) transportRouter.disable()
 
+    const purgeDisabledQueues = () => {
+      transportRouter.disable()
+      pressureMetricAggregator.clear()
+      eventQueue.clear()
+    }
     killswitchEngine.registerSubsystem('disableTransport', {
-      shutdown: () => transportRouter.disable(),
+      shutdown: purgeDisabledQueues,
       startup: () => {
         if (!manager.getConfig().killswitches.disableSDK) transportRouter.enable()
       },
     })
     killswitchEngine.registerSubsystem('disableSDK', {
-      shutdown: () => transportRouter.disable(),
+      shutdown: purgeDisabledQueues,
       startup: () => {
         if (!manager.getConfig().killswitches.disableTransport) transportRouter.enable()
       },

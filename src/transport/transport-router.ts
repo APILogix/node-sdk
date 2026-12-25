@@ -291,7 +291,11 @@ export class TransportRouter {
 
   disable(): void {
     this.disabled = true
-    getLogger().warn('[TransportRouter] Transport disabled')
+    let purged = 0
+    for (const manager of this.batchManagers.values()) {
+      purged += manager.purge('transport_disabled')
+    }
+    getLogger().warn('[TransportRouter] Transport disabled', purged > 0 ? { purgedEvents: purged } : undefined)
   }
 
   enable(): void {
@@ -484,6 +488,7 @@ export class TransportRouter {
 
   async flushAll(timeoutMs = 4_000, reason: FlushReason = 'other'): Promise<void> {
     await this.reconfiguration
+    if (this.disabled) return
     await Promise.allSettled([...this.batchManagers.values()].map(manager => manager.flush(timeoutMs, reason)))
   }
 
@@ -532,6 +537,10 @@ export class TransportRouter {
     const residual: SDKEvent[] = []
     await this.reconfiguration.catch(() => undefined)
 
+    const wasDisabled = this.disabled
+    if (wasDisabled) {
+      for (const manager of this.batchManagers.values()) manager.purge('transport_disabled')
+    }
     // Phase 1: shut down each batch manager so in-flight HTTP sends complete.
     // We use shutdown (not flush) so the manager rejects new enqueues during
     // its own drain, bounded by the allocated budget.
@@ -542,14 +551,17 @@ export class TransportRouter {
     for (const result of shutdownResults) {
       if (result.status === 'rejected') {
         getLogger().warn('[TransportRouter] BatchManager shutdown failed', { error: result.reason })
-      } else {
+      } else if (!wasDisabled) {
         for (const item of result.value) residual.push(item)
       }
     }
 
     // Phase 2: collect every undelivered item after active sends/retries have
-    // quiesced. Callers persist or migrate this residual before references clear.
-    for (const item of this.drainAllQueues()) residual.push(item)
+    // quiesced. Killed events are dropped instead of persisted for replay.
+    const queued = this.drainAllQueues()
+    if (!wasDisabled) {
+      for (const item of queued) residual.push(item)
+    }
     for (const queue of this.queues.values()) queue.detachBudget()
     await this.connectionManager.shutdown(Math.max(0, deadline - Date.now()))
     this.batchManagers.clear()

@@ -261,6 +261,11 @@ async function flushWithinDeadline(deadline: number, reason: import('../transpor
       }
     }
   }
+  if (KillswitchEngine.getInstance()?.isSDKDisabled() || TransportRouter.getInstance()?.isDisabled()) {
+    pressureMetricAggregator.clear()
+    eventQueue.clear()
+    return
+  }
   if (runtimeModules.tracer) { try { await runtimeModules.tracer.flushTracer() } catch {} }
   if (Date.now() >= deadline) return
   try { await metricsRegistry.flush() } catch {}
@@ -612,14 +617,20 @@ async function runOrchestratedShutdown(stepErrors: ShutdownStepError[], deadline
   // Order matters: drain BatchManager queues first (they hold the largest
   // backlog under outage scenarios), then the legacy queue.
   await runStep('persistent-storage.drain', async () => {
-    pressureMetricAggregator.flushNow()
+    const killed = Boolean(KillswitchEngine.getInstance()?.isSDKDisabled() || TransportRouter.getInstance()?.isDisabled())
+    if (killed) {
+      pressureMetricAggregator.clear()
+      eventQueue.clear()
+    } else {
+      pressureMetricAggregator.flushNow()
+    }
     pressureMetricAggregator.stop()
     const router = TransportRouter.getInstance()
     if (router) {
       // Quiesce active sends and retry timers before taking the residual
       // snapshot; queue-only draining can miss batches currently in fetch().
       const residual = await router.shutdown(Math.max(0, deadline - Date.now()))
-      if (residual.length > 0) {
+      if (!killed && residual.length > 0) {
         getLogger().warn(`${residual.length} event(s) could not be sent before shutdown and were saved locally for retry on next start.`)
         getLogger().debug('Persisting undelivered events from transport queues for replay on next start', {
           count: residual.length,
@@ -630,7 +641,8 @@ async function runOrchestratedShutdown(stepErrors: ShutdownStepError[], deadline
       }
     }
 
-    const legacyRemaining = eventQueue.drainAll()
+    const legacyRemaining = killed ? [] : eventQueue.drainAll()
+    if (killed) eventQueue.clear()
     for (const event of legacyRemaining) {
       persistentStorage.persist(event)
     }

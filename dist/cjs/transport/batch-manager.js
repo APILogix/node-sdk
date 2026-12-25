@@ -173,6 +173,7 @@ class BatchManager {
   activeSendPromises = /* @__PURE__ */ new Set();
   activeBatches = /* @__PURE__ */ new Set();
   activeAbortControllers = /* @__PURE__ */ new Set();
+  purgedGeneration = 0;
   handedOffEvents = /* @__PURE__ */ new WeakSet();
   delayedEventCount = 0;
   delayedBytes = 0;
@@ -268,6 +269,44 @@ class BatchManager {
         if (++failedRounds >= Math.max(5, this.options.retry.maxRetries + 1)) break;
       }
     }
+  }
+  /**
+   * Drop every queued and retrying event immediately and abort in-flight sends
+   * without requeuing or persisting them (used when transport/SDK killswitches activate).
+   */
+  purge(reason = "transport_disabled") {
+    this.purgedGeneration++;
+    this.clearTimer();
+    this.clearRateLimitTimer();
+    let dropped = 0;
+    for (const [timer, pending] of this.pendingRetryTimers) {
+      clearTimeout(timer);
+      this.options.budget?.release(pending.bytes);
+      dropped += pending.events.length;
+      pending.resolve();
+    }
+    this.delayedEventCount = 0;
+    this.delayedBytes = 0;
+    this.pendingRetryTimers.clear();
+    this.pendingRetryPromises.clear();
+    this.retryAttempts.clear();
+    this.firstAttemptTimestamps.clear();
+    const queued = this.options.queue.size();
+    if (queued > 0) {
+      this.options.queue.clear();
+      dropped += queued;
+    }
+    this.firstQueuedAt = 0;
+    for (const controller of this.activeAbortControllers) controller.abort();
+    if (dropped > 0) {
+      this.totalDropped += dropped;
+      this.options.onDrop?.({
+        route: this.options.route,
+        reason,
+        count: dropped
+      });
+    }
+    return dropped;
   }
   /**
    * Stop new work, cancel delayed retries, abort active requests, and return
@@ -464,12 +503,21 @@ class BatchManager {
   }
   async sendBatch(batch, deadline) {
     const startedAt = Date.now();
+    const purgeGen = this.purgedGeneration;
     const { events } = batch;
     let lease = null;
     try {
       lease = await this.options.connectionManager.acquire(this.options.route);
     } catch (error) {
       (0, import_logger.getLogger)().warn("[TransportRouter] Connection acquisition failed", { route: this.options.route, error });
+    }
+    if (this.purgedGeneration !== purgeGen) {
+      this.options.healthMonitor.cancelProbe(this.options.route);
+      this.activeBatches.delete(events);
+      lease?.release(true);
+      this.activeSends--;
+      this.batched -= events.length;
+      return;
     }
     if (!lease) {
       this.options.healthMonitor.cancelProbe(this.options.route);
@@ -478,7 +526,7 @@ class BatchManager {
       this.batched -= events.length;
       this.totalFailed += events.length;
       await this.persistOnFailure(events, "connection_acquire_failed");
-      this.retryOrRetain(events);
+      if (this.purgedGeneration === purgeGen) this.retryOrRetain(events);
       return;
     }
     try {
@@ -815,11 +863,14 @@ class BatchManager {
             failureKind: "http_response",
             eventCount: events.length
           });
+          if (this.purgedGeneration !== purgeGen) return;
           this.options.healthMonitor.recordFailure(this.options.route);
           this.totalFailed += events.length;
           await this.persistOnFailure(events, `http_${response.status}`);
-          const retryAfterMs = retryAfterHeader ? parseRetryAfterHeader(retryAfterHeader) : null;
-          this.retryOrRetain(events, retryAfterMs);
+          if (this.purgedGeneration === purgeGen) {
+            const retryAfterMs = retryAfterHeader ? parseRetryAfterHeader(retryAfterHeader) : null;
+            this.retryOrRetain(events, retryAfterMs);
+          }
         } else {
           await response.body?.cancel().catch(() => void 0);
           (0, import_logger.getLogger)().warn("[TransportRouter] Non-retryable batch response", {
@@ -870,10 +921,14 @@ class BatchManager {
       const normalizedError = (0, import_errors.toError)(error);
       const aborted = normalizedError.name === "AbortError" || normalizedError.message.toLowerCase().includes("aborted");
       const abortReason = aborted ? this.destroyed ? "shutdown" : "timeout" : void 0;
+      if (this.purgedGeneration !== purgeGen) {
+        this.totalDropped += events.length;
+        return;
+      }
       this.options.healthMonitor.recordFailure(this.options.route);
       this.totalFailed += events.length;
       await this.persistOnFailure(events, "network_error");
-      this.retryOrRetain(events);
+      if (this.purgedGeneration === purgeGen) this.retryOrRetain(events);
       (0, import_logger.getLogger)().warn("[TransportRouter] Batch send failed", {
         route: this.options.route,
         error: normalizedError,
@@ -896,7 +951,7 @@ class BatchManager {
       } else if (this.firstQueuedAt === 0) {
         this.firstQueuedAt = Date.now();
       }
-      this.pump();
+      if (this.purgedGeneration === purgeGen) this.pump();
     }
   }
   retryOrRetain(events, retryAfterMs) {

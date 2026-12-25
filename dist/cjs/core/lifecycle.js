@@ -183,6 +183,11 @@ async function flushWithinDeadline(deadline, reason = "other") {
       }
     }
   }
+  if (import_killswitch_engine.KillswitchEngine.getInstance()?.isSDKDisabled() || import_transport_router.TransportRouter.getInstance()?.isDisabled()) {
+    import_load_shedder.pressureMetricAggregator.clear();
+    import_queue.eventQueue.clear();
+    return;
+  }
   if (import_runtime_modules.runtimeModules.tracer) {
     try {
       await import_runtime_modules.runtimeModules.tracer.flushTracer();
@@ -454,12 +459,18 @@ async function runOrchestratedShutdown(stepErrors, deadline) {
     return Promise.resolve();
   }, stepErrors);
   await runStep("persistent-storage.drain", async () => {
-    import_load_shedder.pressureMetricAggregator.flushNow();
+    const killed = Boolean(import_killswitch_engine.KillswitchEngine.getInstance()?.isSDKDisabled() || import_transport_router.TransportRouter.getInstance()?.isDisabled());
+    if (killed) {
+      import_load_shedder.pressureMetricAggregator.clear();
+      import_queue.eventQueue.clear();
+    } else {
+      import_load_shedder.pressureMetricAggregator.flushNow();
+    }
     import_load_shedder.pressureMetricAggregator.stop();
     const router = import_transport_router.TransportRouter.getInstance();
     if (router) {
       const residual = await router.shutdown(Math.max(0, deadline - Date.now()));
-      if (residual.length > 0) {
+      if (!killed && residual.length > 0) {
         (0, import_logger.getLogger)().warn(`${residual.length} event(s) could not be sent before shutdown and were saved locally for retry on next start.`);
         (0, import_logger.getLogger)().debug("Persisting undelivered events from transport queues for replay on next start", {
           count: residual.length
@@ -467,7 +478,8 @@ async function runOrchestratedShutdown(stepErrors, deadline) {
         import_persistent_storage.persistentStorage.persistBatch(residual);
       }
     }
-    const legacyRemaining = import_queue.eventQueue.drainAll();
+    const legacyRemaining = killed ? [] : import_queue.eventQueue.drainAll();
+    if (killed) import_queue.eventQueue.clear();
     for (const event of legacyRemaining) {
       import_persistent_storage.persistentStorage.persist(event);
     }

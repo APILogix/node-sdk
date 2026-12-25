@@ -243,7 +243,11 @@ class TransportRouter {
   }
   disable() {
     this.disabled = true;
-    (0, import_logger.getLogger)().warn("[TransportRouter] Transport disabled");
+    let purged = 0;
+    for (const manager of this.batchManagers.values()) {
+      purged += manager.purge("transport_disabled");
+    }
+    (0, import_logger.getLogger)().warn("[TransportRouter] Transport disabled", purged > 0 ? { purgedEvents: purged } : void 0);
   }
   enable() {
     this.disabled = false;
@@ -396,6 +400,7 @@ class TransportRouter {
   }
   async flushAll(timeoutMs = 4e3, reason = "other") {
     await this.reconfiguration;
+    if (this.disabled) return;
     await Promise.allSettled([...this.batchManagers.values()].map((manager) => manager.flush(timeoutMs, reason)));
   }
   /**
@@ -440,6 +445,10 @@ class TransportRouter {
     this.destroyed = true;
     const residual = [];
     await this.reconfiguration.catch(() => void 0);
+    const wasDisabled = this.disabled;
+    if (wasDisabled) {
+      for (const manager of this.batchManagers.values()) manager.purge("transport_disabled");
+    }
     const routeBudget = Math.max(0, deadline - Date.now());
     const shutdownResults = await Promise.allSettled(
       [...this.batchManagers.values()].map((manager) => manager.shutdown(routeBudget))
@@ -447,11 +456,14 @@ class TransportRouter {
     for (const result of shutdownResults) {
       if (result.status === "rejected") {
         (0, import_logger.getLogger)().warn("[TransportRouter] BatchManager shutdown failed", { error: result.reason });
-      } else {
+      } else if (!wasDisabled) {
         for (const item of result.value) residual.push(item);
       }
     }
-    for (const item of this.drainAllQueues()) residual.push(item);
+    const queued = this.drainAllQueues();
+    if (!wasDisabled) {
+      for (const item of queued) residual.push(item);
+    }
     for (const queue of this.queues.values()) queue.detachBudget();
     await this.connectionManager.shutdown(Math.max(0, deadline - Date.now()));
     this.batchManagers.clear();
