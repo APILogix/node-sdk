@@ -40,6 +40,8 @@ var import_transport_event_queue = require("./transport-event-queue.js");
 var import_api_key = require("../core/api-key.js");
 var import_serialization_pool = require("./serialization-pool.js");
 var import_limits = require("../constants/limits.js");
+var import_buffer_budget = require("../utils/buffer-budget.js");
+var import_memory_detector = require("../utils/memory-detector.js");
 function toQueuePriority(priority) {
   if (priority === "critical" || priority === "high") return "high";
   if (priority === "normal") return "normal";
@@ -121,6 +123,10 @@ class TransportRouter {
     this.apiKey = apiKey;
     this.fetchImpl = fetchImpl;
     this.maxPostsPerRoutePerSecond = Math.max(1, Math.floor(options?.maxPostsPerRoutePerSecond ?? options?.maxPostsPerSecond ?? DEFAULT_MAX_POSTS_PER_ROUTE_PER_SECOND));
+    this.budget = options?.budget ?? import_buffer_budget.sdkBufferBudget;
+    if (!options?.budget) {
+      this.budget.setLimitBytes((0, import_memory_detector.resolveMaxMemoryMb)(limitsConfig.maxMemoryMb) * 1024 * 1024);
+    }
     this.globalRateLimiter = new import_batch_manager.PostRateLimiter(options?.maxGlobalPostsPerSecond ?? DEFAULT_MAX_GLOBAL_POSTS_PER_SECOND, 1e3);
     this.byteRateLimiter = new import_batch_manager.ByteRateLimiter(options?.maxBytesPerSecond ?? DEFAULT_MAX_BYTES_PER_SECOND, 1e3);
     this.fatalRateLimiter = new import_batch_manager.PostRateLimiter(FATAL_MAX_POSTS_PER_WINDOW, FATAL_WINDOW_MS);
@@ -147,6 +153,7 @@ class TransportRouter {
   queues;
   resolvedRoutes;
   maxPostsPerRoutePerSecond;
+  budget;
   routeRateLimiters = /* @__PURE__ */ new Map();
   globalRateLimiter;
   byteRateLimiter;
@@ -306,6 +313,7 @@ class TransportRouter {
         }
       }
       if (queued.length > 0) this.sendBatch(queued);
+      for (const oldQueue of oldQueues.values()) oldQueue.detachBudget();
     });
     this.reconfiguration = operation.catch((error) => {
       (0, import_logger.getLogger)().error("[TransportRouter] Transport reconfiguration failed; previous runtime retained", { error });
@@ -444,6 +452,7 @@ class TransportRouter {
       }
     }
     for (const item of this.drainAllQueues()) residual.push(item);
+    for (const queue of this.queues.values()) queue.detachBudget();
     await this.connectionManager.shutdown(Math.max(0, deadline - Date.now()));
     this.batchManagers.clear();
     this.queues.clear();
@@ -529,6 +538,7 @@ class TransportRouter {
         criticalReserve: config.queue.criticalReserve,
         priority,
         overflowStrategy,
+        budget: this.budget,
         onDrop: (info) => this.recordDrop(info)
       });
       let routeLimiter = this.routeRateLimiters.get(route);
@@ -557,6 +567,7 @@ class TransportRouter {
         compression: effectiveCompression,
         keepAlive: config.keepAlive,
         retry: config.retry,
+        budget: this.budget,
         onDrop: (info) => this.recordDrop(info),
         ...this.fetchImpl !== void 0 ? { fetchImpl: this.fetchImpl } : {}
       });

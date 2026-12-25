@@ -942,7 +942,9 @@ class BatchManager {
       this.firstAttemptTimestamps.delete(key);
       this.firstAttemptTimestamps.set(key, firstAttempt);
       const bytes = (0, import_transport_event_queue.estimateEventBytes)(event);
-      if (now - firstAttempt > MAX_BATCH_RETENTION_AGE_MS || this.delayedBytes + retryBytes + bytes > import_transport_event_queue.MAX_BUFFERED_BYTES_PER_ROUTE || this.delayedEventCount + retryable.length >= Math.min(MAX_TRACKED_RETRIES, this.options.queue.maxSize)) {
+      const budget = this.options.budget;
+      const overByteBudget = budget ? !budget.ensureSpace(bytes, (0, import_transport_event_queue.routeEvictionRank)(this.options.route)) : this.delayedBytes + retryBytes + bytes > import_transport_event_queue.MAX_BUFFERED_BYTES_PER_ROUTE;
+      if (now - firstAttempt > MAX_BATCH_RETENTION_AGE_MS || overByteBudget || this.delayedEventCount + retryable.length >= Math.min(MAX_TRACKED_RETRIES, this.options.queue.maxSize)) {
         this.retryAttempts.delete(key);
         this.firstAttemptTimestamps.delete(key);
         this.totalDropped++;
@@ -986,6 +988,7 @@ class BatchManager {
       highestAttempt = Math.max(highestAttempt, attempt);
       retryable.push(event);
       retryBytes += bytes;
+      this.options.budget?.charge(bytes);
     }
     if (retryable.length === 0) return;
     this.delayedEventCount += retryable.length;
@@ -1000,6 +1003,7 @@ class BatchManager {
     const timer = setTimeout(() => {
       this.delayedEventCount -= retryable.length;
       this.delayedBytes -= retryBytes;
+      this.options.budget?.release(retryBytes);
       this.pendingRetryTimers.delete(timer);
       this.pendingRetryPromises.delete(pending);
       this.options.queue.requeueFront(retryable);
@@ -1007,11 +1011,12 @@ class BatchManager {
       resolveRetry();
     }, delayMs);
     timer.unref?.();
-    this.pendingRetryTimers.set(timer, { events: retryable, resolve: resolveRetry });
+    this.pendingRetryTimers.set(timer, { events: retryable, bytes: retryBytes, resolve: resolveRetry });
   }
   cancelPendingRetries() {
     for (const [timer, pending] of this.pendingRetryTimers) {
       clearTimeout(timer);
+      this.options.budget?.release(pending.bytes);
       this.options.queue.requeueFront(pending.events);
       pending.resolve();
     }

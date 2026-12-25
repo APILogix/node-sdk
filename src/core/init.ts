@@ -47,6 +47,7 @@ import { errorDeduplicator } from '../processors/deduplicator.js'
 import { detectResourcesAsync, type ResourceAttributes } from '../utils/resource-detector.js'
 import { sanitizeResourceAttributes } from '../utils/resource-context.js'
 import { resolveMaxMemoryMb } from '../utils/memory-detector.js'
+import { sdkBufferBudget } from '../utils/buffer-budget.js'
 
 const MAX_EVENT_PROCESSORS = 64
 export const DEFAULT_ACTIVATE_TIMEOUT_MS = 30_000
@@ -895,12 +896,14 @@ function getQueueUtilization(): number {
 }
 
 function getSdkBufferedBytes(): number {
-  return TransportRouter.getInstance()?.getTotalBufferedBytes() ?? 0
+  return sdkBufferBudget.usedBytes
 }
 
 function configureAdaptivePressure(config: Readonly<RemoteConfigResponse>): void {
+  const budgetMb = resolveMaxMemoryMb(config.limits.maxMemoryMb)
+  sdkBufferBudget.setLimitBytes(budgetMb * 1024 * 1024)
   adaptivePressure.configure({
-    sdkBufferBudgetMb: resolveMaxMemoryMb(config.limits.maxMemoryMb),
+    sdkBufferBudgetMb: budgetMb,
     getSdkBufferedBytes,
     getQueueUtilization: getQueueUtilization,
     runtimeMetrics: config.features.runtimeMetrics,

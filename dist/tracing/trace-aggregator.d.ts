@@ -37,6 +37,7 @@
  * - **Graceful shutdown**: `flushAll()` immediately cancels pending timers and flushes all traces
  */
 import type { EventMetadata } from '../types/event.js';
+import { SharedBufferBudget } from '../utils/buffer-budget.js';
 export declare const SPAN_RETAINED_BYTES: unique symbol;
 /** A span with its reconstructed children hierarchy. */
 export interface AggregatedSpan {
@@ -89,6 +90,8 @@ export type TraceState = 'OPEN' | 'ROOT_ENDED' | 'QUIESCING' | 'FINALIZED';
 export interface TraceAggregatorConfig {
     /** Global estimated memory ceiling for finished spans held by the assembler. */
     readonly maxBufferedSpanBytes?: number;
+    /** Shared byte budget enforcing limits.maxMemoryMb across all queues and buffers. */
+    readonly budget?: SharedBufferBudget | undefined;
     /**
      * Maximum number of pending traces in the buffer.
      * When exceeded, the oldest trace is evicted and flushed as partial.
@@ -136,6 +139,8 @@ export declare class TraceAggregator {
     private bufferedSpanCount;
     private bufferedSpanBytes;
     private readonly maxBufferedSpanBytes;
+    private readonly budget;
+    private readonly unregisterBudget;
     private lateSpansEmitted;
     private truncatedSpans;
     private readonly maxPendingTraces;
@@ -152,6 +157,9 @@ export declare class TraceAggregator {
     private drainImmediate;
     private sweepTimer;
     constructor(config?: TraceAggregatorConfig);
+    /** Drop oldest pending traces directly under global byte-budget pressure (no tree allocation or recursion). */
+    private reclaimPendingBytes;
+    detachBudget(): void;
     /**
      * Start the background sweep timer for orphaned traces.
      * Must be called after SDK init. Timer is `.unref()`'d so it won't

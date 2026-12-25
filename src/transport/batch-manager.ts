@@ -1,7 +1,8 @@
 import type { SDKEvent, Event } from '../types/event.js'
 import type { TransportRetryConfig } from '../types/config.js'
 import { getLogger } from '../utils/logger.js'
-import { TransportEventQueue, estimateEventBytes, MAX_BUFFERED_BYTES_PER_ROUTE, type QueueDropInfo } from './transport-event-queue.js'
+import { TransportEventQueue, estimateEventBytes, MAX_BUFFERED_BYTES_PER_ROUTE, routeEvictionRank, type QueueDropInfo } from './transport-event-queue.js'
+import type { SharedBufferBudget } from '../utils/buffer-budget.js'
 import { ConnectionManager } from './connection-manager.js'
 import { HealthMonitor } from './health-monitor.js'
 import type { EnterpriseRoute, RouteDefinition } from './route-registry.js'
@@ -182,6 +183,7 @@ export interface BatchManagerOptions {
   readonly retry: TransportRetryConfig
   readonly onDrop?: (info: QueueDropInfo) => void
   readonly fetchImpl?: typeof fetch
+  readonly budget?: SharedBufferBudget | undefined
 }
 
 export interface BatchManagerStats {
@@ -214,7 +216,7 @@ export class BatchManager {
   private delayedEventCount = 0
   private delayedBytes = 0
   private readonly pendingRetryPromises = new Set<Promise<void>>()
-  private readonly pendingRetryTimers = new Map<ReturnType<typeof setTimeout>, { events: SDKEvent[]; resolve: () => void }>()
+  private readonly pendingRetryTimers = new Map<ReturnType<typeof setTimeout>, { events: SDKEvent[]; bytes: number; resolve: () => void }>()
   private readonly retryAttempts = new Map<string, number>()
   private readonly firstAttemptTimestamps = new Map<string, number>()
   private readonly persistedEvents = new WeakSet<object>()
@@ -1074,10 +1076,14 @@ export class BatchManager {
       this.firstAttemptTimestamps.delete(key)
       this.firstAttemptTimestamps.set(key, firstAttempt)
 
-      // Delayed events live outside the ring. Give them one route capacity at most.
+      // Delayed events live outside the ring; charge them to the shared byte budget when configured.
       const bytes = estimateEventBytes(event)
+      const budget = this.options.budget
+      const overByteBudget = budget
+        ? !budget.ensureSpace(bytes, routeEvictionRank(this.options.route))
+        : this.delayedBytes + retryBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE
       if (now - firstAttempt > MAX_BATCH_RETENTION_AGE_MS ||
-          this.delayedBytes + retryBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE ||
+          overByteBudget ||
           this.delayedEventCount + retryable.length >= Math.min(MAX_TRACKED_RETRIES, this.options.queue.maxSize)) {
         this.retryAttempts.delete(key)
         this.firstAttemptTimestamps.delete(key)
@@ -1124,6 +1130,7 @@ export class BatchManager {
       highestAttempt = Math.max(highestAttempt, attempt)
       retryable.push(event)
       retryBytes += bytes
+      this.options.budget?.charge(bytes)
     }
 
     if (retryable.length === 0) return
@@ -1139,6 +1146,7 @@ export class BatchManager {
     const timer = setTimeout(() => {
       this.delayedEventCount -= retryable.length
       this.delayedBytes -= retryBytes
+      this.options.budget?.release(retryBytes)
       this.pendingRetryTimers.delete(timer)
       this.pendingRetryPromises.delete(pending)
       this.options.queue.requeueFront(retryable)
@@ -1146,12 +1154,13 @@ export class BatchManager {
       resolveRetry()
     }, delayMs)
     timer.unref?.()
-    this.pendingRetryTimers.set(timer, { events: retryable, resolve: resolveRetry })
+    this.pendingRetryTimers.set(timer, { events: retryable, bytes: retryBytes, resolve: resolveRetry })
   }
 
   private cancelPendingRetries(): void {
     for (const [timer, pending] of this.pendingRetryTimers) {
       clearTimeout(timer)
+      this.options.budget?.release(pending.bytes)
       this.options.queue.requeueFront(pending.events)
       pending.resolve()
     }

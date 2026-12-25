@@ -11,6 +11,7 @@ import type { MultiRouteTransportHealth } from '../types/transport.js';
 import { type FlushReason, type FlushReasonCounts } from './batch-manager.js';
 import { type EnterpriseRoute } from './route-registry.js';
 import { type QueueDropInfo } from './transport-event-queue.js';
+import { SharedBufferBudget } from '../utils/buffer-budget.js';
 export interface ResolvedRouteTransportConfig {
     readonly route: EnterpriseRoute;
     readonly batchSize: number;
@@ -35,6 +36,7 @@ export interface TransportRouterOptions {
     readonly maxPostsPerRoutePerSecond?: number;
     readonly maxGlobalPostsPerSecond?: number;
     readonly maxBytesPerSecond?: number;
+    readonly budget?: SharedBufferBudget;
 }
 export declare const IMMEDIATE_ROUTES: ReadonlySet<EnterpriseRoute>;
 export declare const MIN_FLUSH_INTERVAL_MS = 1000;
@@ -62,6 +64,7 @@ export declare class TransportRouter {
     private queues;
     private resolvedRoutes;
     private readonly maxPostsPerRoutePerSecond;
+    private readonly budget;
     private readonly routeRateLimiters;
     private readonly globalRateLimiter;
     private readonly byteRateLimiter;

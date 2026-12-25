@@ -31,6 +31,7 @@ var import_sampling_engine = require("../core/sampling-engine.js");
 var import_span_duration = require("./span-duration.js");
 var import_uuid = require("../utils/uuid.js");
 var import_load_shedder = require("../transport/load-shedder.js");
+var import_buffer_budget = require("../utils/buffer-budget.js");
 const MAX_TOTAL_BUFFERED_SPANS = 1e4;
 const DEFAULT_MAX_BUFFERED_SPAN_BYTES = 16 * 1024 * 1024;
 const SPAN_RETAINED_BYTES = /* @__PURE__ */ Symbol("lynktrace.spanRetainedBytes");
@@ -45,6 +46,8 @@ class TraceAggregator {
   bufferedSpanCount = 0;
   bufferedSpanBytes = 0;
   maxBufferedSpanBytes;
+  budget;
+  unregisterBudget;
   lateSpansEmitted = 0;
   truncatedSpans = 0;
   maxPendingTraces;
@@ -61,7 +64,20 @@ class TraceAggregator {
   drainImmediate = null;
   sweepTimer = null;
   constructor(config = {}) {
-    this.maxBufferedSpanBytes = Math.max(1, config.maxBufferedSpanBytes ?? DEFAULT_MAX_BUFFERED_SPAN_BYTES);
+    if (config.budget) {
+      this.budget = config.budget;
+      this.maxBufferedSpanBytes = Math.max(1, config.maxBufferedSpanBytes ?? config.budget.limit);
+    } else if (config.maxBufferedSpanBytes !== void 0) {
+      this.maxBufferedSpanBytes = Math.max(1, config.maxBufferedSpanBytes);
+      this.budget = new import_buffer_budget.SharedBufferBudget(this.maxBufferedSpanBytes);
+    } else {
+      this.budget = import_buffer_budget.sdkBufferBudget;
+      this.maxBufferedSpanBytes = Math.max(1, DEFAULT_MAX_BUFFERED_SPAN_BYTES);
+    }
+    this.unregisterBudget = this.budget.register({
+      priority: 2,
+      reclaim: (needed) => this.reclaimPendingBytes(needed)
+    });
     this.maxPendingTraces = config.maxPendingTraces ?? 2e3;
     this.orphanTimeoutMs = config.orphanTimeoutMs ?? 3e4;
     this.sweepIntervalMs = config.sweepIntervalMs ?? 1e4;
@@ -70,6 +86,38 @@ class TraceAggregator {
     this.slowTraceThresholdMs = config.slowTraceThresholdMs ?? 1e3;
     this.maxFinalizationsPerTick = Math.max(1, config.maxFinalizationsPerTick ?? DEFAULT_MAX_FINALIZATIONS_PER_TICK);
     this.wheelBucketMs = this.gracePeriodMs > 0 ? Math.max(1, Math.min(WHEEL_TICK_MS, this.gracePeriodMs)) : 1;
+  }
+  /** Drop oldest pending traces directly under global byte-budget pressure (no tree allocation or recursion). */
+  reclaimPendingBytes(neededBytes) {
+    let freed = 0;
+    while (freed < neededBytes && this.pending.size > 0) {
+      const oldestTraceId = this.pending.keys().next().value;
+      if (!oldestTraceId) break;
+      const trace = this.pending.get(oldestTraceId);
+      if (!trace) break;
+      this.scheduled.delete(oldestTraceId);
+      trace.finalizationDueAt = null;
+      if (this.scheduled.size === 0) this.clearWheelTimers();
+      this.pending.delete(oldestTraceId);
+      this.bufferedSpanCount = Math.max(0, this.bufferedSpanCount - trace.spans.size);
+      this.bufferedSpanBytes = Math.max(0, this.bufferedSpanBytes - trace.retainedBytes);
+      this.budget.release(trace.retainedBytes);
+      this.truncatedSpans += trace.spans.size;
+      freed += trace.retainedBytes;
+      this.markFinalized(oldestTraceId);
+      try {
+        import_span_duration.spanDurationTracker.cleanupTrace(oldestTraceId);
+      } catch {
+      }
+    }
+    return freed;
+  }
+  detachBudget() {
+    if (this.bufferedSpanBytes > 0) {
+      this.budget.release(this.bufferedSpanBytes);
+      this.bufferedSpanBytes = 0;
+    }
+    this.unregisterBudget();
   }
   /**
    * Start the background sweep timer for orphaned traces.
@@ -328,24 +376,31 @@ class TraceAggregator {
     const estimatedBytes = retainedSpanBytes(spanEvent);
     const previous = trace?.spans.get(spanId);
     const byteDelta = estimatedBytes - (previous ? retainedSpanBytes(previous) : 0);
-    if (estimatedBytes > this.maxBufferedSpanBytes) {
+    if (estimatedBytes > this.budget.limit) {
       this.recordTruncatedSpan();
       return "ignored";
     }
-    if (!previous && this.bufferedSpanCount >= MAX_TOTAL_BUFFERED_SPANS || this.bufferedSpanBytes + byteDelta > this.maxBufferedSpanBytes) {
+    if (byteDelta > 0 && !this.budget.ensureSpace(byteDelta, 2)) {
+      this.recordTruncatedSpan();
+      return "ignored";
+    }
+    if (!previous && this.bufferedSpanCount >= MAX_TOTAL_BUFFERED_SPANS) {
       this.evictOldest();
       if (this.finalizedTraces.has(traceId)) return "late";
-      if (!previous && this.bufferedSpanCount >= MAX_TOTAL_BUFFERED_SPANS || this.bufferedSpanBytes + byteDelta > this.maxBufferedSpanBytes) {
+      if (!previous && this.bufferedSpanCount >= MAX_TOTAL_BUFFERED_SPANS) {
         this.recordTruncatedSpan();
         return "ignored";
       }
       trace = this.pending.get(traceId);
     }
+    if (this.finalizedTraces.has(traceId)) return "late";
     if (!trace) trace = this.getOrCreateTrace(traceId);
     if (!trace.spans.has(spanId)) this.bufferedSpanCount++;
     trace.spans.set(spanId, spanEvent);
     trace.retainedBytes += byteDelta;
     this.bufferedSpanBytes += byteDelta;
+    if (byteDelta > 0) this.budget.charge(byteDelta);
+    else if (byteDelta < 0) this.budget.release(-byteDelta);
     if (endImmediatelyFollows) {
       if (!parentSpanId || spanEvent.parentIsRemote === true) trace.rootSpan = spanEvent;
       return "buffered";
@@ -480,6 +535,7 @@ class TraceAggregator {
     this.pending.delete(traceId);
     this.bufferedSpanCount = Math.max(0, this.bufferedSpanCount - trace.spans.size);
     this.bufferedSpanBytes = Math.max(0, this.bufferedSpanBytes - trace.retainedBytes);
+    this.budget.release(trace.retainedBytes);
     this.markFinalized(traceId);
     try {
       import_span_duration.spanDurationTracker.cleanupTrace(traceId);
@@ -754,6 +810,7 @@ function resetTraceAggregator() {
   if (instance) {
     instance.stop();
     instance.flushAll();
+    instance.detachBudget();
     instance = null;
   }
 }

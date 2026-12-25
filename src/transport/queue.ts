@@ -17,6 +17,7 @@
 
 import type { Event } from '../types/event.js'
 import { persistentStorage } from '../storage/persistent-storage.js'
+import { sdkBufferBudget } from '../utils/buffer-budget.js'
 
 export type EventPriority = 'critical' | 'high' | 'normal'
 
@@ -157,6 +158,8 @@ export class EventQueue {
     private deadLetterCount = 0
     private shuttingDown = false
     private dropHandler: ((info: { reason: string; count: number }) => void) | null = null
+    private bufferedBytes = 0
+    private readonly itemBytes = new WeakMap<object, number>()
 
     constructor(maxSize = 1000) {
         if (!Number.isInteger(maxSize) || maxSize < 1) throw new RangeError('Invalid queue capacity')
@@ -166,6 +169,61 @@ export class EventQueue {
             high: { events: new FifoQueue<Event>(), maxSize: Math.max(1, Math.floor(maxSize * 0.4)), droppedCount: 0 },
             normal: { events: new FifoQueue<Event>(), maxSize: Math.max(1, maxSize - 2 * Math.floor(maxSize * 0.4)), droppedCount: 0 },
         }
+        sdkBufferBudget.register({
+            priority: 1,
+            reclaim: needed => this.reclaimNormalOrHigh(needed),
+        })
+    }
+
+    private measureQueueEvent(event: Event): number {
+        const cached = this.itemBytes.get(event)
+        if (cached !== undefined) return cached
+        let bytes = 256
+        try {
+            const raw = JSON.stringify(event)
+            if (raw) bytes = Math.max(64, raw.length * 2)
+        } catch {
+            bytes = 1024
+        }
+        this.itemBytes.set(event, bytes)
+        return bytes
+    }
+
+    private chargeEvent(event: Event): void {
+        const bytes = this.measureQueueEvent(event)
+        this.bufferedBytes += bytes
+        sdkBufferBudget.charge(bytes)
+    }
+
+    private releaseEvent(event: Event): void {
+        const bytes = this.measureQueueEvent(event)
+        this.bufferedBytes = Math.max(0, this.bufferedBytes - bytes)
+        sdkBufferBudget.release(bytes)
+    }
+
+    private releaseEvents(events: readonly Event[]): void {
+        for (const event of events) this.releaseEvent(event)
+    }
+
+    private reclaimNormalOrHigh(neededBytes: number): number {
+        let freed = 0
+        for (const priority of ['normal', 'high'] as const) {
+            const tier = this.tiers[priority]
+            while (freed < neededBytes && tier.events.length > 0) {
+                const evicted = tier.events.shift()
+                if (!evicted) break
+                const bytes = this.measureQueueEvent(evicted)
+                this.releaseEvent(evicted)
+                tier.droppedCount += 1
+                freed += bytes
+                this.notifyDrop(`shed_${priority}`, 1)
+            }
+        }
+        return freed
+    }
+
+    getBufferedBytes(): number {
+        return this.bufferedBytes
     }
 
     configure(maxSize: number) {
@@ -182,7 +240,8 @@ export class EventQueue {
             const tier = this.tiers[priority]
             if (tier.events.length > tier.maxSize) {
                 const overflow = tier.events.length - tier.maxSize
-                tier.events.splice(0, overflow)
+                const removed = tier.events.splice(0, overflow)
+                this.releaseEvents(removed)
                 tier.droppedCount += overflow
             }
         }
@@ -225,7 +284,16 @@ export class EventQueue {
             return false
         }
 
+        const bytes = this.measureQueueEvent(event)
+        const maxEvictRank = p === 'critical' ? 3 : p === 'high' ? 2 : 1
+        if (!sdkBufferBudget.ensureSpace(bytes, maxEvictRank)) {
+            tier.droppedCount += 1
+            this.notifyDrop('queue_full', 1)
+            return false
+        }
+
         tier.events.push(event)
+        this.chargeEvent(event)
         return true
     }
 
@@ -238,7 +306,13 @@ export class EventQueue {
             this.notifyDrop('queue_full', 1)
             return false
         }
+        const bytes = this.measureQueueEvent(event)
+        if (!sdkBufferBudget.ensureSpace(bytes, 3)) {
+            this.notifyDrop('queue_full', 1)
+            return false
+        }
         this.retryQueue.push(event)
+        this.chargeEvent(event)
         return true
     }
 
@@ -253,6 +327,7 @@ export class EventQueue {
         // Retry first
         if (this.retryQueue.length > 0 && remaining > 0) {
             const batch = this.retryQueue.splice(0, remaining)
+            this.releaseEvents(batch)
             for (const event of batch) result.push(event)
             remaining -= batch.length
         }
@@ -263,6 +338,7 @@ export class EventQueue {
             const tier = this.tiers[priority]
             if (tier.events.length > 0) {
                 const batch = tier.events.splice(0, remaining)
+                this.releaseEvents(batch)
                 for (const event of batch) result.push(event)
                 remaining -= batch.length
             }
@@ -318,11 +394,19 @@ export class EventQueue {
     filter(predicate: (event: Event) => boolean) {
         const beforeSize = this.size()
 
-        this.retryQueue = this.retryQueue.filter(predicate)
+        this.retryQueue = this.retryQueue.filter(event => {
+            const keep = predicate(event)
+            if (!keep) this.releaseEvent(event)
+            return keep
+        })
         for (const priority of ['critical', 'high', 'normal'] as const) {
             const tier = this.tiers[priority]
             const before = tier.events.length
-            tier.events = tier.events.filter(predicate)
+            tier.events = tier.events.filter(event => {
+                const keep = predicate(event)
+                if (!keep) this.releaseEvent(event)
+                return keep
+            })
             tier.droppedCount += before - tier.events.length
         }
 
@@ -338,6 +422,10 @@ export class EventQueue {
     }
 
     clear() {
+        if (this.bufferedBytes > 0) {
+            sdkBufferBudget.release(this.bufferedBytes)
+            this.bufferedBytes = 0
+        }
         this.retryQueue.clear()
         for (const priority of ['critical', 'high', 'normal'] as const) {
             this.tiers[priority].events.clear()
@@ -350,13 +438,11 @@ export class EventQueue {
     }
 
     requeueFront(events: Event[]) {
-        // O(n) prepend: the previous per-event unshift loop was O(n²) —
-        // each unshift shifted every existing element. One concat does a
-        // single allocation + copy instead. Undefined holes are dropped,
-        // matching the old loop's guard.
         if (events.length > 0) {
+            const valid = events.filter((event): event is Event => event !== undefined)
+            for (const event of valid) this.chargeEvent(event)
             this.retryQueue = new FifoQueue([
-                ...events.filter((event): event is Event => event !== undefined),
+                ...valid,
                 ...this.retryQueue.toArray(),
             ])
         }
@@ -370,6 +456,7 @@ export class EventQueue {
         if (this.retryQueue.length > maxRetry) {
             const spilled = this.retryQueue.length - maxRetry
             const spilledEvents = this.retryQueue.splice(maxRetry, spilled)
+            this.releaseEvents(spilledEvents)
             if (persistentStorage.isInitialized) {
                 persistentStorage.persistBatch(spilledEvents)
             } else {
@@ -416,7 +503,8 @@ export class EventQueue {
     private shedLowerPriority(priority: EventPriority): boolean {
         const tier = this.tiers[priority]
         if (tier.events.length > 0) {
-            tier.events.shift()
+            const removed = tier.events.shift()
+            if (removed) this.releaseEvent(removed)
             tier.droppedCount += 1
             this.notifyDrop(`shed_${priority}`, 1)
             return true

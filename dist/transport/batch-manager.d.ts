@@ -1,6 +1,7 @@
 import type { SDKEvent } from '../types/event.js';
 import type { TransportRetryConfig } from '../types/config.js';
 import { TransportEventQueue, type QueueDropInfo } from './transport-event-queue.js';
+import type { SharedBufferBudget } from '../utils/buffer-budget.js';
 import { ConnectionManager } from './connection-manager.js';
 import { HealthMonitor } from './health-monitor.js';
 import type { EnterpriseRoute, RouteDefinition } from './route-registry.js';
@@ -62,6 +63,7 @@ export interface BatchManagerOptions {
     readonly retry: TransportRetryConfig;
     readonly onDrop?: (info: QueueDropInfo) => void;
     readonly fetchImpl?: typeof fetch;
+    readonly budget?: SharedBufferBudget | undefined;
 }
 export interface BatchManagerStats {
     readonly route: EnterpriseRoute;

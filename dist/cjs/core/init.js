@@ -85,6 +85,7 @@ var import_deduplicator = require("../processors/deduplicator.js");
 var import_resource_detector = require("../utils/resource-detector.js");
 var import_resource_context = require("../utils/resource-context.js");
 var import_memory_detector = require("../utils/memory-detector.js");
+var import_buffer_budget = require("../utils/buffer-budget.js");
 const MAX_EVENT_PROCESSORS = 64;
 const DEFAULT_ACTIVATE_TIMEOUT_MS = 3e4;
 const MIN_ACTIVATE_TIMEOUT_MS = 5e3;
@@ -907,11 +908,13 @@ function getQueueUtilization() {
   return Math.min(1, Math.max(0, utilization));
 }
 function getSdkBufferedBytes() {
-  return import_transport_router.TransportRouter.getInstance()?.getTotalBufferedBytes() ?? 0;
+  return import_buffer_budget.sdkBufferBudget.usedBytes;
 }
 function configureAdaptivePressure(config) {
+  const budgetMb = (0, import_memory_detector.resolveMaxMemoryMb)(config.limits.maxMemoryMb);
+  import_buffer_budget.sdkBufferBudget.setLimitBytes(budgetMb * 1024 * 1024);
   import_adaptive_pressure.adaptivePressure.configure({
-    sdkBufferBudgetMb: (0, import_memory_detector.resolveMaxMemoryMb)(config.limits.maxMemoryMb),
+    sdkBufferBudgetMb: budgetMb,
     getSdkBufferedBytes,
     getQueueUtilization,
     runtimeMetrics: config.features.runtimeMetrics,

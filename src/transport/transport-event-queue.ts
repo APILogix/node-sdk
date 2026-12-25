@@ -1,6 +1,7 @@
 import type { SDKEvent } from '../types/event.js'
 import type { EnterpriseRoute } from './route-registry.js'
 import { packForQueue, packedBytes, restoreEvent, snapshotBytes, snapshotEventForExit, snapshotJsonLength } from './wire-snapshot.js'
+import { SharedBufferBudget } from '../utils/buffer-budget.js'
 
 export type QueuePriority = 'high' | 'normal' | 'low'
 export type QueueDropReason =
@@ -29,6 +30,8 @@ export interface TransportEventQueueOptions {
   readonly priority: QueuePriority
   readonly onDrop?: (info: QueueDropInfo) => void
   readonly overflowStrategy: QueueOverflowStrategy
+  /** Shared byte budget enforcing limits.maxMemoryMb across all queues and buffers. */
+  readonly budget?: SharedBufferBudget | undefined
 }
 
 interface SequencedEvent {
@@ -130,6 +133,9 @@ export class TransportEventQueue {
   private bufferedWireBytes = 0
   private highWaterMark = 0
   private readonly onDrop: ((info: QueueDropInfo) => void) | undefined
+  private readonly budget: SharedBufferBudget
+  private readonly evictionRank: number
+  private readonly unregisterBudget: () => void
   private dropped = 0
 
   constructor(options: TransportEventQueueOptions) {
@@ -153,6 +159,40 @@ export class TransportEventQueue {
     this.criticalReserve = options.criticalReserve
     this.criticalRing = new InternalRing(this.capacity)
     this.ordinaryRing = new InternalRing(this.capacity)
+    this.budget = options.budget ?? new SharedBufferBudget(MAX_BUFFERED_BYTES_PER_ROUTE)
+    this.evictionRank = routeEvictionRank(options.route)
+    this.unregisterBudget = this.budget.register({
+      priority: this.evictionRank,
+      reclaim: needed => this.reclaimOrdinary(needed),
+    })
+  }
+
+  private addBytes(bytes: number, wireBytes: number): void {
+    this.bufferedBytes += bytes
+    this.bufferedWireBytes += wireBytes
+    this.budget.charge(bytes)
+  }
+
+  private removeBytes(bytes: number, wireBytes: number): void {
+    this.bufferedBytes = Math.max(0, this.bufferedBytes - bytes)
+    this.bufferedWireBytes = Math.max(0, this.bufferedWireBytes - wireBytes)
+    this.budget.release(bytes)
+  }
+
+  private reclaimOrdinary(neededBytes: number): number {
+    let freed = 0
+    while (freed < neededBytes && this.ordinaryRing.length > 0) {
+      const evicted = this.ordinaryRing.popFront()!
+      this.removeBytes(evicted.bytes, evicted.wireBytes)
+      freed += evicted.bytes
+      this.notifyDrop(evicted.event)
+    }
+    return freed
+  }
+
+  detachBudget(): void {
+    this.clear()
+    this.unregisterBudget()
   }
 
   enqueue(event: SDKEvent): boolean {
@@ -165,22 +205,17 @@ export class TransportEventQueue {
     }
     const wireBytes = estimateWireBytes(event)
 
-    // Keep retained queue memory bounded independently of a control-plane
-    // event-count setting. Under byte pressure, preserve critical traffic by
-    // shedding the oldest ordinary events first.
-    if (this.bufferedBytes + eventBytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
-      if (incomingCritical || this.overflowStrategy === 'drop_oldest') {
-        while (this.bufferedBytes + eventBytes > MAX_BUFFERED_BYTES_PER_ROUTE && this.ordinaryRing.length > 0) {
-          const evicted = this.ordinaryRing.popFront()!
-          this.bufferedBytes -= evicted.bytes
-          this.bufferedWireBytes -= evicted.wireBytes
-          this.notifyDrop(evicted.event)
-        }
-      }
-      if (this.bufferedBytes + eventBytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
-        this.notifyDrop(event)
-        return false
-      }
+    // Enforce the shared byte budget across all routes and buffers.
+    // Under pressure, lower-priority ordinary traffic is evicted first;
+    // critical rings are never evicted to make room for ordinary traffic.
+    const maxEvictRank = incomingCritical
+      ? 3
+      : this.overflowStrategy === 'drop_oldest'
+        ? this.evictionRank
+        : this.evictionRank - 1
+    if (!this.budget.ensureSpace(eventBytes, maxEvictRank)) {
+      this.notifyDrop(event)
+      return false
     }
 
     const ordinaryCount = this.ordinaryRing.length
@@ -191,11 +226,9 @@ export class TransportEventQueue {
     if (!incomingCritical && ordinaryCount >= ordinaryCapacity) {
       if (this.overflowStrategy === 'drop_oldest' && ordinaryCapacity > 0 && ordinaryCount > 0) {
         const evicted = this.ordinaryRing.popFront()!
-        this.bufferedBytes -= evicted.bytes
-        this.bufferedWireBytes -= evicted.wireBytes
+        this.removeBytes(evicted.bytes, evicted.wireBytes)
         this.ordinaryRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes, wireBytes })
-        this.bufferedBytes += eventBytes
-        this.bufferedWireBytes += wireBytes
+        this.addBytes(eventBytes, wireBytes)
         this.notifyDrop(evicted.event)
         return true
       }
@@ -207,15 +240,13 @@ export class TransportEventQueue {
     if (totalCount >= this.capacity) {
       if ((incomingCritical || this.overflowStrategy === 'drop_oldest') && ordinaryCount > 0) {
         const evicted = this.ordinaryRing.popFront()!
-        this.bufferedBytes -= evicted.bytes
-        this.bufferedWireBytes -= evicted.wireBytes
+        this.removeBytes(evicted.bytes, evicted.wireBytes)
         if (incomingCritical) {
           this.criticalRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes, wireBytes })
         } else {
           this.ordinaryRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes, wireBytes })
         }
-        this.bufferedBytes += eventBytes
-        this.bufferedWireBytes += wireBytes
+        this.addBytes(eventBytes, wireBytes)
         this.notifyDrop(evicted.event)
         return true
       }
@@ -229,8 +260,7 @@ export class TransportEventQueue {
     } else {
       this.ordinaryRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes, wireBytes })
     }
-    this.bufferedBytes += eventBytes
-    this.bufferedWireBytes += wireBytes
+    this.addBytes(eventBytes, wireBytes)
     const newSize = this.criticalRing.length + this.ordinaryRing.length
     if (newSize > this.highWaterMark) this.highWaterMark = newSize
     return true
@@ -257,8 +287,7 @@ export class TransportEventQueue {
       if (events.length > 0 && usedBytes + next.wireBytes > maxBytes) break
       const item = takeCrit ? this.criticalRing.popFront()! : this.ordinaryRing.popFront()!
       events.push(item.event)
-      this.bufferedBytes -= item.bytes
-      this.bufferedWireBytes -= item.wireBytes
+      this.removeBytes(item.bytes, item.wireBytes)
       usedBytes += item.wireBytes
     }
     return events
@@ -293,13 +322,11 @@ export class TransportEventQueue {
       if (crit && (!ord || crit.seq < ord.seq)) {
         const item = this.criticalRing.popFront()!
         events[i] = item.event
-        this.bufferedBytes -= item.bytes
-        this.bufferedWireBytes -= item.wireBytes
+        this.removeBytes(item.bytes, item.wireBytes)
       } else {
         const item = this.ordinaryRing.popFront()!
         events[i] = item.event
-        this.bufferedBytes -= item.bytes
-        this.bufferedWireBytes -= item.wireBytes
+        this.removeBytes(item.bytes, item.wireBytes)
       }
     }
     if (!forSend) for (const event of events) restoreEvent(event)
@@ -325,51 +352,40 @@ export class TransportEventQueue {
       const wireBytes = estimateWireBytes(event)
       const critical = isCritical(event)
 
-      if (this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE && critical) {
-        while (this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE && this.ordinaryRing.length > 0) {
-          const evicted = this.ordinaryRing.popFront()!
-          this.bufferedBytes -= evicted.bytes
-          this.bufferedWireBytes -= evicted.wireBytes
-          this.notifyDrop(evicted.event)
-        }
-      }
+      const maxEvictRank = critical ? 3 : this.evictionRank - 1
       const totalCount = this.criticalRing.length + this.ordinaryRing.length
 
       if (!critical) {
         if (
           this.ordinaryRing.length >= ordinaryCapacity ||
           totalCount >= this.capacity ||
-          this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE
+          !this.budget.ensureSpace(bytes, maxEvictRank)
         ) {
           this.notifyDrop(event)
           continue
         }
         this.ordinaryRing.pushFront({ event, seq: this.nextHeadSeq--, bytes, wireBytes })
-        this.bufferedBytes += bytes
-        this.bufferedWireBytes += wireBytes
+        this.addBytes(bytes, wireBytes)
       } else {
         if (totalCount >= this.capacity) {
           if (this.ordinaryRing.length > 0) {
             const evicted = this.ordinaryRing.popFront()!
-            this.bufferedBytes -= evicted.bytes
-            this.bufferedWireBytes -= evicted.wireBytes
+            this.removeBytes(evicted.bytes, evicted.wireBytes)
             this.notifyDrop(evicted.event)
-            if (this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
+            if (!this.budget.ensureSpace(bytes, maxEvictRank)) {
               this.notifyDrop(event)
               continue
             }
             this.criticalRing.pushFront({ event, seq: this.nextHeadSeq--, bytes, wireBytes })
-            this.bufferedBytes += bytes
-            this.bufferedWireBytes += wireBytes
+            this.addBytes(bytes, wireBytes)
           } else {
             this.notifyDrop(event)
           }
-        } else if (this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
+        } else if (!this.budget.ensureSpace(bytes, maxEvictRank)) {
           this.notifyDrop(event)
         } else {
           this.criticalRing.pushFront({ event, seq: this.nextHeadSeq--, bytes, wireBytes })
-          this.bufferedBytes += bytes
-          this.bufferedWireBytes += wireBytes
+          this.addBytes(bytes, wireBytes)
         }
       }
       const newSize = this.criticalRing.length + this.ordinaryRing.length
@@ -404,6 +420,7 @@ export class TransportEventQueue {
   }
 
   clear(): void {
+    if (this.bufferedBytes > 0) this.budget.release(this.bufferedBytes)
     this.criticalRing.clear()
     this.ordinaryRing.clear()
     this.nextTailSeq = 1
@@ -416,6 +433,12 @@ export class TransportEventQueue {
   droppedCount(): number {
     return this.dropped
   }
+}
+
+export function routeEvictionRank(route: EnterpriseRoute): number {
+  if (route === 'errors' || route === 'crons') return 3
+  if (route === 'requests' || route === 'spans' || route === 'traces') return 2
+  return 1
 }
 
 function isCritical(event: SDKEvent): boolean {

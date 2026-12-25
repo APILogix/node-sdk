@@ -21,10 +21,12 @@ __export(transport_event_queue_exports, {
   MAX_BUFFERED_BYTES_PER_ROUTE: () => MAX_BUFFERED_BYTES_PER_ROUTE,
   TransportEventQueue: () => TransportEventQueue,
   estimateEventBytes: () => estimateEventBytes,
-  estimateWireBytes: () => estimateWireBytes
+  estimateWireBytes: () => estimateWireBytes,
+  routeEvictionRank: () => routeEvictionRank
 });
 module.exports = __toCommonJS(transport_event_queue_exports);
 var import_wire_snapshot = require("./wire-snapshot.js");
+var import_buffer_budget = require("../utils/buffer-budget.js");
 const MAX_BUFFERED_BYTES_PER_ROUTE = 16 * 1024 * 1024;
 const MAX_SINGLE_EVENT_BUFFER_BYTES = 1024 * 1024;
 const EVENT_SIZE_ESTIMATE_NODE_LIMIT = 4e3;
@@ -106,6 +108,9 @@ class TransportEventQueue {
   bufferedWireBytes = 0;
   highWaterMark = 0;
   onDrop;
+  budget;
+  evictionRank;
+  unregisterBudget;
   dropped = 0;
   constructor(options) {
     if (!Number.isInteger(options.maxSize) || options.maxSize < 1) {
@@ -123,6 +128,36 @@ class TransportEventQueue {
     this.criticalReserve = options.criticalReserve;
     this.criticalRing = new InternalRing(this.capacity);
     this.ordinaryRing = new InternalRing(this.capacity);
+    this.budget = options.budget ?? new import_buffer_budget.SharedBufferBudget(MAX_BUFFERED_BYTES_PER_ROUTE);
+    this.evictionRank = routeEvictionRank(options.route);
+    this.unregisterBudget = this.budget.register({
+      priority: this.evictionRank,
+      reclaim: (needed) => this.reclaimOrdinary(needed)
+    });
+  }
+  addBytes(bytes, wireBytes) {
+    this.bufferedBytes += bytes;
+    this.bufferedWireBytes += wireBytes;
+    this.budget.charge(bytes);
+  }
+  removeBytes(bytes, wireBytes) {
+    this.bufferedBytes = Math.max(0, this.bufferedBytes - bytes);
+    this.bufferedWireBytes = Math.max(0, this.bufferedWireBytes - wireBytes);
+    this.budget.release(bytes);
+  }
+  reclaimOrdinary(neededBytes) {
+    let freed = 0;
+    while (freed < neededBytes && this.ordinaryRing.length > 0) {
+      const evicted = this.ordinaryRing.popFront();
+      this.removeBytes(evicted.bytes, evicted.wireBytes);
+      freed += evicted.bytes;
+      this.notifyDrop(evicted.event);
+    }
+    return freed;
+  }
+  detachBudget() {
+    this.clear();
+    this.unregisterBudget();
   }
   enqueue(event) {
     event = (0, import_wire_snapshot.packForQueue)(event);
@@ -133,19 +168,10 @@ class TransportEventQueue {
       return false;
     }
     const wireBytes = estimateWireBytes(event);
-    if (this.bufferedBytes + eventBytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
-      if (incomingCritical || this.overflowStrategy === "drop_oldest") {
-        while (this.bufferedBytes + eventBytes > MAX_BUFFERED_BYTES_PER_ROUTE && this.ordinaryRing.length > 0) {
-          const evicted = this.ordinaryRing.popFront();
-          this.bufferedBytes -= evicted.bytes;
-          this.bufferedWireBytes -= evicted.wireBytes;
-          this.notifyDrop(evicted.event);
-        }
-      }
-      if (this.bufferedBytes + eventBytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
-        this.notifyDrop(event);
-        return false;
-      }
+    const maxEvictRank = incomingCritical ? 3 : this.overflowStrategy === "drop_oldest" ? this.evictionRank : this.evictionRank - 1;
+    if (!this.budget.ensureSpace(eventBytes, maxEvictRank)) {
+      this.notifyDrop(event);
+      return false;
     }
     const ordinaryCount = this.ordinaryRing.length;
     const ordinaryCapacity = this.capacity - this.criticalReserve;
@@ -153,11 +179,9 @@ class TransportEventQueue {
     if (!incomingCritical && ordinaryCount >= ordinaryCapacity) {
       if (this.overflowStrategy === "drop_oldest" && ordinaryCapacity > 0 && ordinaryCount > 0) {
         const evicted = this.ordinaryRing.popFront();
-        this.bufferedBytes -= evicted.bytes;
-        this.bufferedWireBytes -= evicted.wireBytes;
+        this.removeBytes(evicted.bytes, evicted.wireBytes);
         this.ordinaryRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes, wireBytes });
-        this.bufferedBytes += eventBytes;
-        this.bufferedWireBytes += wireBytes;
+        this.addBytes(eventBytes, wireBytes);
         this.notifyDrop(evicted.event);
         return true;
       }
@@ -167,15 +191,13 @@ class TransportEventQueue {
     if (totalCount >= this.capacity) {
       if ((incomingCritical || this.overflowStrategy === "drop_oldest") && ordinaryCount > 0) {
         const evicted = this.ordinaryRing.popFront();
-        this.bufferedBytes -= evicted.bytes;
-        this.bufferedWireBytes -= evicted.wireBytes;
+        this.removeBytes(evicted.bytes, evicted.wireBytes);
         if (incomingCritical) {
           this.criticalRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes, wireBytes });
         } else {
           this.ordinaryRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes, wireBytes });
         }
-        this.bufferedBytes += eventBytes;
-        this.bufferedWireBytes += wireBytes;
+        this.addBytes(eventBytes, wireBytes);
         this.notifyDrop(evicted.event);
         return true;
       }
@@ -187,8 +209,7 @@ class TransportEventQueue {
     } else {
       this.ordinaryRing.pushBack({ event, seq: this.nextTailSeq++, bytes: eventBytes, wireBytes });
     }
-    this.bufferedBytes += eventBytes;
-    this.bufferedWireBytes += wireBytes;
+    this.addBytes(eventBytes, wireBytes);
     const newSize = this.criticalRing.length + this.ordinaryRing.length;
     if (newSize > this.highWaterMark) this.highWaterMark = newSize;
     return true;
@@ -212,8 +233,7 @@ class TransportEventQueue {
       if (events.length > 0 && usedBytes + next.wireBytes > maxBytes) break;
       const item = takeCrit ? this.criticalRing.popFront() : this.ordinaryRing.popFront();
       events.push(item.event);
-      this.bufferedBytes -= item.bytes;
-      this.bufferedWireBytes -= item.wireBytes;
+      this.removeBytes(item.bytes, item.wireBytes);
       usedBytes += item.wireBytes;
     }
     return events;
@@ -241,13 +261,11 @@ class TransportEventQueue {
       if (crit && (!ord || crit.seq < ord.seq)) {
         const item = this.criticalRing.popFront();
         events[i] = item.event;
-        this.bufferedBytes -= item.bytes;
-        this.bufferedWireBytes -= item.wireBytes;
+        this.removeBytes(item.bytes, item.wireBytes);
       } else {
         const item = this.ordinaryRing.popFront();
         events[i] = item.event;
-        this.bufferedBytes -= item.bytes;
-        this.bufferedWireBytes -= item.wireBytes;
+        this.removeBytes(item.bytes, item.wireBytes);
       }
     }
     if (!forSend) for (const event of events) (0, import_wire_snapshot.restoreEvent)(event);
@@ -270,46 +288,35 @@ class TransportEventQueue {
       }
       const wireBytes = estimateWireBytes(event);
       const critical = isCritical(event);
-      if (this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE && critical) {
-        while (this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE && this.ordinaryRing.length > 0) {
-          const evicted = this.ordinaryRing.popFront();
-          this.bufferedBytes -= evicted.bytes;
-          this.bufferedWireBytes -= evicted.wireBytes;
-          this.notifyDrop(evicted.event);
-        }
-      }
+      const maxEvictRank = critical ? 3 : this.evictionRank - 1;
       const totalCount = this.criticalRing.length + this.ordinaryRing.length;
       if (!critical) {
-        if (this.ordinaryRing.length >= ordinaryCapacity || totalCount >= this.capacity || this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
+        if (this.ordinaryRing.length >= ordinaryCapacity || totalCount >= this.capacity || !this.budget.ensureSpace(bytes, maxEvictRank)) {
           this.notifyDrop(event);
           continue;
         }
         this.ordinaryRing.pushFront({ event, seq: this.nextHeadSeq--, bytes, wireBytes });
-        this.bufferedBytes += bytes;
-        this.bufferedWireBytes += wireBytes;
+        this.addBytes(bytes, wireBytes);
       } else {
         if (totalCount >= this.capacity) {
           if (this.ordinaryRing.length > 0) {
             const evicted = this.ordinaryRing.popFront();
-            this.bufferedBytes -= evicted.bytes;
-            this.bufferedWireBytes -= evicted.wireBytes;
+            this.removeBytes(evicted.bytes, evicted.wireBytes);
             this.notifyDrop(evicted.event);
-            if (this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
+            if (!this.budget.ensureSpace(bytes, maxEvictRank)) {
               this.notifyDrop(event);
               continue;
             }
             this.criticalRing.pushFront({ event, seq: this.nextHeadSeq--, bytes, wireBytes });
-            this.bufferedBytes += bytes;
-            this.bufferedWireBytes += wireBytes;
+            this.addBytes(bytes, wireBytes);
           } else {
             this.notifyDrop(event);
           }
-        } else if (this.bufferedBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE) {
+        } else if (!this.budget.ensureSpace(bytes, maxEvictRank)) {
           this.notifyDrop(event);
         } else {
           this.criticalRing.pushFront({ event, seq: this.nextHeadSeq--, bytes, wireBytes });
-          this.bufferedBytes += bytes;
-          this.bufferedWireBytes += wireBytes;
+          this.addBytes(bytes, wireBytes);
         }
       }
       const newSize = this.criticalRing.length + this.ordinaryRing.length;
@@ -340,6 +347,7 @@ class TransportEventQueue {
     return this.size() === 0;
   }
   clear() {
+    if (this.bufferedBytes > 0) this.budget.release(this.bufferedBytes);
     this.criticalRing.clear();
     this.ordinaryRing.clear();
     this.nextTailSeq = 1;
@@ -351,6 +359,11 @@ class TransportEventQueue {
   droppedCount() {
     return this.dropped;
   }
+}
+function routeEvictionRank(route) {
+  if (route === "errors" || route === "crons") return 3;
+  if (route === "requests" || route === "spans" || route === "traces") return 2;
+  return 1;
 }
 function isCritical(event) {
   if (event.type === "error") {
@@ -486,5 +499,6 @@ function measureEvent(event) {
   MAX_BUFFERED_BYTES_PER_ROUTE,
   TransportEventQueue,
   estimateEventBytes,
-  estimateWireBytes
+  estimateWireBytes,
+  routeEvictionRank
 });

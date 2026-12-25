@@ -1,5 +1,5 @@
 import { getLogger } from '../utils/logger.js';
-import { TransportEventQueue, estimateEventBytes, MAX_BUFFERED_BYTES_PER_ROUTE } from './transport-event-queue.js';
+import { TransportEventQueue, estimateEventBytes, MAX_BUFFERED_BYTES_PER_ROUTE, routeEvictionRank } from './transport-event-queue.js';
 import { ConnectionManager } from './connection-manager.js';
 import { HealthMonitor } from './health-monitor.js';
 import { withTracingSuppressed } from '../utils/otel-suppress.js';
@@ -999,10 +999,14 @@ export class BatchManager {
             const firstAttempt = this.firstAttemptTimestamps.get(key) ?? now;
             this.firstAttemptTimestamps.delete(key);
             this.firstAttemptTimestamps.set(key, firstAttempt);
-            // Delayed events live outside the ring. Give them one route capacity at most.
+            // Delayed events live outside the ring; charge them to the shared byte budget when configured.
             const bytes = estimateEventBytes(event);
+            const budget = this.options.budget;
+            const overByteBudget = budget
+                ? !budget.ensureSpace(bytes, routeEvictionRank(this.options.route))
+                : this.delayedBytes + retryBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE;
             if (now - firstAttempt > MAX_BATCH_RETENTION_AGE_MS ||
-                this.delayedBytes + retryBytes + bytes > MAX_BUFFERED_BYTES_PER_ROUTE ||
+                overByteBudget ||
                 this.delayedEventCount + retryable.length >= Math.min(MAX_TRACKED_RETRIES, this.options.queue.maxSize)) {
                 this.retryAttempts.delete(key);
                 this.firstAttemptTimestamps.delete(key);
@@ -1048,6 +1052,7 @@ export class BatchManager {
             highestAttempt = Math.max(highestAttempt, attempt);
             retryable.push(event);
             retryBytes += bytes;
+            this.options.budget?.charge(bytes);
         }
         if (retryable.length === 0)
             return;
@@ -1061,6 +1066,7 @@ export class BatchManager {
         const timer = setTimeout(() => {
             this.delayedEventCount -= retryable.length;
             this.delayedBytes -= retryBytes;
+            this.options.budget?.release(retryBytes);
             this.pendingRetryTimers.delete(timer);
             this.pendingRetryPromises.delete(pending);
             this.options.queue.requeueFront(retryable);
@@ -1069,11 +1075,12 @@ export class BatchManager {
             resolveRetry();
         }, delayMs);
         timer.unref?.();
-        this.pendingRetryTimers.set(timer, { events: retryable, resolve: resolveRetry });
+        this.pendingRetryTimers.set(timer, { events: retryable, bytes: retryBytes, resolve: resolveRetry });
     }
     cancelPendingRetries() {
         for (const [timer, pending] of this.pendingRetryTimers) {
             clearTimeout(timer);
+            this.options.budget?.release(pending.bytes);
             this.options.queue.requeueFront(pending.events);
             pending.resolve();
         }

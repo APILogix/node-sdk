@@ -33,7 +33,15 @@ export declare class EventQueue {
     private deadLetterCount;
     private shuttingDown;
     private dropHandler;
+    private bufferedBytes;
+    private readonly itemBytes;
     constructor(maxSize?: number);
+    private measureQueueEvent;
+    private chargeEvent;
+    private releaseEvent;
+    private releaseEvents;
+    private reclaimNormalOrHigh;
+    getBufferedBytes(): number;
     configure(maxSize: number): void;
     /**
      * Add an event to the queue. Priority auto-detected from event type.

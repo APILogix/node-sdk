@@ -14,6 +14,8 @@ import { TransportEventQueue } from './transport-event-queue.js';
 import { validateApiKey } from '../core/api-key.js';
 import { SerializationPool } from './serialization-pool.js';
 import { SAFETY_CEILINGS } from '../constants/limits.js';
+import { SharedBufferBudget, sdkBufferBudget } from '../utils/buffer-budget.js';
+import { resolveMaxMemoryMb } from '../utils/memory-detector.js';
 /** Map the wire priority onto the queue's three-tier priority. */
 function toQueuePriority(priority) {
     if (priority === 'critical' || priority === 'high')
@@ -114,6 +116,7 @@ export class TransportRouter {
     queues;
     resolvedRoutes;
     maxPostsPerRoutePerSecond;
+    budget;
     routeRateLimiters = new Map();
     globalRateLimiter;
     byteRateLimiter;
@@ -129,6 +132,10 @@ export class TransportRouter {
         this.apiKey = apiKey;
         this.fetchImpl = fetchImpl;
         this.maxPostsPerRoutePerSecond = Math.max(1, Math.floor(options?.maxPostsPerRoutePerSecond ?? options?.maxPostsPerSecond ?? DEFAULT_MAX_POSTS_PER_ROUTE_PER_SECOND));
+        this.budget = options?.budget ?? sdkBufferBudget;
+        if (!options?.budget) {
+            this.budget.setLimitBytes(resolveMaxMemoryMb(limitsConfig.maxMemoryMb) * 1024 * 1024);
+        }
         this.globalRateLimiter = new PostRateLimiter(options?.maxGlobalPostsPerSecond ?? DEFAULT_MAX_GLOBAL_POSTS_PER_SECOND, 1_000);
         this.byteRateLimiter = new ByteRateLimiter(options?.maxBytesPerSecond ?? DEFAULT_MAX_BYTES_PER_SECOND, 1_000);
         this.fatalRateLimiter = new PostRateLimiter(FATAL_MAX_POSTS_PER_WINDOW, FATAL_WINDOW_MS);
@@ -308,6 +315,8 @@ export class TransportRouter {
             }
             if (queued.length > 0)
                 this.sendBatch(queued);
+            for (const oldQueue of oldQueues.values())
+                oldQueue.detachBudget();
         });
         this.reconfiguration = operation.catch(error => {
             getLogger().error('[TransportRouter] Transport reconfiguration failed; previous runtime retained', { error });
@@ -458,6 +467,8 @@ export class TransportRouter {
         // quiesced. Callers persist or migrate this residual before references clear.
         for (const item of this.drainAllQueues())
             residual.push(item);
+        for (const queue of this.queues.values())
+            queue.detachBudget();
         await this.connectionManager.shutdown(Math.max(0, deadline - Date.now()));
         this.batchManagers.clear();
         this.queues.clear();
@@ -549,6 +560,7 @@ export class TransportRouter {
                 criticalReserve: config.queue.criticalReserve,
                 priority,
                 overflowStrategy,
+                budget: this.budget,
                 onDrop: info => this.recordDrop(info),
             });
             let routeLimiter = this.routeRateLimiters.get(route);
@@ -577,6 +589,7 @@ export class TransportRouter {
                 compression: effectiveCompression,
                 keepAlive: config.keepAlive,
                 retry: config.retry,
+                budget: this.budget,
                 onDrop: info => this.recordDrop(info),
                 ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
             });

@@ -24,6 +24,7 @@ __export(queue_exports, {
 });
 module.exports = __toCommonJS(queue_exports);
 var import_persistent_storage = require("../storage/persistent-storage.js");
+var import_buffer_budget = require("../utils/buffer-budget.js");
 class FifoQueue {
   items = [];
   head = 0;
@@ -128,6 +129,8 @@ class EventQueue {
   deadLetterCount = 0;
   shuttingDown = false;
   dropHandler = null;
+  bufferedBytes = 0;
+  itemBytes = /* @__PURE__ */ new WeakMap();
   constructor(maxSize = 1e3) {
     if (!Number.isInteger(maxSize) || maxSize < 1) throw new RangeError("Invalid queue capacity");
     this.maxSize = maxSize;
@@ -136,6 +139,55 @@ class EventQueue {
       high: { events: new FifoQueue(), maxSize: Math.max(1, Math.floor(maxSize * 0.4)), droppedCount: 0 },
       normal: { events: new FifoQueue(), maxSize: Math.max(1, maxSize - 2 * Math.floor(maxSize * 0.4)), droppedCount: 0 }
     };
+    import_buffer_budget.sdkBufferBudget.register({
+      priority: 1,
+      reclaim: (needed) => this.reclaimNormalOrHigh(needed)
+    });
+  }
+  measureQueueEvent(event) {
+    const cached = this.itemBytes.get(event);
+    if (cached !== void 0) return cached;
+    let bytes = 256;
+    try {
+      const raw = JSON.stringify(event);
+      if (raw) bytes = Math.max(64, raw.length * 2);
+    } catch {
+      bytes = 1024;
+    }
+    this.itemBytes.set(event, bytes);
+    return bytes;
+  }
+  chargeEvent(event) {
+    const bytes = this.measureQueueEvent(event);
+    this.bufferedBytes += bytes;
+    import_buffer_budget.sdkBufferBudget.charge(bytes);
+  }
+  releaseEvent(event) {
+    const bytes = this.measureQueueEvent(event);
+    this.bufferedBytes = Math.max(0, this.bufferedBytes - bytes);
+    import_buffer_budget.sdkBufferBudget.release(bytes);
+  }
+  releaseEvents(events) {
+    for (const event of events) this.releaseEvent(event);
+  }
+  reclaimNormalOrHigh(neededBytes) {
+    let freed = 0;
+    for (const priority of ["normal", "high"]) {
+      const tier = this.tiers[priority];
+      while (freed < neededBytes && tier.events.length > 0) {
+        const evicted = tier.events.shift();
+        if (!evicted) break;
+        const bytes = this.measureQueueEvent(evicted);
+        this.releaseEvent(evicted);
+        tier.droppedCount += 1;
+        freed += bytes;
+        this.notifyDrop(`shed_${priority}`, 1);
+      }
+    }
+    return freed;
+  }
+  getBufferedBytes() {
+    return this.bufferedBytes;
   }
   configure(maxSize) {
     if (!Number.isInteger(maxSize) || maxSize < 1) {
@@ -149,7 +201,8 @@ class EventQueue {
       const tier = this.tiers[priority];
       if (tier.events.length > tier.maxSize) {
         const overflow = tier.events.length - tier.maxSize;
-        tier.events.splice(0, overflow);
+        const removed = tier.events.splice(0, overflow);
+        this.releaseEvents(removed);
         tier.droppedCount += overflow;
       }
     }
@@ -183,7 +236,15 @@ class EventQueue {
       this.notifyDrop("queue_full", 1);
       return false;
     }
+    const bytes = this.measureQueueEvent(event);
+    const maxEvictRank = p === "critical" ? 3 : p === "high" ? 2 : 1;
+    if (!import_buffer_budget.sdkBufferBudget.ensureSpace(bytes, maxEvictRank)) {
+      tier.droppedCount += 1;
+      this.notifyDrop("queue_full", 1);
+      return false;
+    }
     tier.events.push(event);
+    this.chargeEvent(event);
     return true;
   }
   addRetry(event) {
@@ -195,7 +256,13 @@ class EventQueue {
       this.notifyDrop("queue_full", 1);
       return false;
     }
+    const bytes = this.measureQueueEvent(event);
+    if (!import_buffer_budget.sdkBufferBudget.ensureSpace(bytes, 3)) {
+      this.notifyDrop("queue_full", 1);
+      return false;
+    }
     this.retryQueue.push(event);
+    this.chargeEvent(event);
     return true;
   }
   /**
@@ -207,6 +274,7 @@ class EventQueue {
     let remaining = batchSize;
     if (this.retryQueue.length > 0 && remaining > 0) {
       const batch = this.retryQueue.splice(0, remaining);
+      this.releaseEvents(batch);
       for (const event of batch) result.push(event);
       remaining -= batch.length;
     }
@@ -215,6 +283,7 @@ class EventQueue {
       const tier = this.tiers[priority];
       if (tier.events.length > 0) {
         const batch = tier.events.splice(0, remaining);
+        this.releaseEvents(batch);
         for (const event of batch) result.push(event);
         remaining -= batch.length;
       }
@@ -246,11 +315,19 @@ class EventQueue {
   }
   filter(predicate) {
     const beforeSize = this.size();
-    this.retryQueue = this.retryQueue.filter(predicate);
+    this.retryQueue = this.retryQueue.filter((event) => {
+      const keep = predicate(event);
+      if (!keep) this.releaseEvent(event);
+      return keep;
+    });
     for (const priority of ["critical", "high", "normal"]) {
       const tier = this.tiers[priority];
       const before = tier.events.length;
-      tier.events = tier.events.filter(predicate);
+      tier.events = tier.events.filter((event) => {
+        const keep = predicate(event);
+        if (!keep) this.releaseEvent(event);
+        return keep;
+      });
       tier.droppedCount += before - tier.events.length;
     }
     const dropped = beforeSize - this.size();
@@ -267,6 +344,10 @@ class EventQueue {
     ];
   }
   clear() {
+    if (this.bufferedBytes > 0) {
+      import_buffer_budget.sdkBufferBudget.release(this.bufferedBytes);
+      this.bufferedBytes = 0;
+    }
     this.retryQueue.clear();
     for (const priority of ["critical", "high", "normal"]) {
       this.tiers[priority].events.clear();
@@ -278,8 +359,10 @@ class EventQueue {
   }
   requeueFront(events) {
     if (events.length > 0) {
+      const valid = events.filter((event) => event !== void 0);
+      for (const event of valid) this.chargeEvent(event);
       this.retryQueue = new FifoQueue([
-        ...events.filter((event) => event !== void 0),
+        ...valid,
         ...this.retryQueue.toArray()
       ]);
     }
@@ -291,6 +374,7 @@ class EventQueue {
     if (this.retryQueue.length > maxRetry) {
       const spilled = this.retryQueue.length - maxRetry;
       const spilledEvents = this.retryQueue.splice(maxRetry, spilled);
+      this.releaseEvents(spilledEvents);
       if (import_persistent_storage.persistentStorage.isInitialized) {
         import_persistent_storage.persistentStorage.persistBatch(spilledEvents);
       } else {
@@ -331,7 +415,8 @@ class EventQueue {
   shedLowerPriority(priority) {
     const tier = this.tiers[priority];
     if (tier.events.length > 0) {
-      tier.events.shift();
+      const removed = tier.events.shift();
+      if (removed) this.releaseEvent(removed);
       tier.droppedCount += 1;
       this.notifyDrop(`shed_${priority}`, 1);
       return true;
