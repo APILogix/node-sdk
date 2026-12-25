@@ -1,7 +1,8 @@
 import { Worker } from 'worker_threads';
 import { type CompressionAlgorithm } from '../utils/compression.js';
 import type { PrivacyConfig } from '../types/config.js';
-import type { WireParts } from './wire-snapshot.js';
+import type { EventMetadata } from '../types/event.js';
+import { type WireParts } from './wire-snapshot.js';
 export interface SerializeBatchOptions {
     readonly events: readonly unknown[];
     readonly route?: string | undefined;
@@ -10,6 +11,7 @@ export interface SerializeBatchOptions {
     readonly compression: CompressionAlgorithm;
     readonly maxPayloadBytes?: number | undefined;
     readonly resource?: Readonly<Record<string, unknown>> | undefined;
+    readonly canonicalMetadata?: Readonly<EventMetadata> | undefined;
 }
 export interface SerializeBatchResult {
     readonly buffer: Buffer;

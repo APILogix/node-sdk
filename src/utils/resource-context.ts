@@ -65,11 +65,36 @@ export function captureResourceOverrides(options: SDKInitOptions): ResourceConte
   return Object.freeze(attributes)
 }
 
-export function resolveResourceContext(detected: ResourceContext, overrides: ResourceContext, identity: SdkIdentityConfig): ResourceContext {
+export function resolveResourceContext(
+  detected: ResourceContext,
+  overrides: ResourceContext,
+  identity: SdkIdentityConfig,
+  application?: { readonly name?: string; readonly version?: string },
+): ResourceContext {
+  const explicitService = typeof overrides['service.name'] === 'string' && overrides['service.name']
+    ? overrides['service.name']
+    : typeof detected['service.name'] === 'string' && detected['service.name']
+      ? detected['service.name']
+      : undefined
+  const backendService = typeof identity.service === 'string' && identity.service.trim() && identity.service.trim() !== identity.projectId
+    ? identity.service.trim()
+    : undefined
+  const appName = typeof application?.name === 'string' && application.name.trim() && application.name.trim() !== 'unknown-application'
+    ? application.name.trim()
+    : undefined
+  const appVersion = typeof application?.version === 'string' && application.version.trim() && application.version.trim() !== '0.0.0-unknown'
+    ? application.version.trim()
+    : undefined
+  const resolvedService = explicitService ?? backendService ?? appName ?? 'unknown_service'
+
   return Object.freeze(sanitizeResourceAttributes({
-    'service.name': identity.service ?? identity.projectId, 'service.version': identity.release,
+    'service.name': resolvedService,
+    'service.version': identity.release,
+    ...(appName && appName !== resolvedService ? { 'application.name': appName } : {}),
+    ...(appVersion && appVersion !== identity.release ? { 'application.version': appVersion } : {}),
     'deployment.environment.name': identity.environment,
     ...detected, ...overrides,
+    ...(!explicitService ? { 'service.name': resolvedService } : {}),
     // Authentication/project identity and SDK identity cannot be supplied as custom labels.
     'telemetry.sdk.name': detected['telemetry.sdk.name'],
     'telemetry.sdk.version': detected['telemetry.sdk.version'],

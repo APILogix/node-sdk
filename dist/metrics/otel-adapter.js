@@ -88,7 +88,7 @@ class OtelMetricsManager {
             });
             const reader = options.otlp
                 ? load('./otlp-metric-reader.js').createOtlpMetricReader(options.otlp)
-                : (this.reader = new LynkTraceMetricReader({ percentiles }));
+                : (this.reader = new LynkTraceMetricReader({ percentiles, omitResource: true }));
             const meterProviderOptions = {
                 resource,
                 readers: [reader],

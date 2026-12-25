@@ -4,7 +4,7 @@ import { SecurityScrubber } from '../processors/security-scrubber.js';
 import { sanitizeEvent } from '../processors/sanitizer.js';
 import { safeJsonStringify } from '../utils/safe-json.js';
 import { sanitizeResourceAttributes } from '../utils/resource-context.js';
-import { encodeWire } from './wire-snapshot.js';
+import { compactEventForWire, encodeWire } from './wire-snapshot.js';
 let workerScrubber = null;
 let currentPrivacyConfigJson = '';
 function getOrCreateScrubber(config) {
@@ -30,7 +30,7 @@ if (parentPort) {
             process.exit(0);
             return;
         }
-        const { id, events, route, timestamp, privacyConfig, compression, maxPayloadBytes, resource } = message;
+        const { id, events, route, timestamp, privacyConfig, compression, maxPayloadBytes, resource, canonicalMetadata } = message;
         try {
             let encoded;
             if (message.type === 'prepared') {
@@ -47,9 +47,13 @@ if (parentPort) {
                         safeEvents = events.map(e => sanitizeEvent(e));
                     }
                 }
-                const payload = route
-                    ? { events: safeEvents, route, timestamp: timestamp ?? Date.now(), ...(resource ? { resource: sanitizeResourceAttributes(resource, workerScrubber) } : {}) }
+                const cleanResource = resource ? sanitizeResourceAttributes(resource, workerScrubber) : undefined;
+                const wireEvents = cleanResource && Array.isArray(safeEvents)
+                    ? safeEvents.map(e => compactEventForWire(e, cleanResource, canonicalMetadata))
                     : safeEvents;
+                const payload = route
+                    ? { events: wireEvents, route, timestamp: timestamp ?? Date.now(), ...(cleanResource ? { resource: cleanResource } : {}) }
+                    : wireEvents;
                 encoded = safeJsonStringify(payload);
             }
             const originalSize = Buffer.byteLength(encoded);

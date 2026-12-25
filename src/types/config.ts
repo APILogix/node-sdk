@@ -54,7 +54,7 @@ export type RawRemoteConfig = Record<string, unknown>
 
 export interface SdkIdentityConfig {
   readonly projectId: string
-  /** Backend-owned service identity. Falls back to projectId when omitted. */
+  /** Backend-owned service identity. When omitted, defaults to package.json name (never projectId). */
   readonly service?: string | undefined
   readonly environment: string
   readonly release: string

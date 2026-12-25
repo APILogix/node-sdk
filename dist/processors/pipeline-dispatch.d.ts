@@ -6,6 +6,7 @@ type Settings = {
     policy: SecurityScrubber;
     revision: number;
     metadata: NonNullable<PipelineBatch['config']>['metadata'];
+    envelopeResource?: Readonly<Record<string, unknown>> | undefined;
 };
 export declare function pipelineStats(): {
     pending: number;
@@ -19,6 +20,6 @@ export declare function warmPipelineWorker(policy: SecurityScrubber, metadata: S
 export declare function dispatchWire(input: {
     event: PipelineBatch['events'][number];
     labels?: object | undefined;
-}, metadata: Settings['metadata'], policy: SecurityScrubber, smallOwnedSpan?: boolean): Promise<WireFragment | undefined> | undefined;
+}, metadata: Settings['metadata'], policy: SecurityScrubber, smallOwnedSpan?: boolean, envelopeResource?: Readonly<Record<string, unknown>>): Promise<WireFragment | undefined> | undefined;
 export declare function dispatchPipeline(...args: Parameters<typeof dispatchWire>): Promise<string | undefined> | undefined;
 export {};

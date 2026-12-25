@@ -100,7 +100,7 @@ class OtelMetricsManager {
         "telemetry.sdk.language": "nodejs",
         ...customResources ?? {}
       });
-      const reader = options.otlp ? load("./otlp-metric-reader.js").createOtlpMetricReader(options.otlp) : this.reader = new LynkTraceMetricReader({ percentiles });
+      const reader = options.otlp ? load("./otlp-metric-reader.js").createOtlpMetricReader(options.otlp) : this.reader = new LynkTraceMetricReader({ percentiles, omitResource: true });
       const meterProviderOptions = {
         resource,
         readers: [reader],

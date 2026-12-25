@@ -4,10 +4,10 @@ import { type CompressionAlgorithm, compressGzip, compressBrotli, MIN_COMPRESSIO
 import { SecurityScrubber } from '../processors/security-scrubber.js'
 import { sanitizeEvent } from '../processors/sanitizer.js'
 import type { PrivacyConfig } from '../types/config.js'
-import type { SDKEvent } from '../types/event.js'
+import type { EventMetadata, SDKEvent } from '../types/event.js'
 import { safeJsonStringify } from '../utils/safe-json.js'
 import { sanitizeResourceAttributes } from '../utils/resource-context.js'
-import type { WireParts } from './wire-snapshot.js'
+import { compactEventForWire, type WireParts } from './wire-snapshot.js'
 
 export interface SerializeBatchOptions {
   readonly events: readonly unknown[]
@@ -17,6 +17,7 @@ export interface SerializeBatchOptions {
   readonly compression: CompressionAlgorithm
   readonly maxPayloadBytes?: number | undefined
   readonly resource?: Readonly<Record<string, unknown>> | undefined
+  readonly canonicalMetadata?: Readonly<EventMetadata> | undefined
 }
 
 export interface SerializeBatchResult {
@@ -253,6 +254,7 @@ export class SerializationPool {
       events: options.events, route: options.route, timestamp: options.timestamp,
       privacyConfig: options.privacyConfig, compression: options.compression,
       maxPayloadBytes: options.maxPayloadBytes, resource: options.resource,
+      ...(options.canonicalMetadata ? { canonicalMetadata: options.canonicalMetadata } : {}),
     }).catch((err) => {
       getLogger().debug('Worker serialization failed, falling back to main thread', { error: err })
       return this.fallbackSerializeBatch(options)
@@ -280,7 +282,7 @@ export class SerializationPool {
   }
 
   private async fallbackSerializeBatch(options: SerializeBatchOptions): Promise<SerializeBatchResult> {
-    const { events, route, timestamp, privacyConfig, compression, maxPayloadBytes, resource } = options
+    const { events, route, timestamp, privacyConfig, compression, maxPayloadBytes, resource, canonicalMetadata } = options
 
     let safeEvents = events
     if (Array.isArray(events)) {
@@ -291,9 +293,13 @@ export class SerializationPool {
         safeEvents = (events as SDKEvent[]).map(e => sanitizeEvent(e))
       }
     }
-    const payload = route
-      ? { events: safeEvents, route, timestamp: timestamp ?? Date.now(), ...(resource ? { resource: sanitizeResourceAttributes(resource) } : {}) }
+    const cleanResource = resource ? sanitizeResourceAttributes(resource) : undefined
+    const wireEvents = cleanResource && Array.isArray(safeEvents)
+      ? safeEvents.map(e => compactEventForWire(e, cleanResource, canonicalMetadata))
       : safeEvents
+    const payload = route
+      ? { events: wireEvents, route, timestamp: timestamp ?? Date.now(), ...(cleanResource ? { resource: cleanResource } : {}) }
+      : wireEvents
     const jsonStr = safeJsonStringify(payload)
     const buf = Buffer.from(jsonStr, 'utf8')
     const originalSize = buf.byteLength

@@ -622,7 +622,7 @@ async function processAdmitted(rawEvent: SDKEvent | Event, assignedEventId: stri
       const metadata = client.metadata
       const base = client.resource
       const work = dispatchWire({ event, labels: labels ? providerLabels(labels, activeScrubber) : undefined },
-        metadata, activeScrubber, capturedOwned && !!labels && smallSpanScope(event))
+        metadata, activeScrubber, capturedOwned && !!labels && smallSpanScope(event), base ?? undefined)
       if (work) {
         const json = await work
         if (KillswitchEngine.getInstance()?.isSDKDisabled() || client.getState() === 'disabled' || !client.initialized) return false
@@ -893,7 +893,7 @@ function routeProcessed(
     if (!activeScrubber) return false
     event = receiveWorkerEvent(event, activeScrubber, serialized)
   } else if (activeScrubber) {
-    rememberScrubbed(event, activeScrubber)
+    rememberScrubbed(event, activeScrubber, client.resource ?? undefined, client.metadata)
   }
   const transportRouter = TransportRouter.getInstance()
   if (!transportRouter || !transportRouter.send(event)) {

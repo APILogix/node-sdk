@@ -28,7 +28,7 @@ import { sanitizeResourceAttributes, type ResourceValue } from '../utils/resourc
 import { getProxyDispatcher, hasProxyForTarget } from '../utils/proxy.js'
 import { sendWithFallback } from './failover.js'
 import { sendNodeHttpRequest } from './node-http-client.js'
-import { encodeWire, prepareScrubbedBatch, restoreEvent } from './wire-snapshot.js'
+import { encodeWire, prepareScrubbedBatch, restoreEvent, compactEventForWire } from './wire-snapshot.js'
 import { SAFETY_CEILINGS } from '../constants/limits.js'
 
 const WORKER_SERIALIZATION_THRESHOLD_BYTES = 50 * 1024 // 50KB
@@ -677,9 +677,11 @@ export class BatchManager {
             compression: compressionAlgo,
             maxPayloadBytes: this.options.maxPayloadBytes,
             resource,
+            canonicalMetadata: client.metadata,
           })
         } else {
-          const safeBatch = scrubber ? scrubber.scrubBatch(events) : events.map(e => sanitizeEvent(e))
+          const scrubbedBatch = scrubber ? scrubber.scrubBatch(events) : events.map(e => sanitizeEvent(e))
+          const safeBatch = scrubbedBatch.map(e => compactEventForWire(e, resource, client.metadata))
           const payload = { events: safeBatch, route: this.options.route, timestamp: Date.now(), resource }
           const jsonStr = safeJsonStringify(payload)
           const rawBuf = Buffer.from(jsonStr, 'utf8')

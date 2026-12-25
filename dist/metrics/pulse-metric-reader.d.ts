@@ -42,8 +42,10 @@ export interface AggregatedHistogramPoint {
 export declare class LynkTraceMetricReader extends MetricReader {
     private totalCollected;
     private totalDropped;
+    private readonly omitResource;
     constructor(options?: {
         percentiles?: number[];
+        omitResource?: boolean;
     });
     protected onForceFlush(): Promise<void>;
     protected onShutdown(): Promise<void>;

@@ -5,6 +5,7 @@ export interface PipelineBatch {
     config?: {
         privacy: PrivacyConfig;
         metadata: EventMetadata;
+        envelopeResource?: Readonly<Record<string, unknown>> | undefined;
     } | undefined;
     events: SDKEvent[];
     labels?: (object | undefined)[] | undefined;

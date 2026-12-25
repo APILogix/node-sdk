@@ -3,10 +3,10 @@ import { gzipSync, brotliCompressSync, constants as zlibConstants } from 'zlib'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
 import { sanitizeEvent } from '../processors/sanitizer.js'
 import type { PrivacyConfig } from '../types/config.js'
-import type { SDKEvent } from '../types/event.js'
+import type { EventMetadata, SDKEvent } from '../types/event.js'
 import { safeJsonStringify } from '../utils/safe-json.js'
 import { sanitizeResourceAttributes } from '../utils/resource-context.js'
-import { encodeWire } from './wire-snapshot.js'
+import { compactEventForWire, encodeWire } from './wire-snapshot.js'
 
 let workerScrubber: SecurityScrubber | null = null
 let currentPrivacyConfigJson = ''
@@ -34,7 +34,7 @@ if (parentPort) {
       return
     }
 
-    const { id, events, route, timestamp, privacyConfig, compression, maxPayloadBytes, resource } = message
+    const { id, events, route, timestamp, privacyConfig, compression, maxPayloadBytes, resource, canonicalMetadata } = message
     try {
       let encoded: string | Buffer
       if (message.type === 'prepared') {
@@ -50,9 +50,13 @@ if (parentPort) {
           }
         }
 
-        const payload = route
-          ? { events: safeEvents, route, timestamp: timestamp ?? Date.now(), ...(resource ? { resource: sanitizeResourceAttributes(resource, workerScrubber) } : {}) }
+        const cleanResource = resource ? sanitizeResourceAttributes(resource, workerScrubber) : undefined
+        const wireEvents = cleanResource && Array.isArray(safeEvents)
+          ? safeEvents.map(e => compactEventForWire(e, cleanResource, canonicalMetadata as EventMetadata | undefined))
           : safeEvents
+        const payload = route
+          ? { events: wireEvents, route, timestamp: timestamp ?? Date.now(), ...(cleanResource ? { resource: cleanResource } : {}) }
+          : wireEvents
 
         encoded = safeJsonStringify(payload)
       }

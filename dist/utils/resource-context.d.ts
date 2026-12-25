@@ -6,5 +6,8 @@ export type ResourceContext = Readonly<Record<string, ResourceValue>>;
 export declare function sanitizeResourceAttributes(input: unknown, scrubber?: SecurityScrubber | null): Record<string, ResourceValue>;
 /** Capture explicit deployment labels once per initialization, not per event. */
 export declare function captureResourceOverrides(options: SDKInitOptions): ResourceContext;
-export declare function resolveResourceContext(detected: ResourceContext, overrides: ResourceContext, identity: SdkIdentityConfig): ResourceContext;
+export declare function resolveResourceContext(detected: ResourceContext, overrides: ResourceContext, identity: SdkIdentityConfig, application?: {
+    readonly name?: string;
+    readonly version?: string;
+}): ResourceContext;
 export declare function removeResourceAuthValue(resource: ResourceContext, apiKey: string): ResourceContext;

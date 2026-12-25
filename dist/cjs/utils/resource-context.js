@@ -86,13 +86,21 @@ function captureResourceOverrides(options) {
   }
   return Object.freeze(attributes);
 }
-function resolveResourceContext(detected, overrides, identity) {
+function resolveResourceContext(detected, overrides, identity, application) {
+  const explicitService = typeof overrides["service.name"] === "string" && overrides["service.name"] ? overrides["service.name"] : typeof detected["service.name"] === "string" && detected["service.name"] ? detected["service.name"] : void 0;
+  const backendService = typeof identity.service === "string" && identity.service.trim() && identity.service.trim() !== identity.projectId ? identity.service.trim() : void 0;
+  const appName = typeof application?.name === "string" && application.name.trim() && application.name.trim() !== "unknown-application" ? application.name.trim() : void 0;
+  const appVersion = typeof application?.version === "string" && application.version.trim() && application.version.trim() !== "0.0.0-unknown" ? application.version.trim() : void 0;
+  const resolvedService = explicitService ?? backendService ?? appName ?? "unknown_service";
   return Object.freeze(sanitizeResourceAttributes({
-    "service.name": identity.service ?? identity.projectId,
+    "service.name": resolvedService,
     "service.version": identity.release,
+    ...appName && appName !== resolvedService ? { "application.name": appName } : {},
+    ...appVersion && appVersion !== identity.release ? { "application.version": appVersion } : {},
     "deployment.environment.name": identity.environment,
     ...detected,
     ...overrides,
+    ...!explicitService ? { "service.name": resolvedService } : {},
     // Authentication/project identity and SDK identity cannot be supplied as custom labels.
     "telemetry.sdk.name": detected["telemetry.sdk.name"],
     "telemetry.sdk.version": detected["telemetry.sdk.version"],

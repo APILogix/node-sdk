@@ -12,6 +12,7 @@ const MAX_STRING_LENGTH = 8192
 const MAX_MESSAGE_LENGTH = 2048
 const MAX_OBJECT_DEPTH = 5
 const MAX_ARRAY_LENGTH = 100
+const MAX_HISTOGRAM_BUCKETS = 512
 const MAX_OBJECT_KEYS = 100
 const MAX_EVENT_FIELDS = 200
 const MAX_OBJECT_NODES = 2_000
@@ -52,7 +53,7 @@ const TYPE_NORMALIZED_FIELDS: Record<SDKEvent['type'], ReadonlySet<string>> = {
   error: new Set(['message', 'name', 'context']),
   request: new Set(['url', 'method', 'headers', 'query', 'body']),
   message: new Set(['message', 'context']),
-  metric: new Set(['metricName', 'tags']),
+  metric: new Set(['metricName', 'tags', 'buckets']),
   span: new Set(['name', 'attributes', 'events', 'links']),
   log: new Set(['message', 'args', 'attributes']),
   trace: new Set(['rootSpan']),
@@ -161,6 +162,9 @@ export function normalizeEvent(event: SDKEvent, metadata: EventMetadata): SDKEve
     case 'metric':
       base.metricName = truncateString(base.metricName, 256, budget)
       base.tags = base.tags ? truncateObject(base.tags, MAX_OBJECT_DEPTH, 0, undefined, budget) : undefined
+      if (base.buckets !== undefined) {
+        base.buckets = normalizeMetricBuckets(base.buckets)
+      }
       return base as unknown as SDKEvent
     case 'span': {
       base.name = truncateString(base.name, 256, budget)
@@ -352,84 +356,113 @@ function truncateObject(
     return '[circular]'
   }
   seen?.add(value)
-
-  if (Array.isArray(value)) {
-    const len = value.length
-    const limit = len > MAX_ARRAY_LENGTH ? MAX_ARRAY_LENGTH : len
-    const truncated = new Array(len > MAX_ARRAY_LENGTH ? limit + 1 : limit)
-    for (let i = 0; i < limit; i++) {
-      const item = value[i]
-      if (item !== null && typeof item === 'object' && !seen) {
-        seen = new WeakSet<object>()
-        seen.add(value)
-      }
-      truncated[i] = truncateObject(item, maxDepth, currentDepth + 1, seen, budget)
-    }
-    if (len > MAX_ARRAY_LENGTH) {
-      truncated[limit] = `[...${len - MAX_ARRAY_LENGTH} more items]`
-    }
-    return truncated
-  }
-
-  const result: Record<string, unknown> = {}
-  // V8 may materialize every numeric key before a for-in loop can break.
-  // Preserve the existing indexed shape without enumerating large views.
-  if (ArrayBuffer.isView(value) && 'length' in value && Number(value.length) > MAX_OBJECT_KEYS) {
-    const view = value as unknown as ArrayLike<unknown>
-    for (let i = 0; i < MAX_OBJECT_KEYS && budget.remainingNodes > 0; i++) {
-      if (!admitKey(String(i), budget)) break
-      const item = view[i]
-      if (item !== null && typeof item === 'object' && !seen) {
-        seen = new WeakSet<object>()
-        seen.add(value)
-      }
-      result[i] = truncateObject(item, maxDepth, currentDepth + 1, seen, budget)
-    }
-    result['__truncated'] = '[truncated]'
-    return result
-  }
-  let count = 0
-  let omitted = false
-  const record = value as Record<string, unknown>
-  const isNullProto = Object.getPrototypeOf(record) === null
-  for (const key in record) {
-    if (!isNullProto && !Object.prototype.hasOwnProperty.call(record, key)) continue
-    if (count >= MAX_OBJECT_KEYS || budget.remainingNodes <= 0) {
-      omitted = true
-      break
-    }
-    count++
-    // Defense-in-depth against prototype pollution from user-supplied keys.
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
-    if (!admitKey(key, budget)) { omitted = true; continue }
-    try {
-      const nested = record[key]
-      if (typeof nested === 'string') {
-        if (budget.remainingNodes <= 0) result[key] = '[truncated]'
-        else if (currentDepth + 1 >= maxDepth) { budget.remainingNodes--; result[key] = '[max depth]' }
-        else { budget.remainingNodes--; result[key] = truncateString(nested, MAX_STRING_LENGTH, budget) }
-      } else if (nested === null || typeof nested !== 'object') {
-        if (typeof nested === 'bigint' || typeof nested === 'function' || typeof nested === 'symbol') {
-          result[key] = truncateObject(nested, maxDepth, currentDepth + 1, seen, budget)
-        } else if (budget.remainingNodes <= 0) {
-          result[key] = '[truncated]'
-        } else {
-          budget.remainingNodes--
-          result[key] = currentDepth + 1 >= maxDepth ? '[max depth]' : nested
-        }
-      } else {
-        if (!seen) {
+  try {
+    if (Array.isArray(value)) {
+      const len = value.length
+      const limit = len > MAX_ARRAY_LENGTH ? MAX_ARRAY_LENGTH : len
+      const truncated = new Array(len > MAX_ARRAY_LENGTH ? limit + 1 : limit)
+      for (let i = 0; i < limit; i++) {
+        const item = value[i]
+        if (item !== null && typeof item === 'object' && !seen) {
           seen = new WeakSet<object>()
           seen.add(value)
         }
-        result[key] = truncateObject(nested, maxDepth, currentDepth + 1, seen, budget)
+        truncated[i] = truncateObject(item, maxDepth, currentDepth + 1, seen, budget)
       }
-    } catch {
-      result[key] = '[Unserializable]'
+      if (len > MAX_ARRAY_LENGTH) {
+        truncated[limit] = `[...${len - MAX_ARRAY_LENGTH} more items]`
+      }
+      return truncated
     }
+
+    const result: Record<string, unknown> = {}
+    // V8 may materialize every numeric key before a for-in loop can break.
+    // Preserve the existing indexed shape without enumerating large views.
+    if (ArrayBuffer.isView(value) && 'length' in value && Number(value.length) > MAX_OBJECT_KEYS) {
+      const view = value as unknown as ArrayLike<unknown>
+      for (let i = 0; i < MAX_OBJECT_KEYS && budget.remainingNodes > 0; i++) {
+        if (!admitKey(String(i), budget)) break
+        const item = view[i]
+        if (item !== null && typeof item === 'object' && !seen) {
+          seen = new WeakSet<object>()
+          seen.add(value)
+        }
+        result[i] = truncateObject(item, maxDepth, currentDepth + 1, seen, budget)
+      }
+      result['__truncated'] = '[truncated]'
+      return result
+    }
+    let count = 0
+    let omitted = false
+    const record = value as Record<string, unknown>
+    const isNullProto = Object.getPrototypeOf(record) === null
+    for (const key in record) {
+      if (!isNullProto && !Object.prototype.hasOwnProperty.call(record, key)) continue
+      if (count >= MAX_OBJECT_KEYS || budget.remainingNodes <= 0) {
+        omitted = true
+        break
+      }
+      count++
+      // Defense-in-depth against prototype pollution from user-supplied keys.
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+      if (!admitKey(key, budget)) { omitted = true; continue }
+      try {
+        const nested = record[key]
+        if (typeof nested === 'string') {
+          if (budget.remainingNodes <= 0) result[key] = '[truncated]'
+          else if (currentDepth + 1 >= maxDepth) { budget.remainingNodes--; result[key] = '[max depth]' }
+          else { budget.remainingNodes--; result[key] = truncateString(nested, MAX_STRING_LENGTH, budget) }
+        } else if (nested === null || typeof nested !== 'object') {
+          if (typeof nested === 'bigint' || typeof nested === 'function' || typeof nested === 'symbol') {
+            result[key] = truncateObject(nested, maxDepth, currentDepth + 1, seen, budget)
+          } else if (budget.remainingNodes <= 0) {
+            result[key] = '[truncated]'
+          } else {
+            budget.remainingNodes--
+            result[key] = currentDepth + 1 >= maxDepth ? '[max depth]' : nested
+          }
+        } else {
+          if (!seen) {
+            seen = new WeakSet<object>()
+            seen.add(value)
+          }
+          result[key] = truncateObject(nested, maxDepth, currentDepth + 1, seen, budget)
+        }
+      } catch {
+        result[key] = '[Unserializable]'
+      }
+    }
+    if (omitted) result['__truncated'] = '[truncated]'
+    return result
+  } finally {
+    seen?.delete(value)
   }
-  if (omitted) result['__truncated'] = '[truncated]'
-  return result
+}
+
+function normalizeFiniteNumberArray(raw: unknown): number[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const limit = Math.min(raw.length, MAX_HISTOGRAM_BUCKETS)
+  const out = new Array<number>()
+  for (let i = 0; i < limit; i++) {
+    const v = raw[i]
+    if (typeof v === 'number' && Number.isFinite(v)) out.push(v)
+  }
+  return out
+}
+
+function normalizeMetricBuckets(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const src = raw as Record<string, unknown>
+  const out: Record<string, unknown> = {}
+  for (const key of ['scale', 'offset', 'zeroCount', 'negativeOffset', 'zeroThreshold'] as const) {
+    const v = src[key]
+    if (typeof v === 'number' && Number.isFinite(v)) out[key] = v
+  }
+  for (const key of ['positiveCounts', 'negativeCounts', 'boundaries'] as const) {
+    const arr = normalizeFiniteNumberArray(src[key])
+    if (arr !== undefined) out[key] = arr
+  }
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 /** Create a bounded immutable-shape snapshot for long-lived scope values. */

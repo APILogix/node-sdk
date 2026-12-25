@@ -443,7 +443,8 @@ async function processAdmitted(rawEvent, assignedEventId, normalizedAtCapture, l
         { event, labels: labels ? providerLabels(labels, activeScrubber) : void 0 },
         metadata,
         activeScrubber,
-        capturedOwned && !!labels && smallSpanScope(event)
+        capturedOwned && !!labels && smallSpanScope(event),
+        base ?? void 0
       );
       if (work) {
         const json = await work;
@@ -681,7 +682,7 @@ function routeProcessed(event, activeScrubber, serialized, cachedPriority, prior
     if (!activeScrubber) return false;
     event = (0, import_wire_snapshot.receiveWorkerEvent)(event, activeScrubber, serialized);
   } else if (activeScrubber) {
-    (0, import_wire_snapshot.rememberScrubbed)(event, activeScrubber);
+    (0, import_wire_snapshot.rememberScrubbed)(event, activeScrubber, import_client.client.resource ?? void 0, import_client.client.metadata);
   }
   const transportRouter = import_transport_router.TransportRouter.getInstance();
   if (!transportRouter || !transportRouter.send(event)) {

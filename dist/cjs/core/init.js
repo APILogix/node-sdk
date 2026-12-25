@@ -605,7 +605,7 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start",
       if (active.killswitches.disableMetrics) return;
       fullMods.otelMetricsMod.otelMetrics.init(
         {
-          service: active.sdk.service ?? active.sdk.projectId,
+          service: import_client.client.metadata.serviceName ?? import_client.client.metadata.applicationName ?? "unknown_service",
           environment: import_client.client.metadata.environment,
           release: import_client.client.metadata.release
         },
@@ -657,7 +657,7 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start",
           const { createOtlpLogPipeline } = await import("../logs/otlp-log-processor.js");
           if (cancelled()) return;
           const baseAttrs = {
-            "service.name": active.sdk.service ?? active.sdk.projectId,
+            "service.name": import_client.client.metadata.serviceName ?? import_client.client.metadata.applicationName ?? "unknown_service",
             "service.version": import_client.client.metadata.release,
             "deployment.environment.name": import_client.client.metadata.environment
           };

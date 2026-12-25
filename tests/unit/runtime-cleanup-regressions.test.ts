@@ -322,7 +322,7 @@ it('P3 config normalization is live, strict, canonical and jittered before TTL e
   let manager = ConfigManager.getInstance()
   const normalized = manager.initialize({} as any, config)
   assert.equal(normalized.schemaVersion, 1)
-  assert.equal(normalized.sdk.service, normalized.sdk.projectId)
+  assert.equal(normalized.sdk.service, undefined)
   assert.match(normalized.meta.configHash!, /^sha256:[a-f0-9]{64}$/)
   assert.equal(Object.isFrozen(normalized), true)
   ConfigManager.reset()

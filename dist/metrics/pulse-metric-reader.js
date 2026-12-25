@@ -23,11 +23,12 @@ import { generateId } from '../utils/uuid.js';
 export class LynkTraceMetricReader extends MetricReader {
     totalCollected = 0;
     totalDropped = 0;
+    omitResource;
     constructor(options = {}) {
         super({
             aggregationTemporalitySelector: () => AggregationTemporality.DELTA,
         });
-        void options;
+        this.omitResource = options.omitResource === true;
     }
     async onForceFlush() {
         await this.collectAndExport();
@@ -43,7 +44,7 @@ export class LynkTraceMetricReader extends MetricReader {
             const result = await this.collect();
             if (!result)
                 return;
-            const rawResource = result.resourceMetrics.resource?.attributes;
+            const rawResource = this.omitResource ? undefined : result.resourceMetrics.resource?.attributes;
             const metricResource = rawResource
                 ? sanitizeResourceAttributes(rawResource)
                 : undefined;
@@ -204,7 +205,7 @@ export class LynkTraceMetricReader extends MetricReader {
             tags: point.labels,
             temporality: point.temporality,
             isMonotonic: point.isMonotonic,
-            resource: point.resource,
+            ...(point.resource ? { resource: point.resource } : {}),
             count: point.count,
             sum: point.sum,
             min: point.min,

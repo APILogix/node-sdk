@@ -454,13 +454,13 @@ describe('ConfigValidator Unit Test Suite', () => {
       assert.equal(Object.isFrozen(circular), true)
     })
 
-    it('normalizeRemoteConfig sets service identity and canonical hash if omitted', () => {
+    it('normalizeRemoteConfig leaves sdk.service unset and computes canonical hash if omitted', () => {
       const base = cloneConfig()
       delete base.sdk.service
       delete base.meta.configHash
 
       const normalized = normalizeRemoteConfig(base)
-      assert.equal(normalized.sdk.service, base.sdk.projectId)
+      assert.equal(normalized.sdk.service, undefined)
       assert.ok(normalized.meta.configHash?.startsWith('sha256:'))
       assert.equal(Object.isFrozen(normalized), true)
     })

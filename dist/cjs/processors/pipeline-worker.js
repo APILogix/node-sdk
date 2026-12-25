@@ -17,19 +17,26 @@ module.exports = __toCommonJS(pipeline_worker_exports);
 var import_node_worker_threads = require("node:worker_threads");
 var import_normalizer = require("./normalizer.js");
 var import_security_scrubber = require("./security-scrubber.js");
+var import_wire_snapshot = require("../transport/wire-snapshot.js");
 let current;
 const encoder = new TextEncoder();
 const replies = import_node_worker_threads.workerData?.replies ?? import_node_worker_threads.parentPort;
 import_node_worker_threads.parentPort?.on("message", ({ id, config, events, labels, sharedLabel }) => {
-  if (config) current = { policy: import_security_scrubber.SecurityScrubber.createIsolated(config.privacy), metadata: config.metadata };
+  if (config) {
+    current = {
+      policy: import_security_scrubber.SecurityScrubber.createIsolated(config.privacy),
+      metadata: config.metadata,
+      envelopeResource: config.envelopeResource
+    };
+  }
   if (!current) throw new Error("Missing pipeline worker configuration");
-  const { policy, metadata } = current;
+  const { policy, metadata, envelopeResource } = current;
   const results = events.map((event, index) => {
     try {
       const clean = policy.scrub((0, import_normalizer.normalizeEvent)(event, metadata));
       const resource = sharedLabel ?? labels?.[index];
       if (resource) Object.assign(clean, { resource });
-      return JSON.stringify(clean);
+      return JSON.stringify(envelopeResource ? (0, import_wire_snapshot.compactEventForWire)(clean, envelopeResource, metadata) : clean);
     } catch {
       return null;
     }

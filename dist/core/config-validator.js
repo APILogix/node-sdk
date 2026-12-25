@@ -123,7 +123,7 @@ export function normalizeRemoteConfig(payload) {
         schemaVersion: clone.schemaVersion ?? REMOTE_CONFIG_SCHEMA_VERSION,
         sdk: {
             ...clone.sdk,
-            service: clone.sdk.service ?? clone.sdk.projectId,
+            ...(clone.sdk.service !== undefined ? { service: clone.sdk.service } : {}),
             ...(configRevision !== undefined ? { configRevision } : {}),
         },
         meta: {

@@ -558,7 +558,7 @@ export async function activateSDK(
       if (active.killswitches.disableMetrics) return
       fullMods.otelMetricsMod.otelMetrics.init(
         {
-          service: active.sdk.service ?? active.sdk.projectId,
+          service: client.metadata.serviceName ?? client.metadata.applicationName ?? 'unknown_service',
           environment: client.metadata.environment,
           release: client.metadata.release,
         },
@@ -612,7 +612,7 @@ export async function activateSDK(
           const { createOtlpLogPipeline } = await import('../logs/otlp-log-processor.js')
           if (cancelled()) return
           const baseAttrs: Record<string, string | number | boolean> = {
-            'service.name': active.sdk.service ?? active.sdk.projectId,
+            'service.name': client.metadata.serviceName ?? client.metadata.applicationName ?? 'unknown_service',
             'service.version': client.metadata.release,
             'deployment.environment.name': client.metadata.environment,
           }

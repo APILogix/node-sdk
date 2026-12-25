@@ -577,10 +577,12 @@ class BatchManager {
             privacyConfig: scrubber?.getPrivacyConfig(),
             compression: compressionAlgo,
             maxPayloadBytes: this.options.maxPayloadBytes,
-            resource
+            resource,
+            canonicalMetadata: import_client.client.metadata
           });
         } else {
-          const safeBatch = scrubber ? scrubber.scrubBatch(events) : events.map((e) => (0, import_sanitizer.sanitizeEvent)(e));
+          const scrubbedBatch = scrubber ? scrubber.scrubBatch(events) : events.map((e) => (0, import_sanitizer.sanitizeEvent)(e));
+          const safeBatch = scrubbedBatch.map((e) => (0, import_wire_snapshot.compactEventForWire)(e, resource, import_client.client.metadata));
           const payload = { events: safeBatch, route: this.options.route, timestamp: Date.now(), resource };
           const jsonStr = (0, import_safe_json.safeJsonStringify)(payload);
           const rawBuf = Buffer.from(jsonStr, "utf8");

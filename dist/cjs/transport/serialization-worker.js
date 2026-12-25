@@ -29,7 +29,7 @@ if (import_worker_threads.parentPort) {
       process.exit(0);
       return;
     }
-    const { id, events, route, timestamp, privacyConfig, compression, maxPayloadBytes, resource } = message;
+    const { id, events, route, timestamp, privacyConfig, compression, maxPayloadBytes, resource, canonicalMetadata } = message;
     try {
       let encoded;
       if (message.type === "prepared") {
@@ -44,7 +44,9 @@ if (import_worker_threads.parentPort) {
             safeEvents = events.map((e) => (0, import_sanitizer.sanitizeEvent)(e));
           }
         }
-        const payload = route ? { events: safeEvents, route, timestamp: timestamp ?? Date.now(), ...resource ? { resource: (0, import_resource_context.sanitizeResourceAttributes)(resource, workerScrubber) } : {} } : safeEvents;
+        const cleanResource = resource ? (0, import_resource_context.sanitizeResourceAttributes)(resource, workerScrubber) : void 0;
+        const wireEvents = cleanResource && Array.isArray(safeEvents) ? safeEvents.map((e) => (0, import_wire_snapshot.compactEventForWire)(e, cleanResource, canonicalMetadata)) : safeEvents;
+        const payload = route ? { events: wireEvents, route, timestamp: timestamp ?? Date.now(), ...cleanResource ? { resource: cleanResource } : {} } : wireEvents;
         encoded = (0, import_safe_json.safeJsonStringify)(payload);
       }
       const originalSize = Buffer.byteLength(encoded);

@@ -216,7 +216,7 @@ describe('Simplified Remote Configuration (v3.2.0)', () => {
     const normalized = normalizeRemoteConfig(PROPOSED_REMOTE_CONFIG)
     assert.equal(normalized.schemaVersion, 1)
     assert.equal(normalized.sdk.projectId, '1eebfd8f-555d-4cac-92de-df802a3a138e')
-    assert.equal(normalized.sdk.service, '1eebfd8f-555d-4cac-92de-df802a3a138e')
+    assert.equal(normalized.sdk.service, undefined)
     assert.equal(normalized.sdk.configRevision, 1)
     assert.equal(normalized.meta.configRevision, 1)
     assert.equal(normalized.instrumentation, true)

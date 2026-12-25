@@ -164,7 +164,7 @@ function send(group) {
     if (scheduled)
         clearTimeout(scheduled);
     scheduled = undefined;
-    const { policy, revision, metadata, events, labels, sharedLabel, callbacks } = group;
+    const { policy, revision, metadata, envelopeResource, events, labels, sharedLabel, callbacks } = group;
     if (policy.policyRevision !== revision)
         return finish(group);
     const id = ++sequence;
@@ -177,7 +177,9 @@ function send(group) {
         worker ??= start();
         worker.ref();
         const config = sent?.policy === policy && sent.revision === revision && sent.metadata === metadata &&
-            Object.isFrozen(metadata) ? undefined : { privacy: policy.getPrivacyConfig(), metadata };
+            sent.envelopeResource === envelopeResource && Object.isFrozen(metadata)
+            ? undefined
+            : { privacy: policy.getPrivacyConfig(), metadata, ...(envelopeResource ? { envelopeResource } : {}) };
         const message = labels
             ? { id, config, events, labels }
             : sharedLabel
@@ -185,7 +187,7 @@ function send(group) {
                 : { id, config, events };
         worker.postMessage(message);
         if (config)
-            sent = { policy, revision, metadata };
+            sent = { policy, revision, metadata, envelopeResource };
     }
     catch {
         if (!worker)
@@ -195,7 +197,7 @@ function send(group) {
 }
 // Leave capacity for ordinary admission and fall back locally under pressure.
 // The caller retains the bounded input until the job has settled.
-export function dispatchWire(input, metadata, policy, smallOwnedSpan = false) {
+export function dispatchWire(input, metadata, policy, smallOwnedSpan = false, envelopeResource) {
     if (pending >= 256 && (!queued || pending - reserved >= MAX_GENERAL_JOBS))
         collectReadyBatch();
     // Standalone span bursts otherwise consume every dispatch slot before the
@@ -207,10 +209,10 @@ export function dispatchWire(input, metadata, policy, smallOwnedSpan = false) {
         return;
     }
     if (queued && (queued.policy !== policy || queued.revision !== policy.policyRevision ||
-        queued.metadata !== metadata))
+        queued.metadata !== metadata || queued.envelopeResource !== envelopeResource))
         send(queued);
     if (!queued) {
-        const group = { policy, revision: policy.policyRevision, metadata, events: [], labels: undefined, sharedLabel: undefined, hasLabels: false, callbacks: [], reserved: 0 };
+        const group = { policy, revision: policy.policyRevision, metadata, envelopeResource, events: [], labels: undefined, sharedLabel: undefined, hasLabels: false, callbacks: [], reserved: 0 };
         queued = group;
         scheduled = setTimeout(() => send(group), COALESCE_MS);
     }

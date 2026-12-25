@@ -159,7 +159,13 @@ class SDKClient {
    * package.json, environment variables, or any other fallback.
    */
   applyRemoteIdentity(config: Readonly<RemoteConfigResponse>): void {
-    this.resourceValue = removeResourceAuthValue(resolveResourceContext(this.detectedResource, this.localResource, config.sdk), this.apiKeyValue ?? '')
+    this.resourceValue = removeResourceAuthValue(
+      resolveResourceContext(this.detectedResource, this.localResource, config.sdk, {
+        name: this.metadataValue.applicationName,
+        version: this.metadataValue.applicationVersion,
+      }),
+      this.apiKeyValue ?? '',
+    )
     const resource = this.resourceValue
     const stringValue = (key: string): string | undefined => typeof resource[key] === 'string' ? resource[key] as string : undefined
     const { region: _region, cloudProvider: _provider, serviceName: _service, serviceVersion: _version, ...previous } = this.metadataValue

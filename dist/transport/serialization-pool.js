@@ -5,6 +5,7 @@ import { SecurityScrubber } from '../processors/security-scrubber.js';
 import { sanitizeEvent } from '../processors/sanitizer.js';
 import { safeJsonStringify } from '../utils/safe-json.js';
 import { sanitizeResourceAttributes } from '../utils/resource-context.js';
+import { compactEventForWire } from './wire-snapshot.js';
 const MAX_PENDING_REQUESTS = 64;
 export class SerializationPool {
     poolSize;
@@ -224,6 +225,7 @@ export class SerializationPool {
             events: options.events, route: options.route, timestamp: options.timestamp,
             privacyConfig: options.privacyConfig, compression: options.compression,
             maxPayloadBytes: options.maxPayloadBytes, resource: options.resource,
+            ...(options.canonicalMetadata ? { canonicalMetadata: options.canonicalMetadata } : {}),
         }).catch((err) => {
             getLogger().debug('Worker serialization failed, falling back to main thread', { error: err });
             return this.fallbackSerializeBatch(options);
@@ -249,7 +251,7 @@ export class SerializationPool {
         });
     }
     async fallbackSerializeBatch(options) {
-        const { events, route, timestamp, privacyConfig, compression, maxPayloadBytes, resource } = options;
+        const { events, route, timestamp, privacyConfig, compression, maxPayloadBytes, resource, canonicalMetadata } = options;
         let safeEvents = events;
         if (Array.isArray(events)) {
             const scrubber = SecurityScrubber.getInstance() ?? (privacyConfig ? SecurityScrubber.initialize(privacyConfig) : null);
@@ -260,9 +262,13 @@ export class SerializationPool {
                 safeEvents = events.map(e => sanitizeEvent(e));
             }
         }
-        const payload = route
-            ? { events: safeEvents, route, timestamp: timestamp ?? Date.now(), ...(resource ? { resource: sanitizeResourceAttributes(resource) } : {}) }
+        const cleanResource = resource ? sanitizeResourceAttributes(resource) : undefined;
+        const wireEvents = cleanResource && Array.isArray(safeEvents)
+            ? safeEvents.map(e => compactEventForWire(e, cleanResource, canonicalMetadata))
             : safeEvents;
+        const payload = route
+            ? { events: wireEvents, route, timestamp: timestamp ?? Date.now(), ...(cleanResource ? { resource: cleanResource } : {}) }
+            : wireEvents;
         const jsonStr = safeJsonStringify(payload);
         const buf = Buffer.from(jsonStr, 'utf8');
         const originalSize = buf.byteLength;

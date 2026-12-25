@@ -68,6 +68,7 @@ import { loadShedder } from '../transport/load-shedder.js'
 import type { ResourceAttributes } from '../utils/resource-detector.js'
 import { sanitizeResourceAttributes } from '../utils/resource-context.js'
 import { ConfigManager } from '../core/config-manager.js'
+import { client } from '../core/client.js'
 import { SamplingEngine } from '../core/sampling-engine.js'
 import { SecurityScrubber } from '../processors/security-scrubber.js'
 import { EntitlementGate } from '../core/entitlement-gate.js'
@@ -227,7 +228,9 @@ function exportStandalone(span: ReadableSpan, event: Record<string, unknown>, is
     try {
         if (isLate) getTraceAggregator().recordLateSpanEmitted()
         event.eventId = generateId()
-        event.resource = spanLabels(span)
+        if (span.resource && span.resource !== sdkResource) {
+            event.resource = spanLabels(span)
+        }
         processFinishedSpan(event, isLate)
     } finally {
         exportingStandalone = false
@@ -235,18 +238,22 @@ function exportStandalone(span: ReadableSpan, event: Record<string, unknown>, is
 }
 
 let cachedSpanSnapshot: ReturnType<typeof createSpanSnapshot> | undefined
+function resolvedSpanService(sdk: SdkIdentityConfig): string {
+    return client.metadata.serviceName ?? (sdk.service && sdk.service !== sdk.projectId ? sdk.service : undefined) ?? client.metadata.applicationName ?? 'unknown_service'
+}
 function spanSnapshot(sdk: SdkIdentityConfig): object {
     const cached = cachedSpanSnapshot
+    const svc = resolvedSpanService(sdk)
     if (cached && cached.projectId === sdk.projectId && cached.environment === sdk.environment &&
-        cached.applicationName === (sdk.service ?? sdk.projectId) && cached.release === sdk.release) return cached
-    return cachedSpanSnapshot = createSpanSnapshot(sdk)
+        cached.applicationName === svc && cached.release === sdk.release) return cached
+    return cachedSpanSnapshot = createSpanSnapshot(sdk, svc)
 }
 
-function createSpanSnapshot(sdk: SdkIdentityConfig) {
+function createSpanSnapshot(sdk: SdkIdentityConfig, service = resolvedSpanService(sdk)) {
     return Object.freeze({
         sdkName: SDK_NAME,
         sdkVersion: SDK_VERSION,
-        applicationName: sdk.service ?? sdk.projectId,
+        applicationName: service,
         applicationVersion: sdk.release,
         projectId: sdk.projectId,
         environment: sdk.environment,
@@ -369,7 +376,7 @@ function spanToEvent(span: ReadableSpan, ctx: ReturnType<ReadableSpan['spanConte
         status: statusLabel,
         statusMessage: status.message,
         attributes: filteredAttrs,
-        resource: isSampled ? undefined : spanLabels(span),
+        ...(isSampled || !span.resource || span.resource === sdkResource ? {} : { resource: spanLabels(span) }),
         isSampled,
         traceFlags: ctx.traceFlags,
         events: span.events.length === 0 ? EMPTY_SPAN_ITEMS : span.events.map(e => ({
@@ -472,7 +479,9 @@ class FlatSpanProcessor implements SpanProcessor {
             const end = hrTimeToMs(span.endTime)
             const event = spanToEvent(span, ctx, start, end, true)
             event.eventId = generateId()
-            event.resource = spanLabels(span)
+            if (span.resource && span.resource !== sdkResource) {
+                event.resource = spanLabels(span)
+            }
             processFinishedSpan(event, true)
         } catch (err) {
             getLogger().debug('FlatSpanProcessor.onEnd failed', { error: err })
@@ -562,8 +571,9 @@ export function initTracer(config: Readonly<RemoteConfigResponse>, customResourc
             return
         }
         // Build resource descriptor
+        const resolvedService = resolvedSpanService(config.sdk)
         const resource = resourceFromAttributes({
-            [ATTR_SERVICE_NAME]: config.sdk.service ?? config.sdk.projectId,
+            [ATTR_SERVICE_NAME]: resolvedService,
             [ATTR_SERVICE_VERSION]: config.sdk.release,
             [ATTR_DEPLOYMENT_ENVIRONMENT_NAME]: config.sdk.environment,
             'host.name': os.hostname(),
@@ -633,7 +643,7 @@ export function initTracer(config: Readonly<RemoteConfigResponse>, customResourc
         if (localTailSampling) getTraceAggregator().start()
 
         logger.debug('OpenTelemetry tracer initialized', {
-            service: config.sdk.service ?? config.sdk.projectId,
+            service: resolvedService,
             environment: config.sdk.environment,
             release: config.sdk.release,
         })

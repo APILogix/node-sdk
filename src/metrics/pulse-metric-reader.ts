@@ -60,12 +60,13 @@ export interface AggregatedHistogramPoint {
 export class LynkTraceMetricReader extends MetricReader {
   private totalCollected = 0
   private totalDropped = 0
+  private readonly omitResource: boolean
 
-  constructor(options: { percentiles?: number[] } = {}) {
+  constructor(options: { percentiles?: number[]; omitResource?: boolean } = {}) {
     super({
       aggregationTemporalitySelector: () => AggregationTemporality.DELTA,
     })
-    void options
+    this.omitResource = options.omitResource === true
   }
 
   protected async onForceFlush(): Promise<void> {
@@ -84,7 +85,7 @@ export class LynkTraceMetricReader extends MetricReader {
       const result = await this.collect()
       if (!result) return
 
-      const rawResource = result.resourceMetrics.resource?.attributes
+      const rawResource = this.omitResource ? undefined : result.resourceMetrics.resource?.attributes
       const metricResource = rawResource
         ? sanitizeResourceAttributes(rawResource)
         : undefined
@@ -260,7 +261,7 @@ export class LynkTraceMetricReader extends MetricReader {
       tags: point.labels,
       temporality: point.temporality,
       isMonotonic: point.isMonotonic,
-      resource: point.resource,
+      ...(point.resource ? { resource: point.resource } : {}),
       count: point.count,
       sum: point.sum,
       min: point.min,

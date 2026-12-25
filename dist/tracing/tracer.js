@@ -33,6 +33,7 @@ import { costGovernor } from '../utils/cost-governor.js';
 import { loadShedder } from '../transport/load-shedder.js';
 import { sanitizeResourceAttributes } from '../utils/resource-context.js';
 import { ConfigManager } from '../core/config-manager.js';
+import { client } from '../core/client.js';
 import { SamplingEngine } from '../core/sampling-engine.js';
 import { SecurityScrubber } from '../processors/security-scrubber.js';
 import { EntitlementGate } from '../core/entitlement-gate.js';
@@ -178,7 +179,9 @@ function exportStandalone(span, event, isLate = false) {
         if (isLate)
             getTraceAggregator().recordLateSpanEmitted();
         event.eventId = generateId();
-        event.resource = spanLabels(span);
+        if (span.resource && span.resource !== sdkResource) {
+            event.resource = spanLabels(span);
+        }
         processFinishedSpan(event, isLate);
     }
     finally {
@@ -186,18 +189,22 @@ function exportStandalone(span, event, isLate = false) {
     }
 }
 let cachedSpanSnapshot;
+function resolvedSpanService(sdk) {
+    return client.metadata.serviceName ?? (sdk.service && sdk.service !== sdk.projectId ? sdk.service : undefined) ?? client.metadata.applicationName ?? 'unknown_service';
+}
 function spanSnapshot(sdk) {
     const cached = cachedSpanSnapshot;
+    const svc = resolvedSpanService(sdk);
     if (cached && cached.projectId === sdk.projectId && cached.environment === sdk.environment &&
-        cached.applicationName === (sdk.service ?? sdk.projectId) && cached.release === sdk.release)
+        cached.applicationName === svc && cached.release === sdk.release)
         return cached;
-    return cachedSpanSnapshot = createSpanSnapshot(sdk);
+    return cachedSpanSnapshot = createSpanSnapshot(sdk, svc);
 }
-function createSpanSnapshot(sdk) {
+function createSpanSnapshot(sdk, service = resolvedSpanService(sdk)) {
     return Object.freeze({
         sdkName: SDK_NAME,
         sdkVersion: SDK_VERSION,
-        applicationName: sdk.service ?? sdk.projectId,
+        applicationName: service,
         applicationVersion: sdk.release,
         projectId: sdk.projectId,
         environment: sdk.environment,
@@ -328,7 +335,7 @@ function spanToEvent(span, ctx, startTimeMs, endTimeMs, skipDurationTracker = fa
         status: statusLabel,
         statusMessage: status.message,
         attributes: filteredAttrs,
-        resource: isSampled ? undefined : spanLabels(span),
+        ...(isSampled || !span.resource || span.resource === sdkResource ? {} : { resource: spanLabels(span) }),
         isSampled,
         traceFlags: ctx.traceFlags,
         events: span.events.length === 0 ? EMPTY_SPAN_ITEMS : span.events.map(e => ({
@@ -428,7 +435,9 @@ class FlatSpanProcessor {
             const end = hrTimeToMs(span.endTime);
             const event = spanToEvent(span, ctx, start, end, true);
             event.eventId = generateId();
-            event.resource = spanLabels(span);
+            if (span.resource && span.resource !== sdkResource) {
+                event.resource = spanLabels(span);
+            }
             processFinishedSpan(event, true);
         }
         catch (err) {
@@ -508,8 +517,9 @@ export function initTracer(config, customResources, tailSampling = true, otlpTra
             return;
         }
         // Build resource descriptor
+        const resolvedService = resolvedSpanService(config.sdk);
         const resource = resourceFromAttributes({
-            [ATTR_SERVICE_NAME]: config.sdk.service ?? config.sdk.projectId,
+            [ATTR_SERVICE_NAME]: resolvedService,
             [ATTR_SERVICE_VERSION]: config.sdk.release,
             [ATTR_DEPLOYMENT_ENVIRONMENT_NAME]: config.sdk.environment,
             'host.name': os.hostname(),
@@ -571,7 +581,7 @@ export function initTracer(config, customResources, tailSampling = true, otlpTra
         if (localTailSampling)
             getTraceAggregator().start();
         logger.debug('OpenTelemetry tracer initialized', {
-            service: config.sdk.service ?? config.sdk.projectId,
+            service: resolvedService,
             environment: config.sdk.environment,
             release: config.sdk.release,
         });

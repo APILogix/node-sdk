@@ -167,7 +167,7 @@ function send(group) {
   queued = void 0;
   if (scheduled) clearTimeout(scheduled);
   scheduled = void 0;
-  const { policy, revision, metadata, events, labels, sharedLabel, callbacks } = group;
+  const { policy, revision, metadata, envelopeResource, events, labels, sharedLabel, callbacks } = group;
   if (policy.policyRevision !== revision) return finish(group);
   const id = ++sequence;
   const timer = setTimeout(() => {
@@ -178,25 +178,25 @@ function send(group) {
   try {
     worker ??= start();
     worker.ref();
-    const config = sent?.policy === policy && sent.revision === revision && sent.metadata === metadata && Object.isFrozen(metadata) ? void 0 : { privacy: policy.getPrivacyConfig(), metadata };
+    const config = sent?.policy === policy && sent.revision === revision && sent.metadata === metadata && sent.envelopeResource === envelopeResource && Object.isFrozen(metadata) ? void 0 : { privacy: policy.getPrivacyConfig(), metadata, ...envelopeResource ? { envelopeResource } : {} };
     const message = labels ? { id, config, events, labels } : sharedLabel ? { id, config, events, sharedLabel } : { id, config, events };
     worker.postMessage(message);
-    if (config) sent = { policy, revision, metadata };
+    if (config) sent = { policy, revision, metadata, envelopeResource };
   } catch {
     if (!worker) retryAt = Date.now() + 3e4;
     settle(id);
   }
 }
-function dispatchWire(input, metadata, policy, smallOwnedSpan = false) {
+function dispatchWire(input, metadata, policy, smallOwnedSpan = false, envelopeResource) {
   if (pending >= 256 && (!queued || pending - reserved >= MAX_GENERAL_JOBS)) collectReadyBatch();
   const useReserve = smallOwnedSpan && input.event.type === "span" && reserved < MAX_SMALL_SPANS;
   if (!useReserve && pending - reserved >= MAX_GENERAL_JOBS || Date.now() < retryAt) {
     local++;
     return;
   }
-  if (queued && (queued.policy !== policy || queued.revision !== policy.policyRevision || queued.metadata !== metadata)) send(queued);
+  if (queued && (queued.policy !== policy || queued.revision !== policy.policyRevision || queued.metadata !== metadata || queued.envelopeResource !== envelopeResource)) send(queued);
   if (!queued) {
-    const group2 = { policy, revision: policy.policyRevision, metadata, events: [], labels: void 0, sharedLabel: void 0, hasLabels: false, callbacks: [], reserved: 0 };
+    const group2 = { policy, revision: policy.policyRevision, metadata, envelopeResource, events: [], labels: void 0, sharedLabel: void 0, hasLabels: false, callbacks: [], reserved: 0 };
     queued = group2;
     scheduled = setTimeout(() => send(group2), COALESCE_MS);
   }

@@ -51,11 +51,88 @@ export function restoreEvent(event) {
     }
     return event;
 }
-export function rememberScrubbed(event, policy) {
+export function canCompactEnvelope(envelopeResource) {
+    return Boolean(envelopeResource &&
+        (typeof envelopeResource['service.name'] === 'string' || typeof envelopeResource['telemetry.sdk.name'] === 'string'));
+}
+function resourceCoveredByEnvelope(evResource, envelopeResource) {
+    if (!evResource || typeof evResource !== 'object' || Array.isArray(evResource))
+        return false;
+    const rec = evResource;
+    const keys = Object.keys(rec);
+    if (keys.length === 0)
+        return true;
+    for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (rec[k] !== envelopeResource[k])
+            return false;
+    }
+    return true;
+}
+function metadataCoveredByEnvelope(event, envelopeResource, canonicalMetadata) {
+    const rawMeta = event['metadata'];
+    if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta))
+        return false;
+    const meta = rawMeta;
+    if (canonicalMetadata && rawMeta !== canonicalMetadata) {
+        for (const k of Object.keys(meta)) {
+            if (meta[k] !== canonicalMetadata[k])
+                return false;
+        }
+    }
+    const hasExplicitEnv = typeof event['environment'] === 'string' && event['environment'].length > 0;
+    if (!hasExplicitEnv && meta['environment'] !== envelopeResource['deployment.environment.name'])
+        return false;
+    if (meta['serviceName'] !== undefined && meta['serviceName'] !== envelopeResource['service.name'])
+        return false;
+    if (meta['release'] !== undefined && meta['release'] !== envelopeResource['service.version'])
+        return false;
+    if (meta['serverName'] && meta['serverName'] !== envelopeResource['host.name'])
+        return false;
+    if (meta['sdkName'] !== undefined && meta['sdkName'] !== envelopeResource['telemetry.sdk.name'])
+        return false;
+    if (meta['sdkVersion'] !== undefined && meta['sdkVersion'] !== envelopeResource['telemetry.sdk.version'])
+        return false;
+    const appName = meta['applicationName'];
+    if (typeof appName === 'string' && appName && appName !== 'unknown-application' &&
+        appName !== envelopeResource['application.name'] && appName !== envelopeResource['service.name'])
+        return false;
+    const appVersion = meta['applicationVersion'];
+    if (typeof appVersion === 'string' && appVersion && appVersion !== '0.0.0-unknown' &&
+        appVersion !== envelopeResource['application.version'] && appVersion !== envelopeResource['service.version'])
+        return false;
+    if (meta['region'] && meta['region'] !== envelopeResource['cloud.region'])
+        return false;
+    if (meta['cloudProvider'] && meta['cloudProvider'] !== envelopeResource['cloud.provider'])
+        return false;
+    return true;
+}
+/**
+ * Strip per-event `metadata` and `resource` fields that are already carried
+ * losslessly by the batch envelope `resource`, keeping true per-event overrides.
+ * Never mutates the input event object.
+ */
+export function compactEventForWire(event, envelopeResource, canonicalMetadata) {
+    if (!event || typeof event !== 'object' || !canCompactEnvelope(envelopeResource))
+        return event;
+    const rec = event;
+    const dropMeta = 'metadata' in rec && metadataCoveredByEnvelope(rec, envelopeResource, canonicalMetadata);
+    const dropResource = 'resource' in rec && resourceCoveredByEnvelope(rec['resource'], envelopeResource);
+    if (!dropMeta && !dropResource)
+        return event;
+    const out = { ...rec };
+    if (dropMeta)
+        delete out['metadata'];
+    if (dropResource)
+        delete out['resource'];
+    return out;
+}
+export function rememberScrubbed(event, policy, envelopeResource, canonicalMetadata) {
     if (event.type !== 'request' && event.type !== 'trace' && event.type !== 'span')
         return;
     try {
-        const json = JSON.stringify(event);
+        const wire = compactEventForWire(event, envelopeResource, canonicalMetadata);
+        const json = JSON.stringify(wire);
         if (json && json.length <= MAX_SNAPSHOT_CHARS)
             snapshots.set(event, { policy, revision: policy.policyRevision, json });
     }

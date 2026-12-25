@@ -5,7 +5,12 @@ import type { SecurityScrubber } from './security-scrubber.js'
 import type { WireFragment } from '../transport/wire-snapshot.js'
 
 type Finish = (value?: WireFragment) => void
-type Settings = { policy: SecurityScrubber; revision: number; metadata: NonNullable<PipelineBatch['config']>['metadata'] }
+type Settings = {
+  policy: SecurityScrubber
+  revision: number
+  metadata: NonNullable<PipelineBatch['config']>['metadata']
+  envelopeResource?: Readonly<Record<string, unknown>> | undefined
+}
 type Waiters = { callbacks: Finish[]; reserved: number }
 type Group = Settings & Pick<PipelineBatch, 'events' | 'labels' | 'sharedLabel'> & Waiters & { hasLabels: boolean }
 const inflight = new Map<number, Waiters & { timer: NodeJS.Timeout }>()
@@ -164,7 +169,7 @@ function send(group: Group) {
   queued = undefined
   if (scheduled) clearTimeout(scheduled)
   scheduled = undefined
-  const { policy, revision, metadata, events, labels, sharedLabel, callbacks } = group
+  const { policy, revision, metadata, envelopeResource, events, labels, sharedLabel, callbacks } = group
   if (policy.policyRevision !== revision) return finish(group)
   const id = ++sequence
   const timer = setTimeout(() => {
@@ -176,14 +181,16 @@ function send(group: Group) {
     worker ??= start()
     worker.ref()
     const config = sent?.policy === policy && sent.revision === revision && sent.metadata === metadata &&
-      Object.isFrozen(metadata) ? undefined : { privacy: policy.getPrivacyConfig(), metadata }
+      sent.envelopeResource === envelopeResource && Object.isFrozen(metadata)
+      ? undefined
+      : { privacy: policy.getPrivacyConfig(), metadata, ...(envelopeResource ? { envelopeResource } : {}) }
     const message: PipelineBatch = labels
       ? { id, config, events, labels }
       : sharedLabel
         ? { id, config, events, sharedLabel }
         : { id, config, events }
     worker.postMessage(message)
-    if (config) sent = { policy, revision, metadata }
+    if (config) sent = { policy, revision, metadata, envelopeResource }
   } catch {
     if (!worker) retryAt = Date.now() + 30000
     settle(id)
@@ -192,8 +199,13 @@ function send(group: Group) {
 
 // Leave capacity for ordinary admission and fall back locally under pressure.
 // The caller retains the bounded input until the job has settled.
-export function dispatchWire(input: { event: PipelineBatch['events'][number]; labels?: object | undefined }, metadata: Settings['metadata'],
-  policy: SecurityScrubber, smallOwnedSpan = false): Promise<WireFragment | undefined> | undefined {
+export function dispatchWire(
+  input: { event: PipelineBatch['events'][number]; labels?: object | undefined },
+  metadata: Settings['metadata'],
+  policy: SecurityScrubber,
+  smallOwnedSpan = false,
+  envelopeResource?: Readonly<Record<string, unknown>>,
+): Promise<WireFragment | undefined> | undefined {
   if (pending >= 256 && (!queued || pending - reserved >= MAX_GENERAL_JOBS)) collectReadyBatch()
   // Standalone span bursts otherwise consume every dispatch slot before the
   // corresponding requests and trace trees arrive. Keep the original limit
@@ -204,9 +216,9 @@ export function dispatchWire(input: { event: PipelineBatch['events'][number]; la
     return
   }
   if (queued && (queued.policy !== policy || queued.revision !== policy.policyRevision ||
-    queued.metadata !== metadata)) send(queued)
+    queued.metadata !== metadata || queued.envelopeResource !== envelopeResource)) send(queued)
   if (!queued) {
-    const group: Group = { policy, revision: policy.policyRevision, metadata, events: [], labels: undefined, sharedLabel: undefined, hasLabels: false, callbacks: [], reserved: 0 }
+    const group: Group = { policy, revision: policy.policyRevision, metadata, envelopeResource, events: [], labels: undefined, sharedLabel: undefined, hasLabels: false, callbacks: [], reserved: 0 }
     queued = group
     scheduled = setTimeout(() => send(group), COALESCE_MS)
   }

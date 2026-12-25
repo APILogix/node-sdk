@@ -38,6 +38,7 @@ const MAX_STRING_LENGTH = 8192;
 const MAX_MESSAGE_LENGTH = 2048;
 const MAX_OBJECT_DEPTH = 5;
 const MAX_ARRAY_LENGTH = 100;
+const MAX_HISTOGRAM_BUCKETS = 512;
 const MAX_OBJECT_KEYS = 100;
 const MAX_EVENT_FIELDS = 200;
 const MAX_OBJECT_NODES = 2e3;
@@ -70,7 +71,7 @@ const TYPE_NORMALIZED_FIELDS = {
   error: /* @__PURE__ */ new Set(["message", "name", "context"]),
   request: /* @__PURE__ */ new Set(["url", "method", "headers", "query", "body"]),
   message: /* @__PURE__ */ new Set(["message", "context"]),
-  metric: /* @__PURE__ */ new Set(["metricName", "tags"]),
+  metric: /* @__PURE__ */ new Set(["metricName", "tags", "buckets"]),
   span: /* @__PURE__ */ new Set(["name", "attributes", "events", "links"]),
   log: /* @__PURE__ */ new Set(["message", "args", "attributes"]),
   trace: /* @__PURE__ */ new Set(["rootSpan"]),
@@ -146,6 +147,9 @@ function normalizeEvent(event, metadata) {
     case "metric":
       base.metricName = truncateString(base.metricName, 256, budget);
       base.tags = base.tags ? truncateObject(base.tags, MAX_OBJECT_DEPTH, 0, void 0, budget) : void 0;
+      if (base.buckets !== void 0) {
+        base.buckets = normalizeMetricBuckets(base.buckets);
+      }
       return base;
     case "span": {
       base.name = truncateString(base.name, 256, budget);
@@ -304,87 +308,115 @@ function truncateObject(value, maxDepth, currentDepth = 0, seen = void 0, budget
     return "[circular]";
   }
   seen?.add(value);
-  if (Array.isArray(value)) {
-    const len = value.length;
-    const limit = len > MAX_ARRAY_LENGTH ? MAX_ARRAY_LENGTH : len;
-    const truncated = new Array(len > MAX_ARRAY_LENGTH ? limit + 1 : limit);
-    for (let i = 0; i < limit; i++) {
-      const item = value[i];
-      if (item !== null && typeof item === "object" && !seen) {
-        seen = /* @__PURE__ */ new WeakSet();
-        seen.add(value);
-      }
-      truncated[i] = truncateObject(item, maxDepth, currentDepth + 1, seen, budget);
-    }
-    if (len > MAX_ARRAY_LENGTH) {
-      truncated[limit] = `[...${len - MAX_ARRAY_LENGTH} more items]`;
-    }
-    return truncated;
-  }
-  const result = {};
-  if (ArrayBuffer.isView(value) && "length" in value && Number(value.length) > MAX_OBJECT_KEYS) {
-    const view = value;
-    for (let i = 0; i < MAX_OBJECT_KEYS && budget.remainingNodes > 0; i++) {
-      if (!admitKey(String(i), budget)) break;
-      const item = view[i];
-      if (item !== null && typeof item === "object" && !seen) {
-        seen = /* @__PURE__ */ new WeakSet();
-        seen.add(value);
-      }
-      result[i] = truncateObject(item, maxDepth, currentDepth + 1, seen, budget);
-    }
-    result["__truncated"] = "[truncated]";
-    return result;
-  }
-  let count = 0;
-  let omitted = false;
-  const record = value;
-  const isNullProto = Object.getPrototypeOf(record) === null;
-  for (const key in record) {
-    if (!isNullProto && !Object.prototype.hasOwnProperty.call(record, key)) continue;
-    if (count >= MAX_OBJECT_KEYS || budget.remainingNodes <= 0) {
-      omitted = true;
-      break;
-    }
-    count++;
-    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
-    if (!admitKey(key, budget)) {
-      omitted = true;
-      continue;
-    }
-    try {
-      const nested = record[key];
-      if (typeof nested === "string") {
-        if (budget.remainingNodes <= 0) result[key] = "[truncated]";
-        else if (currentDepth + 1 >= maxDepth) {
-          budget.remainingNodes--;
-          result[key] = "[max depth]";
-        } else {
-          budget.remainingNodes--;
-          result[key] = truncateString(nested, MAX_STRING_LENGTH, budget);
-        }
-      } else if (nested === null || typeof nested !== "object") {
-        if (typeof nested === "bigint" || typeof nested === "function" || typeof nested === "symbol") {
-          result[key] = truncateObject(nested, maxDepth, currentDepth + 1, seen, budget);
-        } else if (budget.remainingNodes <= 0) {
-          result[key] = "[truncated]";
-        } else {
-          budget.remainingNodes--;
-          result[key] = currentDepth + 1 >= maxDepth ? "[max depth]" : nested;
-        }
-      } else {
-        if (!seen) {
+  try {
+    if (Array.isArray(value)) {
+      const len = value.length;
+      const limit = len > MAX_ARRAY_LENGTH ? MAX_ARRAY_LENGTH : len;
+      const truncated = new Array(len > MAX_ARRAY_LENGTH ? limit + 1 : limit);
+      for (let i = 0; i < limit; i++) {
+        const item = value[i];
+        if (item !== null && typeof item === "object" && !seen) {
           seen = /* @__PURE__ */ new WeakSet();
           seen.add(value);
         }
-        result[key] = truncateObject(nested, maxDepth, currentDepth + 1, seen, budget);
+        truncated[i] = truncateObject(item, maxDepth, currentDepth + 1, seen, budget);
       }
-    } catch {
-      result[key] = "[Unserializable]";
+      if (len > MAX_ARRAY_LENGTH) {
+        truncated[limit] = `[...${len - MAX_ARRAY_LENGTH} more items]`;
+      }
+      return truncated;
     }
+    const result = {};
+    if (ArrayBuffer.isView(value) && "length" in value && Number(value.length) > MAX_OBJECT_KEYS) {
+      const view = value;
+      for (let i = 0; i < MAX_OBJECT_KEYS && budget.remainingNodes > 0; i++) {
+        if (!admitKey(String(i), budget)) break;
+        const item = view[i];
+        if (item !== null && typeof item === "object" && !seen) {
+          seen = /* @__PURE__ */ new WeakSet();
+          seen.add(value);
+        }
+        result[i] = truncateObject(item, maxDepth, currentDepth + 1, seen, budget);
+      }
+      result["__truncated"] = "[truncated]";
+      return result;
+    }
+    let count = 0;
+    let omitted = false;
+    const record = value;
+    const isNullProto = Object.getPrototypeOf(record) === null;
+    for (const key in record) {
+      if (!isNullProto && !Object.prototype.hasOwnProperty.call(record, key)) continue;
+      if (count >= MAX_OBJECT_KEYS || budget.remainingNodes <= 0) {
+        omitted = true;
+        break;
+      }
+      count++;
+      if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+      if (!admitKey(key, budget)) {
+        omitted = true;
+        continue;
+      }
+      try {
+        const nested = record[key];
+        if (typeof nested === "string") {
+          if (budget.remainingNodes <= 0) result[key] = "[truncated]";
+          else if (currentDepth + 1 >= maxDepth) {
+            budget.remainingNodes--;
+            result[key] = "[max depth]";
+          } else {
+            budget.remainingNodes--;
+            result[key] = truncateString(nested, MAX_STRING_LENGTH, budget);
+          }
+        } else if (nested === null || typeof nested !== "object") {
+          if (typeof nested === "bigint" || typeof nested === "function" || typeof nested === "symbol") {
+            result[key] = truncateObject(nested, maxDepth, currentDepth + 1, seen, budget);
+          } else if (budget.remainingNodes <= 0) {
+            result[key] = "[truncated]";
+          } else {
+            budget.remainingNodes--;
+            result[key] = currentDepth + 1 >= maxDepth ? "[max depth]" : nested;
+          }
+        } else {
+          if (!seen) {
+            seen = /* @__PURE__ */ new WeakSet();
+            seen.add(value);
+          }
+          result[key] = truncateObject(nested, maxDepth, currentDepth + 1, seen, budget);
+        }
+      } catch {
+        result[key] = "[Unserializable]";
+      }
+    }
+    if (omitted) result["__truncated"] = "[truncated]";
+    return result;
+  } finally {
+    seen?.delete(value);
   }
-  if (omitted) result["__truncated"] = "[truncated]";
-  return result;
+}
+function normalizeFiniteNumberArray(raw) {
+  if (!Array.isArray(raw)) return void 0;
+  const limit = Math.min(raw.length, MAX_HISTOGRAM_BUCKETS);
+  const out = new Array();
+  for (let i = 0; i < limit; i++) {
+    const v = raw[i];
+    if (typeof v === "number" && Number.isFinite(v)) out.push(v);
+  }
+  return out;
+}
+function normalizeMetricBuckets(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const src = raw;
+  const out = {};
+  for (const key of ["scale", "offset", "zeroCount", "negativeOffset", "zeroThreshold"]) {
+    const v = src[key];
+    if (typeof v === "number" && Number.isFinite(v)) out[key] = v;
+  }
+  for (const key of ["positiveCounts", "negativeCounts", "boundaries"]) {
+    const arr = normalizeFiniteNumberArray(src[key]);
+    if (arr !== void 0) out[key] = arr;
+  }
+  return Object.keys(out).length > 0 ? out : void 0;
 }
 function normalizeContextValue(value, maxTotalStringChars = MAX_TOTAL_STRING_CHARS, maxNodes = MAX_OBJECT_NODES) {
   return truncateObject(value, MAX_OBJECT_DEPTH, 0, void 0, createBudget(maxNodes, maxTotalStringChars));
