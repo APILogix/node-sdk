@@ -40,7 +40,7 @@ interface SequencedEvent {
 
 export const MAX_BUFFERED_BYTES_PER_ROUTE = 16 * 1024 * 1024
 const MAX_SINGLE_EVENT_BUFFER_BYTES = 1024 * 1024
-const EVENT_SIZE_ESTIMATE_NODE_LIMIT = 2_000
+const EVENT_SIZE_ESTIMATE_NODE_LIMIT = 4_000
 const INITIAL_RING_CAP = 64
 
 /** O(1) amortized circular ring buffer that grows lazily up to maxCap. */
@@ -457,18 +457,18 @@ export function estimateWireBytes(event: SDKEvent): number {
     seen.add(value)
     if (Array.isArray(value)) {
       bytes += 2
-      const limit = Math.min(value.length, event.type === 'trace' ? 10_000 : 100)
-      if (value.length > limit) bytes += MAX_SINGLE_EVENT_BUFFER_BYTES
+      const limit = Math.min(value.length, event.type === 'trace' ? 10_000 : 1_000)
       for (let i = 0; i < limit; i++) stack.push(value[i])
+      if (value.length > limit) bytes += (value.length - limit) * 8
       continue
     }
     bytes += 2
     let keyCount = 0
     for (const key in value as Record<string, unknown>) {
       if (!Object.prototype.hasOwnProperty.call(value, key)) continue
-      if (keyCount >= 100) {
-        bytes += MAX_SINGLE_EVENT_BUFFER_BYTES
-        break
+      if (keyCount >= 500) {
+        bytes += key.length + 12
+        continue
       }
       keyCount++
       bytes += key.length + 4
@@ -531,9 +531,8 @@ function measureEvent(event: SDKEvent): number {
     }
 
     if (Array.isArray(value)) {
-      const limit = Math.min(value.length, event.type === 'trace' ? 10_000 : 100)
-      bytes += 24 + limit * 8
-      if (value.length > limit) bytes += MAX_SINGLE_EVENT_BUFFER_BYTES
+      const limit = Math.min(value.length, event.type === 'trace' ? 10_000 : 1_000)
+      bytes += 24 + value.length * 8
       for (let index = 0; index < limit; index++) stack.push(value[index])
       continue
     }
@@ -541,9 +540,9 @@ function measureEvent(event: SDKEvent): number {
     let keyCount = 0
     for (const key in value as Record<string, unknown>) {
       if (!Object.prototype.hasOwnProperty.call(value, key)) continue
-      if (keyCount >= 100) {
-        bytes += MAX_SINGLE_EVENT_BUFFER_BYTES
-        break
+      if (keyCount >= 500) {
+        bytes += key.length * 2 + 16
+        continue
       }
       keyCount++
       bytes += key.length * 2 + 16
@@ -555,7 +554,7 @@ function measureEvent(event: SDKEvent): number {
     }
   }
 
-  if (stack.length > 0 || visited >= nodeLimit) {
+  if (bytes > MAX_SINGLE_EVENT_BUFFER_BYTES) {
     return MAX_SINGLE_EVENT_BUFFER_BYTES + 1
   }
   return Math.ceil(bytes)

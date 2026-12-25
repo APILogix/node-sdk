@@ -95,4 +95,73 @@ describe('TransportEventQueue critical retention', () => {
     ])
     assert.equal(drops[0]?.eventId, 'normal-3')
   })
+
+  it('accepts a 160-bucket exponential histogram metric without event_too_large', () => {
+    const drops: QueueDropInfo[] = []
+    const q = new TransportEventQueue({
+      route: 'metrics',
+      maxSize: 10,
+      criticalReserve: 0,
+      priority: 'normal',
+      overflowStrategy: 'drop_oldest',
+      onDrop: drop => drops.push(drop),
+    })
+    const histogram = {
+      type: 'metric',
+      eventId: 'hist-160',
+      metricName: 'http.server.duration',
+      metricType: 'histogram',
+      value: 1,
+      timestamp: 1,
+      buckets: {
+        positiveOffset: 0,
+        positiveCounts: Array.from({ length: 160 }, (_, i) => i),
+      },
+    } as unknown as SDKEvent
+    assert.equal(q.enqueue(histogram), true)
+    assert.equal(drops.length, 0)
+  })
+
+  it('accepts a log with 101+ array items without event_too_large', () => {
+    const drops: QueueDropInfo[] = []
+    const q = new TransportEventQueue({
+      route: 'logs',
+      maxSize: 10,
+      criticalReserve: 0,
+      priority: 'normal',
+      overflowStrategy: 'drop_oldest',
+      onDrop: drop => drops.push(drop),
+    })
+    const logEvent = {
+      type: 'log',
+      eventId: 'log-120-items',
+      level: 'info',
+      message: 'array test',
+      timestamp: 1,
+      attributes: { items: Array.from({ length: 120 }, (_, i) => `item-${i}`) },
+    } as unknown as SDKEvent
+    assert.equal(q.enqueue(logEvent), true)
+    assert.equal(drops.length, 0)
+  })
+
+  it('still rejects a genuinely >1 MiB event as event_too_large with early exit', () => {
+    const drops: QueueDropInfo[] = []
+    const q = new TransportEventQueue({
+      route: 'logs',
+      maxSize: 10,
+      criticalReserve: 0,
+      priority: 'normal',
+      overflowStrategy: 'drop_oldest',
+      onDrop: drop => drops.push(drop),
+    })
+    const huge = {
+      type: 'log',
+      eventId: 'log-huge',
+      level: 'info',
+      message: 'x'.repeat(1_200_000),
+      timestamp: 1,
+    } as unknown as SDKEvent
+    assert.equal(q.enqueue(huge), false)
+    assert.equal(drops[0]?.reason, 'event_too_large')
+  })
 })
