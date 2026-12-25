@@ -1079,6 +1079,7 @@ async function enterDormantState(_error?: unknown, options?: SDKInitOptions): Pr
   const recoveryOptions = options ?? client.options
   if (recoveryOptions && !isSDKShuttingDown() && client.getState() === 'recovering') {
     BackgroundRecoveryWorker.start(recoveryOptions, {
+      initialSlowBackoff: Boolean(decision.slowBackoff),
       activateFn: async (response) => {
         const recoveryRemoteClient = new RemoteConfigClient({
           apiKey: recoveryOptions.apiKey,

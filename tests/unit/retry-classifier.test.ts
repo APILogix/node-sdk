@@ -37,22 +37,35 @@ describe('Central Retry Classifier', () => {
     }
   })
 
-  it('classifies 404 not found and 400 bad request as permanent failures', () => {
-    for (const status of [400, 404]) {
-      const err = new SDKError('Client error', 'HTTP_ERROR', { statusCode: status })
-      assert.equal(isRetryableError(err), false, `HTTP ${status} must not be retryable`)
-      assert.equal(isPermanentError(err), true)
-    }
+  it('classifies 400 bad request as permanent failure and 404 not found as slow-backoff retryable', () => {
+    const badReq = new SDKError('Bad request', 'HTTP_ERROR', { statusCode: 400 })
+    assert.equal(isRetryableError(badReq), false)
+    assert.equal(isPermanentError(badReq), true)
+
+    const notFound = new SDKError('Not found', 'HTTP_ERROR', { statusCode: 404 })
+    const decision = classifyError(notFound)
+    assert.equal(decision.retryable, true)
+    assert.equal(decision.permanent, false)
+    assert.equal(decision.slowBackoff, true)
   })
 
-  it('classifies invalid JSON as permanent failure', () => {
+  it('classifies non-transient invalid JSON as slow-backoff retryable', () => {
     const jsonErr = new SDKError('Response was not valid JSON', 'INVALID_JSON')
-    assert.equal(isRetryableError(jsonErr), false)
-    assert.equal(isPermanentError(jsonErr), true)
+    const decision = classifyError(jsonErr)
+    assert.equal(decision.retryable, true)
+    assert.equal(decision.permanent, false)
+    assert.equal(decision.slowBackoff, true)
   })
 
-  it('classifies schema and config validation errors as permanent failures', () => {
-    for (const code of ['INVALID_INIT_RESPONSE', 'INVALID_REMOTE_CONFIG', 'INVALID_INIT_OPTIONS', 'SDK_API_KEY_MISSING']) {
+  it('classifies remote config/init validation errors as slow-backoff retryable and option/key errors as permanent', () => {
+    for (const code of ['INVALID_INIT_RESPONSE', 'INVALID_REMOTE_CONFIG']) {
+      const err = new SDKError('Validation error', code as any)
+      const decision = classifyError(err)
+      assert.equal(decision.retryable, true)
+      assert.equal(decision.permanent, false)
+      assert.equal(decision.slowBackoff, true)
+    }
+    for (const code of ['INVALID_INIT_OPTIONS', 'INVALID_API_KEY', 'SDK_API_KEY_MISSING']) {
       const err = new SDKError('Validation error', code as any)
       assert.equal(isRetryableError(err), false)
       assert.equal(isPermanentError(err), true)

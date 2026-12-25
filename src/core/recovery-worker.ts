@@ -11,6 +11,9 @@ import { eventQueue } from '../transport/queue.js'
 export interface RecoveryWorkerOptions {
   readonly baseDelayMs?: number | undefined
   readonly maxDelayMs?: number | undefined
+  readonly slowBaseDelayMs?: number | undefined
+  readonly slowMaxDelayMs?: number | undefined
+  readonly initialSlowBackoff?: boolean | undefined
   readonly activateFn?: ((response: InitResponse) => Promise<void>) | undefined
 }
 
@@ -32,6 +35,8 @@ export function getDefaultBaseDelayMs(): number {
 }
 
 const DEFAULT_MAX_DELAY_MS = 300_000 // 5 minutes
+export const DEFAULT_SLOW_BASE_DELAY_MS = 60_000 // 1 minute
+export const DEFAULT_SLOW_MAX_DELAY_MS = 600_000 // 10 minutes
 
 export class BackgroundRecoveryWorker {
   private static activeInstance: BackgroundRecoveryWorker | null = null
@@ -39,6 +44,9 @@ export class BackgroundRecoveryWorker {
   private readonly options: SDKInitOptions
   private readonly baseDelayMs: number
   private readonly maxDelayMs: number
+  private readonly slowBaseDelayMs: number
+  private readonly slowMaxDelayMs: number
+  private readonly initialSlowBackoff: boolean
   private readonly activateFn?: ((response: InitResponse) => Promise<void>) | undefined
   private readonly abortController = new AbortController()
 
@@ -51,6 +59,9 @@ export class BackgroundRecoveryWorker {
     this.options = options
     this.baseDelayMs = workerOptions?.baseDelayMs ?? getDefaultBaseDelayMs()
     this.maxDelayMs = workerOptions?.maxDelayMs ?? DEFAULT_MAX_DELAY_MS
+    this.slowBaseDelayMs = workerOptions?.slowBaseDelayMs ?? DEFAULT_SLOW_BASE_DELAY_MS
+    this.slowMaxDelayMs = workerOptions?.slowMaxDelayMs ?? DEFAULT_SLOW_MAX_DELAY_MS
+    this.initialSlowBackoff = workerOptions?.initialSlowBackoff === true
     this.activateFn = workerOptions?.activateFn
   }
 
@@ -94,7 +105,7 @@ export class BackgroundRecoveryWorker {
     const logger = getLogger()
     logger.debug('SDK entering background recovery mode.')
 
-    this.scheduleNextAttempt()
+    this.scheduleNextAttempt(undefined, this.initialSlowBackoff)
   }
 
   stop(): void {
@@ -113,23 +124,25 @@ export class BackgroundRecoveryWorker {
     }
   }
 
-  private scheduleNextAttempt(retryAfterMs?: number): void {
+  private scheduleNextAttempt(retryAfterMs?: number, slowBackoff = false): void {
     if (this.stopped || isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped') {
       this.stop()
       return
     }
 
+    const base = slowBackoff ? this.slowBaseDelayMs : this.baseDelayMs
+    const max = slowBackoff ? this.slowMaxDelayMs : this.maxDelayMs
     let delayMs: number
     if (typeof retryAfterMs === 'number' && retryAfterMs > 0) {
-      delayMs = Math.min(this.maxDelayMs, retryAfterMs)
+      delayMs = Math.min(max, retryAfterMs)
     } else {
       const exponential = Math.min(
-        this.maxDelayMs,
-        this.baseDelayMs * Math.pow(2, this.attempt),
+        max,
+        base * Math.pow(2, this.attempt),
       )
       // Full jitter: [0.5, 1.5) multiplier
       const jitter = 0.5 + Math.random()
-      delayMs = Math.round(Math.min(this.maxDelayMs, exponential * jitter))
+      delayMs = Math.round(Math.min(max, exponential * jitter))
     }
 
     this.timer = setTimeout(() => {
@@ -213,8 +226,8 @@ export class BackgroundRecoveryWorker {
         return
       }
 
-      // Schedule next attempt with backoff
-      this.scheduleNextAttempt(decision.retryAfterMs)
+      // Schedule next attempt with backoff (slow backoff for 404 / invalid config / invalid JSON)
+      this.scheduleNextAttempt(decision.retryAfterMs, decision.slowBackoff === true)
     } finally {
       client.clearPendingIdentity()
     }

@@ -17,11 +17,13 @@ export function classifyError(error) {
             if (typeof status === 'number' && (status >= 500 || status === 408 || status === 425 || status === 429)) {
                 return { retryable: true, permanent: false, reason: `http_${status}_transient_invalid_json` };
             }
-            return { retryable: false, permanent: true, reason: 'invalid_json' };
+            return { retryable: true, permanent: false, slowBackoff: true, reason: 'invalid_json' };
         }
         if (error.code === 'INVALID_INIT_RESPONSE' ||
-            error.code === 'INVALID_REMOTE_CONFIG' ||
-            error.code === 'INVALID_INIT_OPTIONS' ||
+            error.code === 'INVALID_REMOTE_CONFIG') {
+            return { retryable: true, permanent: false, slowBackoff: true, reason: error.code.toLowerCase() };
+        }
+        if (error.code === 'INVALID_INIT_OPTIONS' ||
             error.code === 'INVALID_API_KEY' ||
             error.code === 'SDK_API_KEY_MISSING' ||
             error.code === 'SDK_ALREADY_INITIALIZED' ||
@@ -38,7 +40,7 @@ export function classifyError(error) {
                     return { retryable: false, permanent: true, reason: `http_${status}_auth_forbidden`, retryAfterMs };
                 }
                 if (status === 404) {
-                    return { retryable: false, permanent: true, reason: 'http_404_not_found', retryAfterMs };
+                    return { retryable: true, permanent: false, slowBackoff: true, reason: 'http_404_not_found', retryAfterMs };
                 }
                 if (status === 400) {
                     return { retryable: false, permanent: true, reason: 'http_400_bad_request', retryAfterMs };
@@ -66,4 +68,7 @@ export function isRetryableError(error) {
 }
 export function isPermanentError(error) {
     return classifyError(error).permanent;
+}
+export function isSlowBackoffError(error) {
+    return classifyError(error).slowBackoff === true;
 }

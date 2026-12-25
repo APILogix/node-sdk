@@ -6,7 +6,7 @@ import { SDKError, toError } from './errors.js'
 import { validateApiKey } from './api-key.js'
 import { hmacSha256, sha256 } from '../utils/hash.js'
 import { getLogger } from '../utils/logger.js'
-import { isRetryableError } from './retry-classifier.js'
+import { classifyError } from './retry-classifier.js'
 import { getProxyDispatcher, hasProxyForTarget } from '../utils/proxy.js'
 import { nodeHttpFetch } from '../transport/node-http-client.js'
 import { sendWithFallback, validFallback } from '../transport/failover.js'
@@ -176,7 +176,8 @@ export class RemoteConfigClient {
         return await this.post('/v1/init', attemptTimeoutMs, undefined, signal)
       } catch (error) {
         lastError = error
-        if (signal?.aborted || attempt === this.initRetries || !isRetryableError(error)) throw error
+        const decision = classifyError(error)
+        if (signal?.aborted || attempt === this.initRetries || !decision.retryable || decision.slowBackoff) throw error
 
         const afterAttemptMs = this.initTimeoutMs - (Date.now() - startedAt)
         if (afterAttemptMs <= 1) break

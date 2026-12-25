@@ -5,6 +5,8 @@ export interface RetryDecision {
   readonly permanent: boolean
   readonly reason: string
   readonly retryAfterMs?: number | undefined
+  /** True for errors (HTTP 404, invalid JSON/config) that should retry only with slow background backoff. */
+  readonly slowBackoff?: boolean | undefined
 }
 
 /**
@@ -27,12 +29,17 @@ export function classifyError(error: unknown): RetryDecision {
       if (typeof status === 'number' && (status >= 500 || status === 408 || status === 425 || status === 429)) {
         return { retryable: true, permanent: false, reason: `http_${status}_transient_invalid_json` }
       }
-      return { retryable: false, permanent: true, reason: 'invalid_json' }
+      return { retryable: true, permanent: false, slowBackoff: true, reason: 'invalid_json' }
     }
 
     if (
       error.code === 'INVALID_INIT_RESPONSE' ||
-      error.code === 'INVALID_REMOTE_CONFIG' ||
+      error.code === 'INVALID_REMOTE_CONFIG'
+    ) {
+      return { retryable: true, permanent: false, slowBackoff: true, reason: error.code.toLowerCase() }
+    }
+
+    if (
       error.code === 'INVALID_INIT_OPTIONS' ||
       error.code === 'INVALID_API_KEY' ||
       error.code === 'SDK_API_KEY_MISSING' ||
@@ -53,7 +60,7 @@ export function classifyError(error: unknown): RetryDecision {
           return { retryable: false, permanent: true, reason: `http_${status}_auth_forbidden`, retryAfterMs }
         }
         if (status === 404) {
-          return { retryable: false, permanent: true, reason: 'http_404_not_found', retryAfterMs }
+          return { retryable: true, permanent: false, slowBackoff: true, reason: 'http_404_not_found', retryAfterMs }
         }
         if (status === 400) {
           return { retryable: false, permanent: true, reason: 'http_400_bad_request', retryAfterMs }
@@ -86,4 +93,8 @@ export function isRetryableError(error: unknown): boolean {
 
 export function isPermanentError(error: unknown): boolean {
   return classifyError(error).permanent
+}
+
+export function isSlowBackoffError(error: unknown): boolean {
+  return classifyError(error).slowBackoff === true
 }

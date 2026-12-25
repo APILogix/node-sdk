@@ -3,6 +3,8 @@ export interface RetryDecision {
     readonly permanent: boolean;
     readonly reason: string;
     readonly retryAfterMs?: number | undefined;
+    /** True for errors (HTTP 404, invalid JSON/config) that should retry only with slow background backoff. */
+    readonly slowBackoff?: boolean | undefined;
 }
 /**
  * Authoritative central classification for control-plane errors.
@@ -12,3 +14,4 @@ export interface RetryDecision {
 export declare function classifyError(error: unknown): RetryDecision;
 export declare function isRetryableError(error: unknown): boolean;
 export declare function isPermanentError(error: unknown): boolean;
+export declare function isSlowBackoffError(error: unknown): boolean;
