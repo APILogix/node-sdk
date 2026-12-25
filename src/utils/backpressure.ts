@@ -1,5 +1,9 @@
 import { EventEmitter } from 'events'
-import * as v8 from 'node:v8'
+import {
+  detectProcessMemoryLimits,
+  type MemoryDetectionProbes,
+  type MemoryDetectionSource,
+} from './memory-detector.js'
 
 /**
  * Memory pressure levels — drive graceful degradation decisions.
@@ -14,6 +18,14 @@ export interface MemoryPressureState {
   readonly heapUtilization: number
   readonly effectiveLimitMb: number
   readonly effectiveUtilization: number
+  readonly rssLimitMb: number | null
+  readonly v8HeapLimitMb: number | null
+  readonly rssUtilization: number
+  readonly heapLimitUtilization: number
+  readonly limitSource: MemoryDetectionSource | 'explicit' | null
+  readonly sdkBufferUsedMb: number
+  readonly sdkBufferBudgetMb: number | null
+  readonly sdkBufferUtilization: number
 }
 
 export interface MemoryPressureOptions {
@@ -27,15 +39,27 @@ export interface MemoryPressureOptions {
   readonly criticalExitThreshold?: number
   /** Polling interval in milliseconds. Default: 5000 */
   readonly pollIntervalMs?: number
-  /** Minimum heap total (MB) before utilization thresholds apply. Default: 100 */
-  readonly minHeapTotalMb?: number
-  /** Optional absolute ceiling (MB). When set, pressure is computed against this limit. */
+  /** Explicit container/process RSS limit override (MB). No 0.5 factor or 1024 cap. */
+  readonly processMemoryLimitMb?: number | undefined
+  /** SDK buffer budget (MB). Never compared against process RSS or heapUsed. */
+  readonly sdkBufferBudgetMb?: number | undefined
+  /** Legacy alias for `sdkBufferBudgetMb`. Never used as a process RSS ceiling. */
   readonly maxMemoryMb?: number | undefined
+  /** Callback returning total retained SDK buffer bytes. */
+  readonly getSdkBufferedBytes?: (() => number) | undefined
+  /** Optional memoryUsage probe for deterministic tests. */
+  readonly memoryUsage?: (() => NodeJS.MemoryUsage) | undefined
+  /** Optional OS/cgroup/V8 probes for deterministic tests. */
+  readonly probes?: MemoryDetectionProbes | undefined
 }
 
 /**
- * Monitors process memory and emits events when pressure levels change.
- * Uses effective heap limit and hysteresis to prevent false alarms during V8 heap expansion.
+ * Monitors process memory pressure separately from the SDK's buffer budget:
+ * - Process pressure compares `rss` against full container limit (cgroup v2/v1)
+ *   or OS total memory, and `heapUsed` against the V8 `heap_size_limit`.
+ *   No 0.5 factor and no 1024 MB cap are applied to process limits.
+ * - SDK buffer pressure compares retained SDK buffer bytes against `sdkBufferBudgetMb`
+ *   (`limits.maxMemoryMb`) and is exposed independently on `MemoryPressureState`.
  */
 export class MemoryPressureMonitor extends EventEmitter {
   private readonly elevatedThreshold: number
@@ -43,8 +67,11 @@ export class MemoryPressureMonitor extends EventEmitter {
   private readonly elevatedExitThreshold: number
   private readonly criticalExitThreshold: number
   private readonly pollIntervalMs: number
-  private readonly minHeapTotalMb: number
-  private maxMemoryMb: number | undefined
+  private processMemoryLimitMb: number | undefined
+  private sdkBufferBudgetMb: number | undefined
+  private getSdkBufferedBytes: (() => number) | undefined
+  private readonly memoryUsage: (() => NodeJS.MemoryUsage) | undefined
+  private readonly probes: MemoryDetectionProbes | undefined
   private timer: NodeJS.Timeout | null = null
   private lastLevel: PressureLevel = 'normal'
 
@@ -55,13 +82,23 @@ export class MemoryPressureMonitor extends EventEmitter {
     this.elevatedExitThreshold = options.elevatedExitThreshold ?? 0.60
     this.criticalExitThreshold = options.criticalExitThreshold ?? 0.75
     this.pollIntervalMs = options.pollIntervalMs ?? 5000
-    this.minHeapTotalMb = options.minHeapTotalMb ?? 100
-    this.maxMemoryMb = options.maxMemoryMb
+    this.processMemoryLimitMb = options.processMemoryLimitMb
+    this.sdkBufferBudgetMb = options.sdkBufferBudgetMb ?? options.maxMemoryMb
+    this.getSdkBufferedBytes = options.getSdkBufferedBytes
+    this.memoryUsage = options.memoryUsage
+    this.probes = options.probes
   }
 
   configure(options: Partial<MemoryPressureOptions>): void {
-    if (options.maxMemoryMb !== undefined) {
-      this.maxMemoryMb = options.maxMemoryMb
+    if (options.processMemoryLimitMb !== undefined) {
+      this.processMemoryLimitMb = options.processMemoryLimitMb
+    }
+    const nextBudget = options.sdkBufferBudgetMb ?? options.maxMemoryMb
+    if (nextBudget !== undefined) {
+      this.sdkBufferBudgetMb = nextBudget
+    }
+    if (options.getSdkBufferedBytes !== undefined) {
+      this.getSdkBufferedBytes = options.getSdkBufferedBytes
     }
   }
 
@@ -87,32 +124,58 @@ export class MemoryPressureMonitor extends EventEmitter {
 
   /** Get current memory pressure state without emitting events. */
   getState(): MemoryPressureState {
-    const mem = process.memoryUsage()
+    const mem = this.memoryUsage ? this.memoryUsage() : process.memoryUsage()
     const heapUsedMb = mem.heapUsed / (1024 * 1024)
     const heapTotalMb = mem.heapTotal / (1024 * 1024)
     const rssMb = mem.rss / (1024 * 1024)
     const heapUtilization = mem.heapTotal > 0 ? mem.heapUsed / mem.heapTotal : 0
 
-    let v8LimitMb = 0
-    try {
-      const v8Limit = v8.getHeapStatistics().heap_size_limit
-      if (v8Limit > 0) v8LimitMb = v8Limit / (1024 * 1024)
-    } catch {}
+    const detected = detectProcessMemoryLimits(this.probes)
+    const hasExplicitProcessLimit =
+      this.processMemoryLimitMb !== undefined &&
+      Number.isFinite(this.processMemoryLimitMb) &&
+      this.processMemoryLimitMb > 0
 
-    // Honor configured maxMemoryMb ceiling if provided; otherwise fall back to V8 heap limit
-    const effectiveLimitMb = (this.maxMemoryMb && this.maxMemoryMb > 0)
-      ? this.maxMemoryMb
-      : (v8LimitMb > 0 ? v8LimitMb : 1024)
+    const rssLimitMb: number | null = hasExplicitProcessLimit
+      ? this.processMemoryLimitMb!
+      : detected.processLimitMb
+    const limitSource: MemoryDetectionSource | 'explicit' | null = hasExplicitProcessLimit
+      ? 'explicit'
+      : detected.processLimitSource
+    const v8HeapLimitMb: number | null = detected.v8HeapLimitMb
 
-    // Check both heapUsed and RSS against the ceiling
-    const memoryUsedMb = Math.max(heapUsedMb, rssMb)
-    const effectiveUtilization = effectiveLimitMb > 0 ? memoryUsedMb / effectiveLimitMb : 0
+    const rssUtilization = rssLimitMb !== null && rssLimitMb > 0 ? rssMb / rssLimitMb : 0
+    const heapLimitUtilization = v8HeapLimitMb !== null && v8HeapLimitMb > 0 ? heapUsedMb / v8HeapLimitMb : 0
 
-    // Compute pressure level with hysteresis
+    const rssIsBinding = rssLimitMb !== null && rssLimitMb > 0 && rssUtilization >= heapLimitUtilization
+    const effectiveLimitMb = rssIsBinding
+      ? rssLimitMb
+      : (v8HeapLimitMb ?? rssLimitMb ?? 0)
+    const effectiveUtilization = Math.max(rssUtilization, heapLimitUtilization)
+
+    let sdkBufferUsedMb = 0
+    if (this.getSdkBufferedBytes) {
+      try {
+        const rawBytes = this.getSdkBufferedBytes()
+        if (typeof rawBytes === 'number' && Number.isFinite(rawBytes) && rawBytes > 0) {
+          sdkBufferUsedMb = rawBytes / (1024 * 1024)
+        }
+      } catch {
+        sdkBufferUsedMb = 0
+      }
+    }
+    const sdkBufferBudgetMb =
+      this.sdkBufferBudgetMb !== undefined &&
+      Number.isFinite(this.sdkBufferBudgetMb) &&
+      this.sdkBufferBudgetMb > 0
+        ? this.sdkBufferBudgetMb
+        : null
+    const sdkBufferUtilization = sdkBufferBudgetMb !== null ? sdkBufferUsedMb / sdkBufferBudgetMb : 0
+
+    // Compute process memory pressure level with hysteresis
     let level: PressureLevel = this.lastLevel
 
     if (this.lastLevel === 'critical') {
-      // Exit critical only if effective utilization drops below criticalExitThreshold
       if (effectiveUtilization < this.criticalExitThreshold) {
         level = effectiveUtilization >= this.elevatedThreshold ? 'elevated' : 'normal'
       }
@@ -123,17 +186,9 @@ export class MemoryPressureMonitor extends EventEmitter {
         level = 'normal'
       }
     } else {
-      // Currently normal
       if (effectiveUtilization >= this.criticalThreshold) {
         level = 'critical'
       } else if (effectiveUtilization >= this.elevatedThreshold) {
-        level = 'elevated'
-      }
-    }
-
-    // Secondary check: if memory is already large (> 75% of limit) AND heapTotal is nearly 100% full
-    if (Math.max(heapTotalMb, rssMb) >= this.minHeapTotalMb && memoryUsedMb >= effectiveLimitMb * 0.75) {
-      if (effectiveUtilization >= 0.95 && level === 'normal') {
         level = 'elevated'
       }
     }
@@ -149,6 +204,14 @@ export class MemoryPressureMonitor extends EventEmitter {
       heapUtilization,
       effectiveLimitMb,
       effectiveUtilization,
+      rssLimitMb,
+      v8HeapLimitMb,
+      rssUtilization,
+      heapLimitUtilization,
+      limitSource,
+      sdkBufferUsedMb,
+      sdkBufferBudgetMb,
+      sdkBufferUtilization,
     }
 
     if (level !== previousLevel && this.listenerCount('pressure') > 0) {
@@ -160,7 +223,7 @@ export class MemoryPressureMonitor extends EventEmitter {
     return state
   }
 
-  /** Returns true if the system is under elevated or critical memory pressure. */
+  /** Returns true if the process is under elevated or critical memory pressure. */
   isUnderPressure(): boolean {
     return this.getState().level !== 'normal'
   }
@@ -185,9 +248,19 @@ export class MemoryPressureMonitor extends EventEmitter {
     this.on('pressure', callback)
   }
 
-  /** Update the absolute memory ceiling after construction. */
+  /** Update the SDK buffer budget (MB). Never used as a process RSS ceiling. */
   setMaxMemoryMb(maxMemoryMb: number): void {
-    this.maxMemoryMb = maxMemoryMb
+    this.sdkBufferBudgetMb = maxMemoryMb
+  }
+
+  /** Update the SDK buffer budget (MB). */
+  setSdkBufferBudgetMb(budgetMb: number): void {
+    this.sdkBufferBudgetMb = budgetMb
+  }
+
+  /** Override the process/container RSS limit (MB). */
+  setProcessMemoryLimitMb(limitMb: number | undefined): void {
+    this.processMemoryLimitMb = limitMb
   }
 
   private check(): void {
@@ -198,19 +271,22 @@ export class MemoryPressureMonitor extends EventEmitter {
 export type EventPriority = 'critical' | 'high' | 'normal'
 
 /**
- * Get current memory pressure level without needing a monitor instance.
- * Quick one-shot check for use in hot paths.
+ * Get current process memory pressure level without needing a monitor instance.
+ * Compares RSS against full container/OS limit and heapUsed against V8 heap limit.
  */
 export function getMemoryPressureLevel(): PressureLevel {
   const mem = process.memoryUsage()
   const heapUsedMb = mem.heapUsed / (1024 * 1024)
-  let effectiveLimitMb = 1024
-  try {
-    const v8Limit = v8.getHeapStatistics().heap_size_limit
-    if (v8Limit > 0) effectiveLimitMb = v8Limit / (1024 * 1024)
-  } catch {}
+  const rssMb = mem.rss / (1024 * 1024)
+  const limits = detectProcessMemoryLimits()
+  const rssUtil = limits.processLimitMb !== null && limits.processLimitMb > 0
+    ? rssMb / limits.processLimitMb
+    : 0
+  const heapUtil = limits.v8HeapLimitMb !== null && limits.v8HeapLimitMb > 0
+    ? heapUsedMb / limits.v8HeapLimitMb
+    : 0
 
-  const utilization = heapUsedMb / effectiveLimitMb
+  const utilization = Math.max(rssUtil, heapUtil)
   if (utilization >= 0.88) return 'critical'
   if (utilization >= 0.70) return 'elevated'
   return 'normal'

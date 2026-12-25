@@ -18,6 +18,7 @@ var __copyProps = (to, from, except, desc) => {
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var limits_exports = {};
 __export(limits_exports, {
+  DEFAULT_MAX_MEMORY_MB: () => DEFAULT_MAX_MEMORY_MB,
   SAFETY_CEILINGS: () => SAFETY_CEILINGS
 });
 module.exports = __toCommonJS(limits_exports);
@@ -42,9 +43,9 @@ const SAFETY_CEILINGS = Object.freeze({
   maxQueueSize: 1e5,
   minQueueSize: 1,
   maxMemoryMb: 1024,
-  // 1 GB
-  minMemoryMb: 1,
-  // 1 MB
+  // 1 GB (SDK buffer budget ceiling, not a cap on process limits)
+  minMemoryMb: 16,
+  // 16 MB (matches per-route queue buffer floor and control plane bounds)
   // Transport & Batching limits
   batchSize: 5e3,
   minBatchSize: 1,
@@ -129,7 +130,9 @@ const SAFETY_CEILINGS = Object.freeze({
   minWorkerOffloadThresholdBytes: 1024
   // 1 KB
 });
+const DEFAULT_MAX_MEMORY_MB = 64;
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
+  DEFAULT_MAX_MEMORY_MB,
   SAFETY_CEILINGS
 });

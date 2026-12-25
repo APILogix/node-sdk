@@ -94,6 +94,7 @@ export declare class TransportRouter {
     handleConfigChange(_diff: ConfigDiff, newConfig: Readonly<RemoteConfigResponse>): Promise<void>;
     /** Build-then-swap transport reconfiguration serialized across refreshes. */
     updateTransport(transport: TransportRemoteConfig, limits: LimitsConfig): Promise<void>;
+    getTotalBufferedBytes(): number;
     getHealth(): MultiRouteTransportHealth;
     getDebugState(): {
         inFlightSends: Readonly<Record<EnterpriseRoute, number>>;

@@ -377,6 +377,14 @@ export class TransportRouter {
     return operation
   }
 
+  getTotalBufferedBytes(): number {
+    let total = 0
+    for (const queue of this.queues.values()) {
+      total += queue.getBufferedBytes()
+    }
+    return total
+  }
+
   getHealth(): MultiRouteTransportHealth {
     const routes: Record<string, RouteTransportHealth> = {}
     for (const route of this.registry.routes()) {

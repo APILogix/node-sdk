@@ -37,6 +37,7 @@ export interface PressureSnapshot {
   readonly state: PressureState
   readonly memoryLevel: PressureLevel
   readonly effectiveMemoryUtilization: number
+  readonly sdkBufferUtilization: number
   readonly eventLoopLagMs: number | null
   readonly eventLoopUtilization: number
   readonly queueUtilization: number
@@ -54,8 +55,14 @@ export interface AdaptivePressureOptions {
   readonly requiredConsecutiveBadSamples?: number
   /** Function to get current queue utilization (0.0–1.0). */
   readonly getQueueUtilization?: () => number
-  /** Optional absolute heap ceiling (MB). Passed to MemoryPressureMonitor. */
+  /** SDK buffer budget (MB). Passed to MemoryPressureMonitor separately from process limits. */
+  readonly sdkBufferBudgetMb?: number
+  /** Legacy alias for `sdkBufferBudgetMb`. Never treated as a process RSS ceiling. */
   readonly maxMemoryMb?: number
+  /** Callback returning total retained SDK buffer bytes. */
+  readonly getSdkBufferedBytes?: () => number
+  /** Optional explicit container/process RSS limit override (MB). */
+  readonly processMemoryLimitMb?: number
   /** Whether to monitor runtime memory pressure. Default: true */
   readonly runtimeMetrics?: boolean
   /** Whether to monitor event loop lag. Default: true */
@@ -169,7 +176,9 @@ export class AdaptivePressureMonitor {
     }
     this.memoryMonitor = new MemoryPressureMonitor({
       pollIntervalMs: this.pollIntervalMs,
-      maxMemoryMb: options.maxMemoryMb,
+      sdkBufferBudgetMb: options.sdkBufferBudgetMb ?? options.maxMemoryMb,
+      getSdkBufferedBytes: options.getSdkBufferedBytes,
+      processMemoryLimitMb: options.processMemoryLimitMb,
     })
     // AdaptivePressureMonitor is the sole owner that reads and resets the lag histogram.
     this.lagMonitor = new EventLoopLagMonitor({ emitIntervalMs: this.pollIntervalMs, autoEmit: false })
@@ -178,6 +187,7 @@ export class AdaptivePressureMonitor {
       state: 'HEALTHY',
       memoryLevel: 'normal',
       effectiveMemoryUtilization: 0,
+      sdkBufferUtilization: 0,
       eventLoopLagMs: null,
       eventLoopUtilization: 0,
       queueUtilization: 0,
@@ -263,8 +273,18 @@ export class AdaptivePressureMonitor {
       this.options.gcMonitoring = options.gcMonitoring
     }
     if (options.protectApplication !== undefined) this.options.protectApplication = options.protectApplication
-    if (options.maxMemoryMb !== undefined) {
-      this.setMaxMemoryMb(options.maxMemoryMb)
+    if (
+      options.sdkBufferBudgetMb !== undefined ||
+      options.maxMemoryMb !== undefined ||
+      options.getSdkBufferedBytes !== undefined ||
+      options.processMemoryLimitMb !== undefined
+    ) {
+      this.memoryMonitor.configure({
+        ...(options.sdkBufferBudgetMb !== undefined ? { sdkBufferBudgetMb: options.sdkBufferBudgetMb } : {}),
+        ...(options.maxMemoryMb !== undefined ? { maxMemoryMb: options.maxMemoryMb } : {}),
+        ...(options.getSdkBufferedBytes !== undefined ? { getSdkBufferedBytes: options.getSdkBufferedBytes } : {}),
+        ...(options.processMemoryLimitMb !== undefined ? { processMemoryLimitMb: options.processMemoryLimitMb } : {}),
+      })
     }
 
     if (this.timer) {
@@ -366,8 +386,16 @@ export class AdaptivePressureMonitor {
           heapTotalMb: 0,
           rssMb: 0,
           heapUtilization: 0,
-          effectiveLimitMb: 1024,
+          effectiveLimitMb: 0,
           effectiveUtilization: 0,
+          rssLimitMb: null,
+          v8HeapLimitMb: null,
+          rssUtilization: 0,
+          heapLimitUtilization: 0,
+          limitSource: null,
+          sdkBufferUsedMb: 0,
+          sdkBufferBudgetMb: null,
+          sdkBufferUtilization: 0,
         }
     let queueUtil = 0
     try {
@@ -376,10 +404,11 @@ export class AdaptivePressureMonitor {
       queueUtil = 0
     }
 
-    // Safety signals (memory & queue) ALWAYS bypass warmup and the consecutive-sample rule.
+    // Safety signals (process memory, SDK buffer budget, & queue) ALWAYS bypass warmup and consecutive-sample rules.
     const memoryScore = scoreMemory(memoryState.effectiveUtilization, memoryState.level)
+    const sdkBufferScore = scoreSdkBuffer(memoryState.sdkBufferUtilization)
     const queueScore = scoreQueue(queueUtil)
-    const safetyScore = Math.max(memoryScore, queueScore)
+    const safetyScore = Math.max(memoryScore, sdkBufferScore, queueScore)
 
     // Event-loop and GC signals are ignored during warmup and require
     // `requiredConsecutiveBadSamples` consecutive bad polls before escalating.
@@ -434,6 +463,7 @@ export class AdaptivePressureMonitor {
         to: nextState,
         score: compositeScore,
         memoryUtil: `${(memoryState.effectiveUtilization * 100).toFixed(1)}%`,
+        sdkBufferUtil: `${(memoryState.sdkBufferUtilization * 100).toFixed(1)}%`,
         lagMs: currentLagMs,
         eventLoopUtilization: `${(eventLoopUtilization * 100).toFixed(1)}%`,
         queueUtil: `${(queueUtil * 100).toFixed(1)}%`,
@@ -446,6 +476,7 @@ export class AdaptivePressureMonitor {
       state: this.currentState,
       memoryLevel: memoryState.level,
       effectiveMemoryUtilization: memoryState.effectiveUtilization,
+      sdkBufferUtilization: memoryState.sdkBufferUtilization,
       eventLoopLagMs: currentLagMs,
       eventLoopUtilization,
       queueUtilization: queueUtil,
@@ -562,6 +593,13 @@ function scoreMemory(effectiveUtil: number, level: PressureLevel): number {
   if (level === 'critical' || effectiveUtil >= 0.88) return 85
   if (level === 'elevated' || effectiveUtil >= 0.70) return 60
   if (effectiveUtil >= 0.55) return 30
+  return 0
+}
+
+function scoreSdkBuffer(bufferUtil: number): number {
+  if (bufferUtil >= 0.88) return 85
+  if (bufferUtil >= 0.70) return 60
+  if (bufferUtil >= 0.55) return 30
   return 0
 }
 

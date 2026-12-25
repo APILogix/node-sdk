@@ -103,7 +103,9 @@ class AdaptivePressureMonitor {
     };
     this.memoryMonitor = new import_backpressure.MemoryPressureMonitor({
       pollIntervalMs: this.pollIntervalMs,
-      maxMemoryMb: options.maxMemoryMb
+      sdkBufferBudgetMb: options.sdkBufferBudgetMb ?? options.maxMemoryMb,
+      getSdkBufferedBytes: options.getSdkBufferedBytes,
+      processMemoryLimitMb: options.processMemoryLimitMb
     });
     this.lagMonitor = new import_event_loop_lag.EventLoopLagMonitor({ emitIntervalMs: this.pollIntervalMs, autoEmit: false });
     this.lastSnapshot = {
@@ -111,6 +113,7 @@ class AdaptivePressureMonitor {
       state: "HEALTHY",
       memoryLevel: "normal",
       effectiveMemoryUtilization: 0,
+      sdkBufferUtilization: 0,
       eventLoopLagMs: null,
       eventLoopUtilization: 0,
       queueUtilization: 0,
@@ -198,8 +201,13 @@ class AdaptivePressureMonitor {
       this.options.gcMonitoring = options.gcMonitoring;
     }
     if (options.protectApplication !== void 0) this.options.protectApplication = options.protectApplication;
-    if (options.maxMemoryMb !== void 0) {
-      this.setMaxMemoryMb(options.maxMemoryMb);
+    if (options.sdkBufferBudgetMb !== void 0 || options.maxMemoryMb !== void 0 || options.getSdkBufferedBytes !== void 0 || options.processMemoryLimitMb !== void 0) {
+      this.memoryMonitor.configure({
+        ...options.sdkBufferBudgetMb !== void 0 ? { sdkBufferBudgetMb: options.sdkBufferBudgetMb } : {},
+        ...options.maxMemoryMb !== void 0 ? { maxMemoryMb: options.maxMemoryMb } : {},
+        ...options.getSdkBufferedBytes !== void 0 ? { getSdkBufferedBytes: options.getSdkBufferedBytes } : {},
+        ...options.processMemoryLimitMb !== void 0 ? { processMemoryLimitMb: options.processMemoryLimitMb } : {}
+      });
     }
     if (this.timer) {
       if (this.options.runtimeMetrics) {
@@ -288,8 +296,16 @@ class AdaptivePressureMonitor {
       heapTotalMb: 0,
       rssMb: 0,
       heapUtilization: 0,
-      effectiveLimitMb: 1024,
-      effectiveUtilization: 0
+      effectiveLimitMb: 0,
+      effectiveUtilization: 0,
+      rssLimitMb: null,
+      v8HeapLimitMb: null,
+      rssUtilization: 0,
+      heapLimitUtilization: 0,
+      limitSource: null,
+      sdkBufferUsedMb: 0,
+      sdkBufferBudgetMb: null,
+      sdkBufferUtilization: 0
     };
     let queueUtil = 0;
     try {
@@ -298,8 +314,9 @@ class AdaptivePressureMonitor {
       queueUtil = 0;
     }
     const memoryScore = scoreMemory(memoryState.effectiveUtilization, memoryState.level);
+    const sdkBufferScore = scoreSdkBuffer(memoryState.sdkBufferUtilization);
     const queueScore = scoreQueue(queueUtil);
-    const safetyScore = Math.max(memoryScore, queueScore);
+    const safetyScore = Math.max(memoryScore, sdkBufferScore, queueScore);
     let runtimeScore = 0;
     if (!inWarmup) {
       const lagKnown = this.options.eventLoopMonitoring && currentLagMs !== null;
@@ -340,6 +357,7 @@ class AdaptivePressureMonitor {
         to: nextState,
         score: compositeScore,
         memoryUtil: `${(memoryState.effectiveUtilization * 100).toFixed(1)}%`,
+        sdkBufferUtil: `${(memoryState.sdkBufferUtilization * 100).toFixed(1)}%`,
         lagMs: currentLagMs,
         eventLoopUtilization: `${(eventLoopUtilization * 100).toFixed(1)}%`,
         queueUtil: `${(queueUtil * 100).toFixed(1)}%`,
@@ -351,6 +369,7 @@ class AdaptivePressureMonitor {
       state: this.currentState,
       memoryLevel: memoryState.level,
       effectiveMemoryUtilization: memoryState.effectiveUtilization,
+      sdkBufferUtilization: memoryState.sdkBufferUtilization,
       eventLoopLagMs: currentLagMs,
       eventLoopUtilization,
       queueUtilization: queueUtil,
@@ -449,6 +468,12 @@ function scoreMemory(effectiveUtil, level) {
   if (level === "critical" || effectiveUtil >= 0.88) return 85;
   if (level === "elevated" || effectiveUtil >= 0.7) return 60;
   if (effectiveUtil >= 0.55) return 30;
+  return 0;
+}
+function scoreSdkBuffer(bufferUtil) {
+  if (bufferUtil >= 0.88) return 85;
+  if (bufferUtil >= 0.7) return 60;
+  if (bufferUtil >= 0.55) return 30;
   return 0;
 }
 function scoreLag(lagMs) {

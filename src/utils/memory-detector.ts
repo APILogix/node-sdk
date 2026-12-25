@@ -1,56 +1,50 @@
 /**
  * @module memory-detector
- * @description Enterprise-grade automatic memory limit detection for the LynkTrace SDK.
+ * @description Process memory limit detection and SDK buffer budget resolution
+ * for the LynkTrace SDK.
  *
- * Detection priority chain (highest to lowest):
- * 1. cgroup v2 — `/sys/fs/cgroup/memory.max`
- * 2. cgroup v1 — `/sys/fs/cgroup/memory/memory.limit_in_bytes`
- * 3. V8 heap  — `v8.getHeapStatistics().heap_size_limit`
- * 4. Windows  — `os.totalmem()` on win32
- * 5. Fallback — hardcoded 256 MB
+ * Process memory limit detection priority chain (highest to lowest):
+ * 1. cgroup v2 — `/sys/fs/cgroup/memory.max` (full limit, no 0.5 factor, no 1024 cap)
+ * 2. cgroup v1 — `/sys/fs/cgroup/memory/memory.limit_in_bytes` (full limit, no 0.5 factor, no 1024 cap)
+ * 3. OS total  — `os.totalmem()` on all platforms (`'windows-os'` on win32, `'os-totalmem'` elsewhere)
+ * 4. V8 heap   — `v8.getHeapStatistics().heap_size_limit` (only when cgroup and OS totalmem fail)
+ * 5. Fallback  — hardcoded 1024 MB (only when all probes fail)
  *
- * The effective limit applies a 50% utilization factor clamped to [64, 1024] MB.
- * Detection is cached after first invocation; call `clearMemoryDetectionCache()` in tests.
+ * `resolveMaxMemoryMb()` resolves the SDK's own buffer budget (`limits.maxMemoryMb`)
+ * using the exact same `[SAFETY_CEILINGS.minMemoryMb, SAFETY_CEILINGS.maxMemoryMb]`
+ * bounds as config validation, defaulting `'auto'` to `DEFAULT_LIMITS.maxMemoryMb` (64 MB)
+ * and warning when clamping out-of-range numeric values.
  */
 
-import { readFileSync } from 'node:fs';
-import * as v8 from 'node:v8';
-import * as os from 'node:os';
-import { getLogger } from './logger.js';
+import { readFileSync as fsReadFileSync } from 'node:fs'
+import * as v8 from 'node:v8'
+import * as os from 'node:os'
+import { DEFAULT_MAX_MEMORY_MB, SAFETY_CEILINGS } from '../constants/limits.js'
+import { getLogger } from './logger.js'
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
-/** Minimum allowed effective memory limit in MB. */
-const MIN_MEMORY_MB = 64;
+/** Fallback process memory limit (MB) when all OS, cgroup, and V8 probes fail. */
+const FALLBACK_PROCESS_LIMIT_MB = 1024
 
-/** Maximum allowed effective memory limit in MB (SAFETY_CEILINGS.maxMemoryMb). */
-const MAX_MEMORY_MB = 1024;
-
-/** Fallback raw limit when no other source is available. */
-const FALLBACK_LIMIT_MB = 256;
-
-/** Utilization factor applied to the raw detected limit. */
-const UTILIZATION_FACTOR = 0.5;
+/** Bytes per MiB as BigInt for precision-safe cgroup parsing. */
+const BYTES_PER_MB = 1024n * 1024n
 
 /**
- * Threshold above which a cgroup value is treated as "unlimited" (1 TiB in bytes).
- * Kernel sentinels (> 1 TiB) indicate unconstrained host memory; detection falls through.
+ * Sentinel threshold (1 PiB) above which a cgroup integer is treated as
+ * "unlimited". Using BigInt avoids float64 rounding errors on 64-bit kernel
+ * sentinels like `0x7ffffffffffff000` (9223372036854771712),
+ * `0x7fffffffffffffff` (INT64_MAX), and `0xffffffffffffffff` (UINT64_MAX).
  */
-const CGROUP_UNLIMITED_THRESHOLD = 1099511627776;
-
-/**
- * Sentinel value used by cgroup v1 to indicate no limit.
- * Kernel commonly reports this for unlimited memory.
- */
-const CGROUP_V1_UNLIMITED = 9223372036854771712;
+const CGROUP_UNLIMITED_SENTINEL_BYTES = 1n << 50n
 
 /** cgroup v2 memory limit path. */
-const CGROUP_V2_PATH = '/sys/fs/cgroup/memory.max';
+const CGROUP_V2_PATH = '/sys/fs/cgroup/memory.max'
 
 /** cgroup v1 memory limit path. */
-const CGROUP_V1_PATH = '/sys/fs/cgroup/memory/memory.limit_in_bytes';
+const CGROUP_V1_PATH = '/sys/fs/cgroup/memory/memory.limit_in_bytes'
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -62,187 +56,218 @@ const CGROUP_V1_PATH = '/sys/fs/cgroup/memory/memory.limit_in_bytes';
 export type MemoryDetectionSource =
   | 'cgroup-v2'
   | 'cgroup-v1'
-  | 'v8-heap'
   | 'windows-os'
-  | 'fallback';
+  | 'os-totalmem'
+  | 'v8-heap'
+  | 'fallback'
 
 /**
- * Result of automatic memory limit detection.
+ * Optional injectable probes for deterministic unit testing.
+ */
+export interface MemoryDetectionProbes {
+  readonly readFileSync?: (path: string, encoding: 'utf-8') => string
+  readonly totalmem?: () => number
+  readonly platform?: () => NodeJS.Platform
+  readonly heapSizeLimit?: () => number
+}
+
+/**
+ * Result of automatic process memory limit detection.
  */
 export interface MemoryDetectionResult {
-  /** Raw detected memory limit in megabytes before any clamping or utilization factor. */
-  detectedLimitMb: number;
-  /** Effective limit after applying 50% utilization and [64, 1024] MB safety clamp. */
-  effectiveLimitMb: number;
+  /** Raw detected process memory limit in megabytes. */
+  detectedLimitMb: number
+  /** Full usable limit in megabytes (no 0.5 factor, no 1024 MB cap). */
+  effectiveLimitMb: number
   /** Which detection source was used. */
-  source: MemoryDetectionSource;
+  source: MemoryDetectionSource
   /** Confidence in the accuracy of the detected limit. */
-  confidence: 'high' | 'medium' | 'low';
+  confidence: 'high' | 'medium' | 'low'
+}
+
+/**
+ * Separate limits for RSS (container/OS) and V8 heap (heapUsed).
+ */
+export interface ProcessMemoryLimits {
+  /** Full container (cgroup v2/v1) or OS total memory limit in MB, or null if unavailable. */
+  readonly processLimitMb: number | null
+  /** Source of `processLimitMb`, or null if unavailable. */
+  readonly processLimitSource: MemoryDetectionSource | null
+  /** V8 `heap_size_limit` in MB, or null if unavailable. */
+  readonly v8HeapLimitMb: number | null
+  /** Confidence in `processLimitMb`. */
+  readonly confidence: 'high' | 'medium' | 'low'
 }
 
 // ---------------------------------------------------------------------------
 // Cache
 // ---------------------------------------------------------------------------
 
-let cachedResult: MemoryDetectionResult | null = null;
+let cachedResult: MemoryDetectionResult | null = null
+let cachedProcessBase: Omit<ProcessMemoryLimits, 'v8HeapLimitMb'> | null = null
 
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-/**
- * Convert bytes to megabytes (floored).
- */
 function bytesToMb(bytes: number): number {
-  return Math.floor(bytes / (1024 * 1024));
+  return Math.floor(bytes / (1024 * 1024))
 }
 
-/**
- * Compute the effective limit from a raw detected limit in MB.
- * Applies 50% utilization factor and clamps to [MIN_MEMORY_MB, MAX_MEMORY_MB].
- */
-function computeEffectiveLimit(detectedLimitMb: number): number {
-  return Math.min(Math.max(Math.floor(detectedLimitMb * UTILIZATION_FACTOR), MIN_MEMORY_MB), MAX_MEMORY_MB);
-}
-
-/**
- * Attempt to read memory limit from cgroup v2.
- * @returns Limit in bytes, or `null` if unavailable / unlimited.
- */
-function tryCgroupV2(): number | null {
+function readTotalMemBytes(probes?: MemoryDetectionProbes): number {
   try {
-    const raw = readFileSync(CGROUP_V2_PATH, 'utf-8').trim();
-
-    // 'max' means unlimited in cgroup v2
-    if (raw === 'max') {
-      return null;
-    }
-
-    const value = Number(raw);
-    if (Number.isNaN(value) || value <= 0) {
-      return null;
-    }
-
-    // Treat values >= 8 GB as effectively unlimited
-    if (value >= CGROUP_UNLIMITED_THRESHOLD) {
-      return null;
-    }
-
-    return value;
+    const value = probes?.totalmem ? probes.totalmem() : os.totalmem()
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
   } catch {
-    // Filesystem read failure — fall through
-    return null;
+    return 0
   }
 }
 
-/**
- * Attempt to read memory limit from cgroup v1.
- * @returns Limit in bytes, or `null` if unavailable / unlimited.
- */
-function tryCgroupV1(): number | null {
+function readPlatform(probes?: MemoryDetectionProbes): NodeJS.Platform {
   try {
-    const raw = readFileSync(CGROUP_V1_PATH, 'utf-8').trim();
-    const value = Number(raw);
-
-    if (Number.isNaN(value) || value <= 0) {
-      return null;
-    }
-
-    // Kernel sentinel for unlimited
-    if (value === CGROUP_V1_UNLIMITED) {
-      return null;
-    }
-
-    // Treat values >= 8 GB as effectively unlimited
-    if (value >= CGROUP_UNLIMITED_THRESHOLD) {
-      return null;
-    }
-
-    return value;
+    return probes?.platform ? probes.platform() : os.platform()
   } catch {
-    // Filesystem read failure — fall through
-    return null;
+    return 'linux'
+  }
+}
+
+function readV8HeapLimitBytes(probes?: MemoryDetectionProbes): number {
+  try {
+    const value = probes?.heapSizeLimit
+      ? probes.heapSizeLimit()
+      : v8.getHeapStatistics().heap_size_limit
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+  } catch {
+    return 0
   }
 }
 
 /**
- * Read the V8 heap size limit.
- * @returns Limit in bytes.
+ * Parse a cgroup v1/v2 memory limit string safely using BigInt.
+ * Returns null for missing, malformed, `'max'`, zero/negative, kernel
+ * sentinel ("unlimited"), or limits >= host RAM.
  */
-function tryV8Heap(): number {
-  return v8.getHeapStatistics().heap_size_limit;
-}
-
-/**
- * Read total system memory on Windows.
- * @returns Limit in bytes, or `null` if not on win32.
- */
-function tryWindowsOs(): number | null {
-  if (os.platform() !== 'win32') {
-    return null;
+function parseCgroupLimitMb(raw: string, totalMemBytes: number): number | null {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || trimmed === 'max' || !/^\d+$/.test(trimmed)) {
+    return null
   }
-  return os.totalmem();
+
+  let bytes: bigint
+  try {
+    bytes = BigInt(trimmed)
+  } catch {
+    return null
+  }
+
+  if (bytes <= 0n) {
+    return null
+  }
+
+  if (bytes >= CGROUP_UNLIMITED_SENTINEL_BYTES) {
+    return null
+  }
+
+  if (totalMemBytes > 0 && bytes >= BigInt(Math.floor(totalMemBytes))) {
+    return null
+  }
+
+  const mb = Number(bytes / BYTES_PER_MB)
+  return mb >= 1 ? mb : null
 }
 
-/**
- * Execute the full detection priority chain.
- */
-function performDetection(): MemoryDetectionResult {
-  // 1. cgroup v2
-  const cgroupV2 = tryCgroupV2();
-  if (cgroupV2 !== null) {
-    const detectedLimitMb = bytesToMb(cgroupV2);
+function tryCgroupMb(
+  path: string,
+  totalMemBytes: number,
+  probes?: MemoryDetectionProbes,
+): number | null {
+  try {
+    const reader = probes?.readFileSync ?? fsReadFileSync
+    const raw = reader(path, 'utf-8')
+    return parseCgroupLimitMb(raw, totalMemBytes)
+  } catch {
+    return null
+  }
+}
+
+function detectContainerOrOsLimit(
+  probes?: MemoryDetectionProbes,
+): Omit<ProcessMemoryLimits, 'v8HeapLimitMb'> {
+  const totalMemBytes = readTotalMemBytes(probes)
+
+  // 1. cgroup v2 container limit
+  const cgroupV2Mb = tryCgroupMb(CGROUP_V2_PATH, totalMemBytes, probes)
+  if (cgroupV2Mb !== null) {
     return {
-      detectedLimitMb,
-      effectiveLimitMb: computeEffectiveLimit(detectedLimitMb),
-      source: 'cgroup-v2',
+      processLimitMb: cgroupV2Mb,
+      processLimitSource: 'cgroup-v2',
       confidence: 'high',
-    };
+    }
   }
 
-  // 2. cgroup v1
-  const cgroupV1 = tryCgroupV1();
-  if (cgroupV1 !== null) {
-    const detectedLimitMb = bytesToMb(cgroupV1);
+  // 2. cgroup v1 container limit
+  const cgroupV1Mb = tryCgroupMb(CGROUP_V1_PATH, totalMemBytes, probes)
+  if (cgroupV1Mb !== null) {
     return {
-      detectedLimitMb,
-      effectiveLimitMb: computeEffectiveLimit(detectedLimitMb),
-      source: 'cgroup-v1',
+      processLimitMb: cgroupV1Mb,
+      processLimitSource: 'cgroup-v1',
       confidence: 'high',
-    };
+    }
   }
 
-  // 3. V8 heap limit
-  const heapLimit = tryV8Heap();
-  if (heapLimit > 0) {
-    const detectedLimitMb = bytesToMb(heapLimit);
-    return {
-      detectedLimitMb,
-      effectiveLimitMb: computeEffectiveLimit(detectedLimitMb),
-      source: 'v8-heap',
-      confidence: 'medium',
-    };
+  // 3. OS total memory on all platforms (win32 keeps 'windows-os' label for compatibility)
+  if (totalMemBytes > 0) {
+    const totalMemMb = bytesToMb(totalMemBytes)
+    if (totalMemMb >= 1) {
+      const source: MemoryDetectionSource =
+        readPlatform(probes) === 'win32' ? 'windows-os' : 'os-totalmem'
+      return {
+        processLimitMb: totalMemMb,
+        processLimitSource: source,
+        confidence: 'medium',
+      }
+    }
   }
 
-  // 4. Windows OS total memory
-  const winMem = tryWindowsOs();
-  if (winMem !== null && winMem > 0) {
-    const detectedLimitMb = bytesToMb(winMem);
-    return {
-      detectedLimitMb,
-      effectiveLimitMb: computeEffectiveLimit(detectedLimitMb),
-      source: 'windows-os',
-      confidence: 'low',
-    };
-  }
-
-  // 5. Fallback
   return {
-    detectedLimitMb: FALLBACK_LIMIT_MB,
-    effectiveLimitMb: computeEffectiveLimit(FALLBACK_LIMIT_MB),
+    processLimitMb: null,
+    processLimitSource: null,
+    confidence: 'low',
+  }
+}
+
+function performDetection(probes?: MemoryDetectionProbes): MemoryDetectionResult {
+  const base = detectContainerOrOsLimit(probes)
+  if (base.processLimitMb !== null && base.processLimitSource !== null) {
+    return {
+      detectedLimitMb: base.processLimitMb,
+      effectiveLimitMb: base.processLimitMb,
+      source: base.processLimitSource,
+      confidence: base.confidence,
+    }
+  }
+
+  // 4. V8 heap limit (only when cgroup and OS totalmem are unavailable)
+  const heapLimitBytes = readV8HeapLimitBytes(probes)
+  if (heapLimitBytes > 0) {
+    const heapLimitMb = bytesToMb(heapLimitBytes)
+    if (heapLimitMb >= 1) {
+      return {
+        detectedLimitMb: heapLimitMb,
+        effectiveLimitMb: heapLimitMb,
+        source: 'v8-heap',
+        confidence: 'medium',
+      }
+    }
+  }
+
+  // 5. Last-resort fallback
+  return {
+    detectedLimitMb: FALLBACK_PROCESS_LIMIT_MB,
+    effectiveLimitMb: FALLBACK_PROCESS_LIMIT_MB,
     source: 'fallback',
     confidence: 'low',
-  };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -250,60 +275,108 @@ function performDetection(): MemoryDetectionResult {
 // ---------------------------------------------------------------------------
 
 /**
- * Detect the system memory limit using the priority chain.
+ * Detect the full system or container memory limit using the priority chain.
+ * No 0.5 utilization factor and no 1024 MB cap are applied.
  *
- * The result is cached after the first invocation. Subsequent calls return
- * the cached value without performing filesystem reads or system queries.
- *
- * @returns The detection result including raw limit, effective limit, source, and confidence.
+ * Cached when called without custom `probes`.
  */
-export function detectMemoryLimit(): MemoryDetectionResult {
-  if (cachedResult !== null) {
-    return cachedResult;
+export function detectMemoryLimit(probes?: MemoryDetectionProbes): MemoryDetectionResult {
+  if (!probes && cachedResult !== null) {
+    return cachedResult
   }
 
-  const result = performDetection();
-  cachedResult = result;
-
-  // Log detection on first run
-  try {
-    const logger = getLogger();
-    logger.debug(
-      `[memory-detector] Detected memory limit: ${result.detectedLimitMb} MB ` +
-      `(effective: ${result.effectiveLimitMb} MB) via ${result.source} ` +
-      `[confidence: ${result.confidence}]`,
-    );
-  } catch {
-    // Logger may not be available; never throw from detection.
+  const result = performDetection(probes)
+  if (!probes) {
+    cachedResult = result
+    try {
+      getLogger().debug(
+        `[memory-detector] Detected process memory limit: ${result.detectedLimitMb} MB ` +
+        `via ${result.source} [confidence: ${result.confidence}]`,
+      )
+    } catch {
+      // Logger may not be available; never throw from detection.
+    }
   }
 
-  return result;
+  return result
 }
 
 /**
- * Resolve the `maxMemoryMb` configuration value.
+ * Detect separate limits for RSS (container/OS total) and V8 heap (heap_size_limit).
+ * Neither limit applies a 0.5 factor or a 1024 MB cap.
  *
- * - If `userValue` is `'auto'`, runs automatic detection and returns `effectiveLimitMb`.
- * - If `userValue` is a number, it is clamped to [64, 1024] MB.
+ * Container/OS detection is cached when called without custom `probes`.
+ */
+export function detectProcessMemoryLimits(probes?: MemoryDetectionProbes): ProcessMemoryLimits {
+  let base: Omit<ProcessMemoryLimits, 'v8HeapLimitMb'>
+  if (!probes) {
+    if (cachedProcessBase === null) {
+      cachedProcessBase = detectContainerOrOsLimit()
+    }
+    base = cachedProcessBase
+  } else {
+    base = detectContainerOrOsLimit(probes)
+  }
+
+  const heapLimitBytes = readV8HeapLimitBytes(probes)
+  const v8HeapLimitMb = heapLimitBytes > 0 ? bytesToMb(heapLimitBytes) : null
+
+  return {
+    processLimitMb: base.processLimitMb,
+    processLimitSource: base.processLimitSource,
+    v8HeapLimitMb: v8HeapLimitMb !== null && v8HeapLimitMb >= 1 ? v8HeapLimitMb : null,
+    confidence: base.confidence,
+  }
+}
+
+/**
+ * Resolve the SDK's buffer budget (`limits.maxMemoryMb`) in MB.
  *
- * @param userValue - User-provided value: either `'auto'` for automatic detection or a numeric MB value.
- * @returns Resolved memory limit in megabytes, safe for SDK use.
+ * - `'auto'` resolves to `DEFAULT_LIMITS.maxMemoryMb` (64 MB).
+ * - Explicit numbers are floored and clamped to
+ *   `[SAFETY_CEILINGS.minMemoryMb, SAFETY_CEILINGS.maxMemoryMb]` (16–1024 MB),
+ *   matching `config-validator.ts`. A warning is logged whenever clamping occurs.
  */
 export function resolveMaxMemoryMb(userValue: 'auto' | number): number {
   if (userValue === 'auto') {
-    return detectMemoryLimit().effectiveLimitMb;
+    return DEFAULT_MAX_MEMORY_MB
   }
 
-  // Clamp explicit numeric value to safety bounds
-  return Math.min(Math.max(Math.floor(userValue), MIN_MEMORY_MB), MAX_MEMORY_MB);
+  const min = SAFETY_CEILINGS.minMemoryMb
+  const max = SAFETY_CEILINGS.maxMemoryMb
+
+  if (!Number.isFinite(userValue)) {
+    try {
+      getLogger().warn(
+        `[memory-detector] Invalid limits.maxMemoryMb=${String(userValue)}; ` +
+        `using default ${DEFAULT_MAX_MEMORY_MB} MB`,
+      )
+    } catch {
+      // Never throw from logging.
+    }
+    return DEFAULT_MAX_MEMORY_MB
+  }
+
+  const floored = Math.floor(userValue)
+  const clamped = Math.min(Math.max(floored, min), max)
+  if (clamped !== floored) {
+    try {
+      getLogger().warn(
+        `[memory-detector] Clamped limits.maxMemoryMb from ${userValue} MB to ${clamped} MB ` +
+        `(allowed range: [${min}, ${max}] MB)`,
+      )
+    } catch {
+      // Never throw from logging.
+    }
+  }
+
+  return clamped
 }
 
 /**
- * Clear the cached detection result.
- *
- * Intended for testing scenarios where detection needs to be re-run
- * with different environment conditions.
+ * Clear cached detection results (for tests).
  */
 export function clearMemoryDetectionCache(): void {
-  cachedResult = null;
+  cachedResult = null
+  cachedProcessBase = null
 }

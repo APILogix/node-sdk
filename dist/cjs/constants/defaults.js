@@ -198,7 +198,7 @@ const DEFAULT_LIMITS = Object.freeze({
   maxAttributeLength: 8192,
   maxPayloadSize: 4194304,
   maxQueueSize: 1e5,
-  maxMemoryMb: 256,
+  maxMemoryMb: import_limits.DEFAULT_MAX_MEMORY_MB,
   tenantGovernance: Object.freeze({
     enabled: false,
     maxTenantsTracked: 1e3,

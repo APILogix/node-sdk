@@ -17,7 +17,7 @@ export declare const SAFETY_CEILINGS: Readonly<{
     readonly maxQueueSize: 100000;
     readonly minQueueSize: 1;
     readonly maxMemoryMb: 1024;
-    readonly minMemoryMb: 1;
+    readonly minMemoryMb: 16;
     readonly batchSize: 5000;
     readonly minBatchSize: 1;
     readonly flushIntervalMs: number;
@@ -75,4 +75,5 @@ export declare const SAFETY_CEILINGS: Readonly<{
     readonly workerOffloadThresholdBytes: number;
     readonly minWorkerOffloadThresholdBytes: 1024;
 }>;
+export declare const DEFAULT_MAX_MEMORY_MB = 64;
 export type SafetyCeilings = typeof SAFETY_CEILINGS;

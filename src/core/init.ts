@@ -894,9 +894,14 @@ function getQueueUtilization(): number {
   return Math.min(1, Math.max(0, utilization))
 }
 
+function getSdkBufferedBytes(): number {
+  return TransportRouter.getInstance()?.getTotalBufferedBytes() ?? 0
+}
+
 function configureAdaptivePressure(config: Readonly<RemoteConfigResponse>): void {
   adaptivePressure.configure({
-    maxMemoryMb: resolveMaxMemoryMb(config.limits.maxMemoryMb),
+    sdkBufferBudgetMb: resolveMaxMemoryMb(config.limits.maxMemoryMb),
+    getSdkBufferedBytes,
     getQueueUtilization: getQueueUtilization,
     runtimeMetrics: config.features.runtimeMetrics,
     eventLoopMonitoring: config.features.eventLoopMonitoring,

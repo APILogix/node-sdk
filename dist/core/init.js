@@ -949,9 +949,13 @@ function getQueueUtilization() {
     }
     return Math.min(1, Math.max(0, utilization));
 }
+function getSdkBufferedBytes() {
+    return TransportRouter.getInstance()?.getTotalBufferedBytes() ?? 0;
+}
 function configureAdaptivePressure(config) {
     adaptivePressure.configure({
-        maxMemoryMb: resolveMaxMemoryMb(config.limits.maxMemoryMb),
+        sdkBufferBudgetMb: resolveMaxMemoryMb(config.limits.maxMemoryMb),
+        getSdkBufferedBytes,
         getQueueUtilization: getQueueUtilization,
         runtimeMetrics: config.features.runtimeMetrics,
         eventLoopMonitoring: config.features.eventLoopMonitoring,

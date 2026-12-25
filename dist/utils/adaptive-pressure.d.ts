@@ -22,6 +22,7 @@ export interface PressureSnapshot {
     readonly state: PressureState;
     readonly memoryLevel: PressureLevel;
     readonly effectiveMemoryUtilization: number;
+    readonly sdkBufferUtilization: number;
     readonly eventLoopLagMs: number | null;
     readonly eventLoopUtilization: number;
     readonly queueUtilization: number;
@@ -38,8 +39,14 @@ export interface AdaptivePressureOptions {
     readonly requiredConsecutiveBadSamples?: number;
     /** Function to get current queue utilization (0.0–1.0). */
     readonly getQueueUtilization?: () => number;
-    /** Optional absolute heap ceiling (MB). Passed to MemoryPressureMonitor. */
+    /** SDK buffer budget (MB). Passed to MemoryPressureMonitor separately from process limits. */
+    readonly sdkBufferBudgetMb?: number;
+    /** Legacy alias for `sdkBufferBudgetMb`. Never treated as a process RSS ceiling. */
     readonly maxMemoryMb?: number;
+    /** Callback returning total retained SDK buffer bytes. */
+    readonly getSdkBufferedBytes?: () => number;
+    /** Optional explicit container/process RSS limit override (MB). */
+    readonly processMemoryLimitMb?: number;
     /** Whether to monitor runtime memory pressure. Default: true */
     readonly runtimeMetrics?: boolean;
     /** Whether to monitor event loop lag. Default: true */

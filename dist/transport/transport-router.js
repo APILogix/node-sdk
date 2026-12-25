@@ -314,6 +314,13 @@ export class TransportRouter {
         });
         return operation;
     }
+    getTotalBufferedBytes() {
+        let total = 0;
+        for (const queue of this.queues.values()) {
+            total += queue.getBufferedBytes();
+        }
+        return total;
+    }
     getHealth() {
         const routes = {};
         for (const route of this.registry.routes()) {

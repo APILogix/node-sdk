@@ -1,4 +1,4 @@
-import { SAFETY_CEILINGS } from './limits.js'
+import { DEFAULT_MAX_MEMORY_MB, SAFETY_CEILINGS } from './limits.js'
 import type {
   NormalizedRemoteConfig,
   SdkIdentityConfig,
@@ -205,7 +205,7 @@ export const DEFAULT_LIMITS: Readonly<LimitsConfig> = Object.freeze({
   maxAttributeLength: 8_192,
   maxPayloadSize: 4_194_304,
   maxQueueSize: 100_000,
-  maxMemoryMb: 256,
+  maxMemoryMb: DEFAULT_MAX_MEMORY_MB,
   tenantGovernance: Object.freeze({
     enabled: false,
     maxTenantsTracked: 1_000,

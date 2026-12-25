@@ -77,7 +77,7 @@ describe('Adaptive Pressure State Machine & Hysteresis', () => {
 
   it('MemoryPressureMonitor computes utilization against effective limit with hysteresis', () => {
     const memMonitor = new MemoryPressureMonitor({
-      maxMemoryMb: 1000,
+      processMemoryLimitMb: 1000,
       elevatedThreshold: 0.70,
       criticalThreshold: 0.88,
       elevatedExitThreshold: 0.60,

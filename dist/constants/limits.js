@@ -18,8 +18,8 @@ export const SAFETY_CEILINGS = Object.freeze({
     minPayloadSize: 1_024, // 1 KB
     maxQueueSize: 100_000,
     minQueueSize: 1,
-    maxMemoryMb: 1_024, // 1 GB
-    minMemoryMb: 1, // 1 MB
+    maxMemoryMb: 1_024, // 1 GB (SDK buffer budget ceiling, not a cap on process limits)
+    minMemoryMb: 16, // 16 MB (matches per-route queue buffer floor and control plane bounds)
     // Transport & Batching limits
     batchSize: 5_000,
     minBatchSize: 1,
@@ -84,3 +84,4 @@ export const SAFETY_CEILINGS = Object.freeze({
     workerOffloadThresholdBytes: 10 * 1024 * 1024, // 10 MB
     minWorkerOffloadThresholdBytes: 1_024, // 1 KB
 });
+export const DEFAULT_MAX_MEMORY_MB = 64;

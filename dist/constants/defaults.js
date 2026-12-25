@@ -1,4 +1,4 @@
-import { SAFETY_CEILINGS } from './limits.js';
+import { DEFAULT_MAX_MEMORY_MB, SAFETY_CEILINGS } from './limits.js';
 /** Set before release; verify-release-config.mjs must fail until this is a valid production HTTPS origin. */
 export const PRODUCTION_INGEST_ORIGIN = '';
 /** Default backend origin resolved from PRODUCTION_INGEST_ORIGIN (empty until configured). */
@@ -165,7 +165,7 @@ export const DEFAULT_LIMITS = Object.freeze({
     maxAttributeLength: 8_192,
     maxPayloadSize: 4_194_304,
     maxQueueSize: 100_000,
-    maxMemoryMb: 256,
+    maxMemoryMb: DEFAULT_MAX_MEMORY_MB,
     tenantGovernance: Object.freeze({
         enabled: false,
         maxTenantsTracked: 1_000,

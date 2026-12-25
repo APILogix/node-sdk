@@ -30,148 +30,214 @@ var memory_detector_exports = {};
 __export(memory_detector_exports, {
   clearMemoryDetectionCache: () => clearMemoryDetectionCache,
   detectMemoryLimit: () => detectMemoryLimit,
+  detectProcessMemoryLimits: () => detectProcessMemoryLimits,
   resolveMaxMemoryMb: () => resolveMaxMemoryMb
 });
 module.exports = __toCommonJS(memory_detector_exports);
 var import_node_fs = require("node:fs");
 var v8 = __toESM(require("node:v8"), 1);
 var os = __toESM(require("node:os"), 1);
+var import_limits = require("../constants/limits.js");
 var import_logger = require("./logger.js");
-const MIN_MEMORY_MB = 64;
-const MAX_MEMORY_MB = 1024;
-const FALLBACK_LIMIT_MB = 256;
-const UTILIZATION_FACTOR = 0.5;
-const CGROUP_UNLIMITED_THRESHOLD = 1099511627776;
-const CGROUP_V1_UNLIMITED = 9223372036854772e3;
+const FALLBACK_PROCESS_LIMIT_MB = 1024;
+const BYTES_PER_MB = 1024n * 1024n;
+const CGROUP_UNLIMITED_SENTINEL_BYTES = 1n << 50n;
 const CGROUP_V2_PATH = "/sys/fs/cgroup/memory.max";
 const CGROUP_V1_PATH = "/sys/fs/cgroup/memory/memory.limit_in_bytes";
 let cachedResult = null;
+let cachedProcessBase = null;
 function bytesToMb(bytes) {
   return Math.floor(bytes / (1024 * 1024));
 }
-function computeEffectiveLimit(detectedLimitMb) {
-  return Math.min(Math.max(Math.floor(detectedLimitMb * UTILIZATION_FACTOR), MIN_MEMORY_MB), MAX_MEMORY_MB);
-}
-function tryCgroupV2() {
+function readTotalMemBytes(probes) {
   try {
-    const raw = (0, import_node_fs.readFileSync)(CGROUP_V2_PATH, "utf-8").trim();
-    if (raw === "max") {
-      return null;
-    }
-    const value = Number(raw);
-    if (Number.isNaN(value) || value <= 0) {
-      return null;
-    }
-    if (value >= CGROUP_UNLIMITED_THRESHOLD) {
-      return null;
-    }
-    return value;
+    const value = probes?.totalmem ? probes.totalmem() : os.totalmem();
+    return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+  } catch {
+    return 0;
+  }
+}
+function readPlatform(probes) {
+  try {
+    return probes?.platform ? probes.platform() : os.platform();
+  } catch {
+    return "linux";
+  }
+}
+function readV8HeapLimitBytes(probes) {
+  try {
+    const value = probes?.heapSizeLimit ? probes.heapSizeLimit() : v8.getHeapStatistics().heap_size_limit;
+    return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+  } catch {
+    return 0;
+  }
+}
+function parseCgroupLimitMb(raw, totalMemBytes) {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed === "max" || !/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  let bytes;
+  try {
+    bytes = BigInt(trimmed);
+  } catch {
+    return null;
+  }
+  if (bytes <= 0n) {
+    return null;
+  }
+  if (bytes >= CGROUP_UNLIMITED_SENTINEL_BYTES) {
+    return null;
+  }
+  if (totalMemBytes > 0 && bytes >= BigInt(Math.floor(totalMemBytes))) {
+    return null;
+  }
+  const mb = Number(bytes / BYTES_PER_MB);
+  return mb >= 1 ? mb : null;
+}
+function tryCgroupMb(path, totalMemBytes, probes) {
+  try {
+    const reader = probes?.readFileSync ?? import_node_fs.readFileSync;
+    const raw = reader(path, "utf-8");
+    return parseCgroupLimitMb(raw, totalMemBytes);
   } catch {
     return null;
   }
 }
-function tryCgroupV1() {
-  try {
-    const raw = (0, import_node_fs.readFileSync)(CGROUP_V1_PATH, "utf-8").trim();
-    const value = Number(raw);
-    if (Number.isNaN(value) || value <= 0) {
-      return null;
-    }
-    if (value === CGROUP_V1_UNLIMITED) {
-      return null;
-    }
-    if (value >= CGROUP_UNLIMITED_THRESHOLD) {
-      return null;
-    }
-    return value;
-  } catch {
-    return null;
-  }
-}
-function tryV8Heap() {
-  return v8.getHeapStatistics().heap_size_limit;
-}
-function tryWindowsOs() {
-  if (os.platform() !== "win32") {
-    return null;
-  }
-  return os.totalmem();
-}
-function performDetection() {
-  const cgroupV2 = tryCgroupV2();
-  if (cgroupV2 !== null) {
-    const detectedLimitMb = bytesToMb(cgroupV2);
+function detectContainerOrOsLimit(probes) {
+  const totalMemBytes = readTotalMemBytes(probes);
+  const cgroupV2Mb = tryCgroupMb(CGROUP_V2_PATH, totalMemBytes, probes);
+  if (cgroupV2Mb !== null) {
     return {
-      detectedLimitMb,
-      effectiveLimitMb: computeEffectiveLimit(detectedLimitMb),
-      source: "cgroup-v2",
+      processLimitMb: cgroupV2Mb,
+      processLimitSource: "cgroup-v2",
       confidence: "high"
     };
   }
-  const cgroupV1 = tryCgroupV1();
-  if (cgroupV1 !== null) {
-    const detectedLimitMb = bytesToMb(cgroupV1);
+  const cgroupV1Mb = tryCgroupMb(CGROUP_V1_PATH, totalMemBytes, probes);
+  if (cgroupV1Mb !== null) {
     return {
-      detectedLimitMb,
-      effectiveLimitMb: computeEffectiveLimit(detectedLimitMb),
-      source: "cgroup-v1",
+      processLimitMb: cgroupV1Mb,
+      processLimitSource: "cgroup-v1",
       confidence: "high"
     };
   }
-  const heapLimit = tryV8Heap();
-  if (heapLimit > 0) {
-    const detectedLimitMb = bytesToMb(heapLimit);
-    return {
-      detectedLimitMb,
-      effectiveLimitMb: computeEffectiveLimit(detectedLimitMb),
-      source: "v8-heap",
-      confidence: "medium"
-    };
-  }
-  const winMem = tryWindowsOs();
-  if (winMem !== null && winMem > 0) {
-    const detectedLimitMb = bytesToMb(winMem);
-    return {
-      detectedLimitMb,
-      effectiveLimitMb: computeEffectiveLimit(detectedLimitMb),
-      source: "windows-os",
-      confidence: "low"
-    };
+  if (totalMemBytes > 0) {
+    const totalMemMb = bytesToMb(totalMemBytes);
+    if (totalMemMb >= 1) {
+      const source = readPlatform(probes) === "win32" ? "windows-os" : "os-totalmem";
+      return {
+        processLimitMb: totalMemMb,
+        processLimitSource: source,
+        confidence: "medium"
+      };
+    }
   }
   return {
-    detectedLimitMb: FALLBACK_LIMIT_MB,
-    effectiveLimitMb: computeEffectiveLimit(FALLBACK_LIMIT_MB),
+    processLimitMb: null,
+    processLimitSource: null,
+    confidence: "low"
+  };
+}
+function performDetection(probes) {
+  const base = detectContainerOrOsLimit(probes);
+  if (base.processLimitMb !== null && base.processLimitSource !== null) {
+    return {
+      detectedLimitMb: base.processLimitMb,
+      effectiveLimitMb: base.processLimitMb,
+      source: base.processLimitSource,
+      confidence: base.confidence
+    };
+  }
+  const heapLimitBytes = readV8HeapLimitBytes(probes);
+  if (heapLimitBytes > 0) {
+    const heapLimitMb = bytesToMb(heapLimitBytes);
+    if (heapLimitMb >= 1) {
+      return {
+        detectedLimitMb: heapLimitMb,
+        effectiveLimitMb: heapLimitMb,
+        source: "v8-heap",
+        confidence: "medium"
+      };
+    }
+  }
+  return {
+    detectedLimitMb: FALLBACK_PROCESS_LIMIT_MB,
+    effectiveLimitMb: FALLBACK_PROCESS_LIMIT_MB,
     source: "fallback",
     confidence: "low"
   };
 }
-function detectMemoryLimit() {
-  if (cachedResult !== null) {
+function detectMemoryLimit(probes) {
+  if (!probes && cachedResult !== null) {
     return cachedResult;
   }
-  const result = performDetection();
-  cachedResult = result;
-  try {
-    const logger = (0, import_logger.getLogger)();
-    logger.debug(
-      `[memory-detector] Detected memory limit: ${result.detectedLimitMb} MB (effective: ${result.effectiveLimitMb} MB) via ${result.source} [confidence: ${result.confidence}]`
-    );
-  } catch {
+  const result = performDetection(probes);
+  if (!probes) {
+    cachedResult = result;
+    try {
+      (0, import_logger.getLogger)().debug(
+        `[memory-detector] Detected process memory limit: ${result.detectedLimitMb} MB via ${result.source} [confidence: ${result.confidence}]`
+      );
+    } catch {
+    }
   }
   return result;
 }
+function detectProcessMemoryLimits(probes) {
+  let base;
+  if (!probes) {
+    if (cachedProcessBase === null) {
+      cachedProcessBase = detectContainerOrOsLimit();
+    }
+    base = cachedProcessBase;
+  } else {
+    base = detectContainerOrOsLimit(probes);
+  }
+  const heapLimitBytes = readV8HeapLimitBytes(probes);
+  const v8HeapLimitMb = heapLimitBytes > 0 ? bytesToMb(heapLimitBytes) : null;
+  return {
+    processLimitMb: base.processLimitMb,
+    processLimitSource: base.processLimitSource,
+    v8HeapLimitMb: v8HeapLimitMb !== null && v8HeapLimitMb >= 1 ? v8HeapLimitMb : null,
+    confidence: base.confidence
+  };
+}
 function resolveMaxMemoryMb(userValue) {
   if (userValue === "auto") {
-    return detectMemoryLimit().effectiveLimitMb;
+    return import_limits.DEFAULT_MAX_MEMORY_MB;
   }
-  return Math.min(Math.max(Math.floor(userValue), MIN_MEMORY_MB), MAX_MEMORY_MB);
+  const min = import_limits.SAFETY_CEILINGS.minMemoryMb;
+  const max = import_limits.SAFETY_CEILINGS.maxMemoryMb;
+  if (!Number.isFinite(userValue)) {
+    try {
+      (0, import_logger.getLogger)().warn(
+        `[memory-detector] Invalid limits.maxMemoryMb=${String(userValue)}; using default ${import_limits.DEFAULT_MAX_MEMORY_MB} MB`
+      );
+    } catch {
+    }
+    return import_limits.DEFAULT_MAX_MEMORY_MB;
+  }
+  const floored = Math.floor(userValue);
+  const clamped = Math.min(Math.max(floored, min), max);
+  if (clamped !== floored) {
+    try {
+      (0, import_logger.getLogger)().warn(
+        `[memory-detector] Clamped limits.maxMemoryMb from ${userValue} MB to ${clamped} MB (allowed range: [${min}, ${max}] MB)`
+      );
+    } catch {
+    }
+  }
+  return clamped;
 }
 function clearMemoryDetectionCache() {
   cachedResult = null;
+  cachedProcessBase = null;
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   clearMemoryDetectionCache,
   detectMemoryLimit,
+  detectProcessMemoryLimits,
   resolveMaxMemoryMb
 });
