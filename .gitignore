@@ -10,4 +10,6 @@ cubicle/
 .pulse/
 dist-tests/
 .tmp/
+sdk-audit/
+
 
