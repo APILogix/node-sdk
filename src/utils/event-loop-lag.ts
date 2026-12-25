@@ -43,6 +43,8 @@ export interface EventLoopLagOptions {
   readonly resolutionMs?: number
   /** Legacy resolution option. Automatically normalized to milliseconds. */
   readonly resolutionNs?: number
+  /** Whether to run an internal emit+reset timer. Set false when another owner calls readAndReset(). Default: true */
+  readonly autoEmit?: boolean
 }
 
 /**
@@ -54,12 +56,14 @@ export interface EventLoopLagOptions {
 export class EventLoopLagMonitor extends EventEmitter {
   private readonly emitIntervalMs: number
   private readonly resolutionMs: number
+  private readonly autoEmit: boolean
   private histogram: IntervalHistogram | null = null
   private timer: NodeJS.Timeout | null = null
 
   constructor(options: EventLoopLagOptions = {}) {
     super()
     this.emitIntervalMs = options.emitIntervalMs ?? 10_000
+    this.autoEmit = options.autoEmit ?? true
 
     // Node.js perf_hooks.monitorEventLoopDelay({ resolution }) expects MILLISECONDS (default: 10).
     // Normalize resolutionNs if passed (e.g. 20_000_000 ns -> 20 ms).
@@ -86,14 +90,16 @@ export class EventLoopLagMonitor extends EventEmitter {
       return
     }
 
-    this.timer = setInterval(() => {
-      try {
-        this.emitStats()
-      } catch {}
-    }, this.emitIntervalMs)
+    if (this.autoEmit) {
+      this.timer = setInterval(() => {
+        try {
+          this.emitStats()
+        } catch {}
+      }, this.emitIntervalMs)
 
-    // Don't hold the process open for monitoring
-    this.timer.unref()
+      // Don't hold the process open for monitoring
+      this.timer.unref()
+    }
   }
 
   /** Stop monitoring and clean up. */
@@ -116,10 +122,29 @@ export class EventLoopLagMonitor extends EventEmitter {
     }
   }
 
+  /**
+   * Read the current window's lag stats and immediately reset the histogram.
+   * Returns null ("unknown") when no samples were collected — never returns 0 or stale stats.
+   */
+  readAndReset(): EventLoopLagStats | null {
+    if (!this.histogram) return null
+    const stats = this.readHistogramOrNull(this.histogram)
+    try {
+      this.histogram.reset()
+    } catch {}
+    if (stats) {
+      this.lastStats = stats
+      if (this.listenerCount('lag') > 0) {
+        try { this.emit('lag', stats) } catch {}
+      }
+    }
+    return stats
+  }
+
   /** Get current lag stats without emitting an event. */
   getStats(): EventLoopLagStats | null {
     if (!this.histogram) return null
-    return this.extractHistogramStats(this.histogram)
+    return this.readHistogramOrNull(this.histogram)
   }
 
   /** Returns true if event loop lag p99 exceeds the given threshold (ms). */
@@ -130,32 +155,24 @@ export class EventLoopLagMonitor extends EventEmitter {
   }
 
   private emitStats(): void {
-    const stats = this.getStats()
+    const stats = this.readAndReset()
     if (!stats) return
-
-    this.emit('lag', stats)
-
-    // Reset histogram for the next interval so stats are per-window
-    this.histogram?.reset()
-  }
-
-  private extractHistogramStats(h: IntervalHistogram): EventLoopLagStats {
-    return this.readHistogram(h)
   }
 
   private lastStats: EventLoopLagStats | null = null
 
-  private readHistogram(h: IntervalHistogram): EventLoopLagStats {
+  private readHistogramOrNull(h: IntervalHistogram): EventLoopLagStats | null {
     const nsToMs = (ns: number): number => {
       if (!Number.isFinite(ns) || ns < 0 || ns > 3_600_000_000_000) return 0
       return Math.round((ns / 1_000_000) * 100) / 100
     }
     const minRaw = h.min
-    // When count === 0, perf_hooks reports min as 9223372036854776000 (2^63 - 1) and mean as NaN
+    // When count === 0, perf_hooks reports min as 2^63 - 1 and mean as NaN.
+    // Return null ("unknown") instead of 0 or stale cached stats.
     if (!Number.isFinite(h.mean) || minRaw > h.max || h.mean < 0) {
-      return this.lastStats ?? { min: 0, max: 0, mean: 0, p50: 0, p90: 0, p95: 0, p99: 0, stddev: 0 }
+      return null
     }
-    const stats: EventLoopLagStats = {
+    return {
       min: nsToMs(minRaw),
       max: nsToMs(h.max),
       mean: nsToMs(h.mean),
@@ -165,7 +182,5 @@ export class EventLoopLagMonitor extends EventEmitter {
       p99: nsToMs(h.percentile(99)),
       stddev: nsToMs(h.stddev),
     }
-    this.lastStats = stats
-    return stats
   }
 }

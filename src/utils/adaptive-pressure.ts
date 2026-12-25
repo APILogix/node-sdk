@@ -37,7 +37,7 @@ export interface PressureSnapshot {
   readonly state: PressureState
   readonly memoryLevel: PressureLevel
   readonly effectiveMemoryUtilization: number
-  readonly eventLoopLagMs: number
+  readonly eventLoopLagMs: number | null
   readonly eventLoopUtilization: number
   readonly queueUtilization: number
   readonly gcPressure: number
@@ -171,13 +171,14 @@ export class AdaptivePressureMonitor {
       pollIntervalMs: this.pollIntervalMs,
       maxMemoryMb: options.maxMemoryMb,
     })
-    this.lagMonitor = new EventLoopLagMonitor({ emitIntervalMs: this.pollIntervalMs })
+    // AdaptivePressureMonitor is the sole owner that reads and resets the lag histogram.
+    this.lagMonitor = new EventLoopLagMonitor({ emitIntervalMs: this.pollIntervalMs, autoEmit: false })
     this.lastSnapshot = {
       level: 'normal',
       state: 'HEALTHY',
       memoryLevel: 'normal',
       effectiveMemoryUtilization: 0,
-      eventLoopLagMs: 0,
+      eventLoopLagMs: null,
       eventLoopUtilization: 0,
       queueUtilization: 0,
       gcPressure: 0,
@@ -245,7 +246,7 @@ export class AdaptivePressureMonitor {
     this.consecutiveHighElu = 0
     this.consecutiveBadRuntimeSamples = 0
     this.lastSnapshot = { ...this.lastSnapshot, level: 'normal', state: 'HEALTHY',
-      eventLoopLagMs: 0, eventLoopUtilization: 0, gcPressure: 0, score: 0 }
+      eventLoopLagMs: null, eventLoopUtilization: 0, gcPressure: 0, score: 0 }
   }
 
   configure(options: AdaptivePressureOptions): void {
@@ -336,9 +337,12 @@ export class AdaptivePressureMonitor {
     const nowPerf = performance.now()
     const inWarmup = nowPerf < this.warmupUntilMs
 
-    const currentLagMs = this.options.eventLoopMonitoring
-      ? (this.lagMonitor.getStats()?.p99 ?? 0)
-      : 0
+    const lagStats = this.options.eventLoopMonitoring
+      ? (typeof this.lagMonitor.readAndReset === 'function'
+          ? this.lagMonitor.readAndReset()
+          : this.lagMonitor.getStats())
+      : null
+    const currentLagMs: number | null = lagStats ? lagStats.p99 : null
     const eventLoopUtilization = this.readEventLoopUtilization()
 
     let gcPressure = 0
@@ -379,23 +383,35 @@ export class AdaptivePressureMonitor {
 
     // Event-loop and GC signals are ignored during warmup and require
     // `requiredConsecutiveBadSamples` consecutive bad polls before escalating.
+    // Unknown lag (null / no samples) is neither a good nor a bad sample.
     let runtimeScore = 0
     if (!inWarmup) {
-      if (eventLoopUtilization >= 0.97) this.consecutiveHighElu++
-      else this.consecutiveHighElu = 0
+      const lagKnown = this.options.eventLoopMonitoring && currentLagMs !== null
+      const eluKnown = this.options.protectApplication && eventLoopUtilization > 0
+      const gcKnown = this.options.gcMonitoring
 
-      const lagScore = scoreLag(currentLagMs)
-      const eluScore = scoreEventLoopUtilization(eventLoopUtilization, this.consecutiveHighElu)
-      const gcScore = scoreGC(gcPressure)
+      if (eluKnown) {
+        if (eventLoopUtilization >= 0.97) this.consecutiveHighElu++
+        else this.consecutiveHighElu = 0
+      }
+
+      const lagScore = lagKnown ? scoreLag(currentLagMs!) : 0
+      const eluScore = eluKnown ? scoreEventLoopUtilization(eventLoopUtilization, this.consecutiveHighElu) : 0
+      const gcScore = gcKnown ? scoreGC(gcPressure) : 0
       const rawRuntimeScore = Math.max(lagScore, eluScore, gcScore)
-      if (rawRuntimeScore >= ENTER_ELEVATED_SCORE) {
-        this.consecutiveBadRuntimeSamples++
-      } else {
-        this.consecutiveBadRuntimeSamples = 0
+
+      if (lagKnown || eluKnown || gcKnown) {
+        if (rawRuntimeScore >= ENTER_ELEVATED_SCORE) {
+          this.consecutiveBadRuntimeSamples++
+        } else {
+          this.consecutiveBadRuntimeSamples = 0
+        }
+        if (this.consecutiveBadRuntimeSamples >= this.requiredConsecutiveBadSamples) {
+          runtimeScore = rawRuntimeScore
+        }
       }
-      if (this.consecutiveBadRuntimeSamples >= this.requiredConsecutiveBadSamples) {
-        runtimeScore = rawRuntimeScore
-      }
+      // If all monitored runtime signals are unknown (e.g. lag === null and no ELU/GC),
+      // leave consecutiveBadRuntimeSamples unchanged.
     } else {
       this.consecutiveHighElu = 0
       this.consecutiveBadRuntimeSamples = 0
