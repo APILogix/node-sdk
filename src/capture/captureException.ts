@@ -86,12 +86,28 @@ export function captureException(
 
     const ctx = getRequestContext()
 
+    // Prefer explicit statusCode/status attached to the thrown error over Express's
+    // default res.statusCode (which is still 200 inside handlers before res.status() runs).
+    const errRecord = normalized as unknown as Record<string, unknown>
+    if (typeof errRecord['statusCode'] === 'number' && Number.isFinite(errRecord['statusCode'])) {
+      statusCode = errRecord['statusCode'] as number
+    } else if (typeof errRecord['status'] === 'number' && Number.isFinite(errRecord['status'])) {
+      statusCode = errRecord['status'] as number
+    }
+
     // Automatically enrich HTTP information and mechanism/handled metadata from the active request context store if present.
     if (ctx?.extra) {
-      if (typeof ctx.extra.getStatusCode === 'function') {
-        try { statusCode = ctx.extra.getStatusCode() } catch {}
-      } else if (typeof (ctx.extra as Record<string, unknown>)['statusCode'] === 'number') {
-        statusCode = (ctx.extra as Record<string, unknown>)['statusCode'] as number
+      if (statusCode === undefined) {
+        if (typeof ctx.extra.getStatusCode === 'function') {
+          try {
+            const resStatus = ctx.extra.getStatusCode()
+            if (typeof resStatus === 'number' && resStatus >= 400) {
+              statusCode = resStatus
+            }
+          } catch {}
+        } else if (typeof (ctx.extra as Record<string, unknown>)['statusCode'] === 'number') {
+          statusCode = (ctx.extra as Record<string, unknown>)['statusCode'] as number
+        }
       }
       if (typeof ctx.extra.getMethod === 'function') {
         try { method = ctx.extra.getMethod() } catch {}
@@ -109,12 +125,6 @@ export function captureException(
       if (handledOverride === undefined && typeof ctx.extra.handled === 'boolean') {
         handled = ctx.extra.handled
       }
-    }
-
-    if (!statusCode && typeof (normalized as unknown as Record<string, unknown>)['statusCode'] === 'number') {
-      statusCode = (normalized as unknown as Record<string, unknown>)['statusCode'] as number
-    } else if (!statusCode && typeof (normalized as unknown as Record<string, unknown>)['status'] === 'number') {
-      statusCode = (normalized as unknown as Record<string, unknown>)['status'] as number
     }
 
     const activeSpan = trace.getActiveSpan()

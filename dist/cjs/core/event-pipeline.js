@@ -917,10 +917,15 @@ function enrichFromContext(event) {
     }
   }
   try {
+    const existingSessionId = boundedCorrelationId(enrichment["sessionId"]) ?? boundedCorrelationId(ctx?.sessionId);
+    if (existingSessionId && !enrichment["sessionId"]) {
+      enrichment["sessionId"] = existingSessionId;
+    }
     const sessionMgr = (0, import_session_manager.peekSessionManager)();
     if (sessionMgr) {
-      const sessionId = sessionMgr.getSession().id;
-      enrichment["sessionId"] = sessionId;
+      if (!enrichment["sessionId"]) {
+        enrichment["sessionId"] = sessionMgr.getSession().id;
+      }
       if (event.type === "error") {
         sessionMgr.recordError();
       } else {

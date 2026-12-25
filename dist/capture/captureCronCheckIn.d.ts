@@ -1,6 +1,16 @@
 export interface CronCheckInOptions {
     /** Optional duration in milliseconds. */
     duration?: number;
+    /** Optional human-readable monitor name. */
+    monitorName?: string;
+    /** Optional ISO timestamp when execution started. */
+    startedAt?: string;
+    /** Optional ISO timestamp when execution finished. */
+    finishedAt?: string;
+    /** Optional check-in type ('scheduled' | 'heartbeat'). */
+    checkinType?: string;
+    /** Optional schedule type ('crontab' | 'interval' | 'manual'). */
+    scheduleType?: string;
     /** Environment string, overrides the global SDK config if provided. */
     environment?: string;
 }

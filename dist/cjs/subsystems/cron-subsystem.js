@@ -64,6 +64,7 @@ class CronSubsystem {
   checkIn(monitorSlug, status, options) {
     if (this.destroyed || !import_entitlement_gate.EntitlementGate.isAllowed("crons")) return;
     const logger = (0, import_logger.getLogger)();
+    let startedAtMs;
     if (status === "in_progress" && (this.inFlight.size < MAX_IN_FLIGHT_MONITORS || this.inFlight.has(monitorSlug))) {
       const timeoutMs = this.monitorTimeoutMs;
       const environment = options?.environment ?? this.metadata.environment;
@@ -110,12 +111,16 @@ class CronSubsystem {
     } else if (status !== "in_progress") {
       const existing = this.inFlight.get(monitorSlug);
       if (existing) {
+        startedAtMs = existing.startedAt;
         if (existing.timeoutHandle) clearTimeout(existing.timeoutHandle);
         this.inFlight.delete(monitorSlug);
       }
     }
     const now = Date.now();
     const iso = new Date(now).toISOString();
+    const resolvedStartedAt = options?.startedAt ?? (status === "in_progress" ? iso : startedAtMs !== void 0 ? new Date(startedAtMs).toISOString() : void 0);
+    const resolvedFinishedAt = options?.finishedAt ?? (status !== "in_progress" ? iso : void 0);
+    const resolvedDuration = options?.duration ?? (status !== "in_progress" && startedAtMs !== void 0 ? Math.max(0, now - startedAtMs) : void 0);
     const event = {
       type: "cron_checkin",
       monitorSlug,
@@ -123,7 +128,12 @@ class CronSubsystem {
       timestamp: now,
       timestampIso: iso,
       clientTimestamp: iso,
-      duration: options?.duration,
+      duration: resolvedDuration,
+      ...options?.monitorName ? { monitorName: options.monitorName } : {},
+      ...resolvedStartedAt ? { startedAt: resolvedStartedAt } : {},
+      ...resolvedFinishedAt ? { finishedAt: resolvedFinishedAt } : {},
+      ...options?.checkinType ? { checkinType: options.checkinType } : {},
+      ...options?.scheduleType ? { scheduleType: options.scheduleType } : {},
       environment: options?.environment ?? this.metadata.environment,
       metadata: this.metadata
     };

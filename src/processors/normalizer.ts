@@ -222,6 +222,9 @@ export function normalizeEvent(event: SDKEvent, metadata: EventMetadata): SDKEve
       return base as unknown as SDKEvent
     case 'cron_checkin':
       base.monitorSlug = truncateString(base.monitorSlug, 256, budget)
+      if (typeof base.monitorName === 'string') {
+        base.monitorName = truncateString(base.monitorName, 256, budget)
+      }
       return base as unknown as SDKEvent
     default:
       return base as unknown as SDKEvent

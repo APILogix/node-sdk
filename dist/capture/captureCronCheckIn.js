@@ -49,6 +49,11 @@ export function captureCronCheckIn(monitorSlug, status, options) {
             timestampIso: iso,
             clientTimestamp: iso,
             duration: options?.duration,
+            ...(options?.monitorName ? { monitorName: options.monitorName } : {}),
+            ...(options?.startedAt ? { startedAt: options.startedAt } : {}),
+            ...(options?.finishedAt ? { finishedAt: options.finishedAt } : {}),
+            ...(options?.checkinType ? { checkinType: options.checkinType } : {}),
+            ...(options?.scheduleType ? { scheduleType: options.scheduleType } : {}),
             environment: options?.environment,
         };
         const receipt = enqueueEvent(event);

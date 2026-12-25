@@ -62,16 +62,30 @@ export function captureException(error, severity) {
         let mechanism = mechanismOverride ?? 'manual';
         let handled = handledOverride ?? true;
         const ctx = getRequestContext();
+        // Prefer explicit statusCode/status attached to the thrown error over Express's
+        // default res.statusCode (which is still 200 inside handlers before res.status() runs).
+        const errRecord = normalized;
+        if (typeof errRecord['statusCode'] === 'number' && Number.isFinite(errRecord['statusCode'])) {
+            statusCode = errRecord['statusCode'];
+        }
+        else if (typeof errRecord['status'] === 'number' && Number.isFinite(errRecord['status'])) {
+            statusCode = errRecord['status'];
+        }
         // Automatically enrich HTTP information and mechanism/handled metadata from the active request context store if present.
         if (ctx?.extra) {
-            if (typeof ctx.extra.getStatusCode === 'function') {
-                try {
-                    statusCode = ctx.extra.getStatusCode();
+            if (statusCode === undefined) {
+                if (typeof ctx.extra.getStatusCode === 'function') {
+                    try {
+                        const resStatus = ctx.extra.getStatusCode();
+                        if (typeof resStatus === 'number' && resStatus >= 400) {
+                            statusCode = resStatus;
+                        }
+                    }
+                    catch { }
                 }
-                catch { }
-            }
-            else if (typeof ctx.extra['statusCode'] === 'number') {
-                statusCode = ctx.extra['statusCode'];
+                else if (typeof ctx.extra['statusCode'] === 'number') {
+                    statusCode = ctx.extra['statusCode'];
+                }
             }
             if (typeof ctx.extra.getMethod === 'function') {
                 try {
@@ -98,12 +112,6 @@ export function captureException(error, severity) {
             if (handledOverride === undefined && typeof ctx.extra.handled === 'boolean') {
                 handled = ctx.extra.handled;
             }
-        }
-        if (!statusCode && typeof normalized['statusCode'] === 'number') {
-            statusCode = normalized['statusCode'];
-        }
-        else if (!statusCode && typeof normalized['status'] === 'number') {
-            statusCode = normalized['status'];
         }
         const activeSpan = trace.getActiveSpan();
         if (activeSpan) {

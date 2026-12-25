@@ -37,6 +37,11 @@ export declare class CronSubsystem {
      */
     checkIn(monitorSlug: string, status: 'ok' | 'error' | 'in_progress', options?: {
         duration?: number;
+        monitorName?: string;
+        startedAt?: string;
+        finishedAt?: string;
+        checkinType?: string;
+        scheduleType?: string;
         environment?: string;
     }): void;
     /**

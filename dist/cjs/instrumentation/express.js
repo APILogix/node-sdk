@@ -445,6 +445,7 @@ function lynktraceMiddleware(options = {}) {
                       ...bodySnapshot.body ? { body: bodySnapshot.body } : {},
                       ...bodySnapshot.bodySize !== void 0 ? { bodySize: bodySnapshot.bodySize } : {},
                       ...responseSize !== void 0 ? { responseSize } : {},
+                      framework: "express",
                       route
                     });
                   } catch (err) {

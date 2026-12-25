@@ -8,6 +8,16 @@ import type { CronCheckInEvent } from '../types/event.js'
 export interface CronCheckInOptions {
   /** Optional duration in milliseconds. */
   duration?: number
+  /** Optional human-readable monitor name. */
+  monitorName?: string
+  /** Optional ISO timestamp when execution started. */
+  startedAt?: string
+  /** Optional ISO timestamp when execution finished. */
+  finishedAt?: string
+  /** Optional check-in type ('scheduled' | 'heartbeat'). */
+  checkinType?: string
+  /** Optional schedule type ('crontab' | 'interval' | 'manual'). */
+  scheduleType?: string
   /** Environment string, overrides the global SDK config if provided. */
   environment?: string
 }
@@ -63,6 +73,11 @@ export function captureCronCheckIn(
       timestampIso: iso,
       clientTimestamp: iso,
       duration: options?.duration,
+      ...(options?.monitorName ? { monitorName: options.monitorName } : {}),
+      ...(options?.startedAt ? { startedAt: options.startedAt } : {}),
+      ...(options?.finishedAt ? { finishedAt: options.finishedAt } : {}),
+      ...(options?.checkinType ? { checkinType: options.checkinType } : {}),
+      ...(options?.scheduleType ? { scheduleType: options.scheduleType } : {}),
       environment: options?.environment,
     }
     const receipt = enqueueEvent(event)

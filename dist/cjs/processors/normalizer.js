@@ -207,6 +207,9 @@ function normalizeEvent(event, metadata) {
       return base;
     case "cron_checkin":
       base.monitorSlug = truncateString(base.monitorSlug, 256, budget);
+      if (typeof base.monitorName === "string") {
+        base.monitorName = truncateString(base.monitorName, 256, budget);
+      }
       return base;
     default:
       return base;

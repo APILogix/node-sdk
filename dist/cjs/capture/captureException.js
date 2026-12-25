@@ -66,14 +66,25 @@ function captureException(error, severity) {
     let mechanism = mechanismOverride ?? "manual";
     let handled = handledOverride ?? true;
     const ctx = (0, import_context.getRequestContext)();
+    const errRecord = normalized;
+    if (typeof errRecord["statusCode"] === "number" && Number.isFinite(errRecord["statusCode"])) {
+      statusCode = errRecord["statusCode"];
+    } else if (typeof errRecord["status"] === "number" && Number.isFinite(errRecord["status"])) {
+      statusCode = errRecord["status"];
+    }
     if (ctx?.extra) {
-      if (typeof ctx.extra.getStatusCode === "function") {
-        try {
-          statusCode = ctx.extra.getStatusCode();
-        } catch {
+      if (statusCode === void 0) {
+        if (typeof ctx.extra.getStatusCode === "function") {
+          try {
+            const resStatus = ctx.extra.getStatusCode();
+            if (typeof resStatus === "number" && resStatus >= 400) {
+              statusCode = resStatus;
+            }
+          } catch {
+          }
+        } else if (typeof ctx.extra["statusCode"] === "number") {
+          statusCode = ctx.extra["statusCode"];
         }
-      } else if (typeof ctx.extra["statusCode"] === "number") {
-        statusCode = ctx.extra["statusCode"];
       }
       if (typeof ctx.extra.getMethod === "function") {
         try {
@@ -99,11 +110,6 @@ function captureException(error, severity) {
       if (handledOverride === void 0 && typeof ctx.extra.handled === "boolean") {
         handled = ctx.extra.handled;
       }
-    }
-    if (!statusCode && typeof normalized["statusCode"] === "number") {
-      statusCode = normalized["statusCode"];
-    } else if (!statusCode && typeof normalized["status"] === "number") {
-      statusCode = normalized["status"];
     }
     const activeSpan = import_api.trace.getActiveSpan();
     if (activeSpan) {

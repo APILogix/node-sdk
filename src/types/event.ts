@@ -61,6 +61,7 @@ export interface RequestEvent {
   readonly userAgent?: string | undefined
   readonly referer?: string | undefined
   readonly route?: string | undefined
+  readonly framework?: string | undefined
   readonly traceId?: string | undefined
   readonly spanId?: string | undefined
   readonly metadata?: EventMetadata | undefined
@@ -219,6 +220,11 @@ export interface CronCheckInEvent {
   /** Client timestamp in UTC ISO 8601 (alias for clock reconciliation). */
   readonly clientTimestamp?: string | undefined
   readonly duration?: number | undefined
+  readonly monitorName?: string | undefined
+  readonly startedAt?: string | undefined
+  readonly finishedAt?: string | undefined
+  readonly checkinType?: string | undefined
+  readonly scheduleType?: string | undefined
   readonly environment?: string | undefined
   readonly metadata?: EventMetadata | undefined
 }

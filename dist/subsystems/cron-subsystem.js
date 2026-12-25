@@ -59,6 +59,7 @@ export class CronSubsystem {
         if (this.destroyed || !EntitlementGate.isAllowed('crons'))
             return;
         const logger = getLogger();
+        let startedAtMs;
         // Keep forwarding check-ins when the local watchdog budget is full.
         if (status === 'in_progress' && (this.inFlight.size < MAX_IN_FLIGHT_MONITORS || this.inFlight.has(monitorSlug))) {
             const timeoutMs = this.monitorTimeoutMs;
@@ -112,6 +113,7 @@ export class CronSubsystem {
             // Completing a monitor — clear in-flight tracking
             const existing = this.inFlight.get(monitorSlug);
             if (existing) {
+                startedAtMs = existing.startedAt;
                 if (existing.timeoutHandle)
                     clearTimeout(existing.timeoutHandle);
                 this.inFlight.delete(monitorSlug);
@@ -119,6 +121,11 @@ export class CronSubsystem {
         }
         const now = Date.now();
         const iso = new Date(now).toISOString();
+        const resolvedStartedAt = options?.startedAt
+            ?? (status === 'in_progress' ? iso : (startedAtMs !== undefined ? new Date(startedAtMs).toISOString() : undefined));
+        const resolvedFinishedAt = options?.finishedAt ?? (status !== 'in_progress' ? iso : undefined);
+        const resolvedDuration = options?.duration
+            ?? (status !== 'in_progress' && startedAtMs !== undefined ? Math.max(0, now - startedAtMs) : undefined);
         const event = {
             type: 'cron_checkin',
             monitorSlug,
@@ -126,7 +133,12 @@ export class CronSubsystem {
             timestamp: now,
             timestampIso: iso,
             clientTimestamp: iso,
-            duration: options?.duration,
+            duration: resolvedDuration,
+            ...(options?.monitorName ? { monitorName: options.monitorName } : {}),
+            ...(resolvedStartedAt ? { startedAt: resolvedStartedAt } : {}),
+            ...(resolvedFinishedAt ? { finishedAt: resolvedFinishedAt } : {}),
+            ...(options?.checkinType ? { checkinType: options.checkinType } : {}),
+            ...(options?.scheduleType ? { scheduleType: options.scheduleType } : {}),
             environment: options?.environment ?? this.metadata.environment,
             metadata: this.metadata,
         };
