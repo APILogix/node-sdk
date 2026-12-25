@@ -508,17 +508,24 @@ export class AdaptivePressureMonitor {
         return 'CRITICAL'
 
       case 'RECOVERING':
-        // If pressure re-spikes during recovery, return to high/critical immediately
-        if (score >= ENTER_CRITICAL_SCORE) return 'CRITICAL'
-        if (score >= ENTER_PRESSURE_SCORE) return 'PRESSURED'
+        // If pressure re-spikes during recovery, reset stability counter and return immediately.
+        if (score >= ENTER_CRITICAL_SCORE) {
+          this.recoveryCycles = 0
+          return 'CRITICAL'
+        }
+        if (score >= ENTER_PRESSURE_SCORE) {
+          this.recoveryCycles = 0
+          return 'PRESSURED'
+        }
 
         this.recoveryCycles++
-        // Hold RECOVERING state for at least 2 consecutive healthy cycles
+        // Hold RECOVERING state for at least 2 consecutive polls below ENTER_PRESSURE_SCORE (55).
         if (score < EXIT_ELEVATED_SCORE && this.recoveryCycles >= 2) {
           this.recoveryCycles = 0
           return 'HEALTHY'
         }
-        if (score < EXIT_PRESSURE_SCORE && this.recoveryCycles >= 2) {
+        if (this.recoveryCycles >= 2) {
+          this.recoveryCycles = 0
           return 'ELEVATED'
         }
         return 'RECOVERING'
