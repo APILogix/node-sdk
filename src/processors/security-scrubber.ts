@@ -533,6 +533,13 @@ export class SecurityScrubber {
       }
       this.cleanStrings.add(str)
     }
+    if (truncated && this.piiConfig.enabled && this.piiConfig.maskCreditCards !== false) {
+      // Never leak a partial PAN prefix straddling the string/budget truncation cut.
+      str = str.replace(/(?<!\d)\d(?:[\d -]{2,22})$/, match => {
+        const digits = match.replace(/[\s-]/g, '')
+        return digits.length >= 4 && digits.length <= 19 ? REDACTED : match
+      })
+    }
     return truncated ? `${str}…[truncated]` : str
   }
 
