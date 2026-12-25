@@ -362,9 +362,11 @@ class LoadShedder {
   }
   logShed(priority, state) {
     const now = Date.now();
-    if (now - this.lastWarningAt < 1e4) return;
+    if (now - this.lastWarningAt < 6e4) return;
     this.lastWarningAt = now;
-    (0, import_logger.getLogger)().warn("Load shedder active \u2014 dropping telemetry", {
+    const affected = priority === "p3_low" ? "info logs are being sampled" : "non-error spans/requests are being sampled";
+    (0, import_logger.getLogger)().warn(`High load detected \u2014 ${affected} (errors and cron jobs are kept). Reduce app load or check memory/CPU if this continues.`);
+    (0, import_logger.getLogger)().debug("Load shedder active", {
       priority,
       pressureLevel: this.getPressureLevel(),
       pressureState: state,

@@ -100,11 +100,11 @@ class LoggingSubsystem {
   start() {
     if (this.intercepted || this.destroyed || !this.config.enabled) return;
     if (this.config.captureConsole) this.installInterceptors();
-    (0, import_logger.getLogger)().info("[LoggingSubsystem] Started");
+    (0, import_logger.getLogger)().debug("[LoggingSubsystem] Started");
   }
   stop() {
     this.removeInterceptors();
-    (0, import_logger.getLogger)().info("[LoggingSubsystem] Stopped");
+    (0, import_logger.getLogger)().debug("[LoggingSubsystem] Stopped");
   }
   captureLog(level, message, args, loggerSource = "custom", attributes) {
     if (this.destroyed || !this.config.enabled || !import_entitlement_gate.EntitlementGate.isAllowed("logging") || !this.isLevelAllowed(level)) return;

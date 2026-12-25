@@ -288,9 +288,9 @@ async function init(options) {
   if (validationError) {
     const logger = (0, import_logger.getLogger)();
     if (validationError.code === "INVALID_API_KEY" || validationError.code === "SDK_API_KEY_MISSING") {
-      logger.error("SDK disabled: missing or invalid API key");
+      logger.error("API key is missing or invalid. Telemetry is disabled. Check your apiKey option and restart.");
     } else {
-      logger.error("SDK disabled: invalid telemetry init options");
+      logger.error("Invalid SDK configuration. Telemetry is disabled. Check your init() options and restart.");
     }
     import_runtime_modules.runtimeModules.autoInstrument?.resetAutoInstrumentations();
     import_queue.eventQueue.drainAll();
@@ -370,7 +370,7 @@ async function initialize(options, budgetMs) {
     await new Promise((resolve) => setImmediate(resolve));
     if (stopped()) return void 0;
   }
-  logger.info("Telemetry initialization started", {
+  logger.debug("Telemetry initialization started", {
     endpoint: "/v1/init"
   });
   const overallTimeoutMs = budgetMs ?? options.initTimeoutMs ?? 3e3;
@@ -411,7 +411,12 @@ async function initialize(options, budgetMs) {
     if ((0, import_lifecycle.isSDKShuttingDown)() || import_client.client.getState() === "stopping" || import_client.client.getState() === "stopped") {
       return void 0;
     }
-    logger.error("Telemetry initialization failed; entering dormant state", { error });
+    if (initTimedOut) {
+      (0, import_logger.warnRateLimited)("init-timeout", "Could not reach Lynktrace before timeout. Telemetry is paused and will retry in the background. Check LYNKTRACE_ENDPOINT and network access.");
+    } else {
+      (0, import_logger.warnRateLimited)("init-failed", "Could not start Lynktrace. Telemetry is paused and will retry in the background. Check LYNKTRACE_ENDPOINT and network access.");
+    }
+    logger.debug("Telemetry initialization failed; entering dormant state", { error });
     await enterDormantState(error, options);
     if (initTimedOut && import_client.client.getState() !== "stopping" && import_client.client.getState() !== "stopped") {
       try {
@@ -808,15 +813,19 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start",
     import_adaptive_pressure.adaptivePressure.resetWarmup();
     const pressureSnapshot = import_adaptive_pressure.adaptivePressure.getSnapshot();
     const quotaSnapshot = import_quota_controller.quotaController.getSnapshot();
-    logger.info("Telemetry initialized from remote configuration", {
+    const activeSubsystems = featureController.getActiveSubsystems();
+    logger.debug("Telemetry initialized from remote configuration", {
       mode,
       sdkVersion: import_client.client.metadata.sdkVersion,
       projectId: config.sdk.projectId,
-      activeSubsystems: featureController.getActiveSubsystems(),
+      activeSubsystems,
       pressureState: pressureSnapshot.state,
       pressureScore: pressureSnapshot.score,
       quotaState: quotaSnapshot.state
     });
+    if (mode === "cold_start") {
+      logger.info(formatReadyMessage(activeSubsystems, options.environment ?? config.sdk.environment));
+    }
     return manager.getConfig();
   })();
   activationBody.catch(() => void 0);
@@ -828,7 +837,8 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start",
       return void 0;
     }
     if (cancelled()) return void 0;
-    logger.error("Telemetry activation failed; entering dormant state", { error });
+    logger.debug("Telemetry activation failed; entering dormant state", { error });
+    (0, import_logger.warnRateLimited)("activation-failed", "Lynktrace failed to activate. Telemetry is disabled until restarted. Set LYNKTRACE_LOG_LEVEL=debug for details.");
     await enterDormantState(error, options);
     return void 0;
   } finally {
@@ -856,6 +866,20 @@ function checkInitOptions(options) {
     );
   }
   return null;
+}
+function formatReadyMessage(activeSubsystems, environment) {
+  const labels = {
+    errors: "errors",
+    tracing: "traces",
+    metrics: "metrics",
+    logging: "logs",
+    crons: "cron jobs"
+  };
+  const names = activeSubsystems.map((s) => labels[s] ?? s);
+  const envLabel = environment || "production";
+  if (names.length === 0) return `Ready. No capture features enabled (${envLabel}).`;
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `Ready. Capturing ${list} (${envLabel}).`;
 }
 function validateInitOptions(options) {
   const error = checkInitOptions(options);
@@ -1034,7 +1058,7 @@ async function enterDormantState(_error, options) {
   const permanent = _error !== void 0 && (decision.permanent || (0, import_retry_classifier.isPermanentError)(_error));
   if (permanent) {
     import_recovery_worker.BackgroundRecoveryWorker.stop();
-    logger.warn("Control-plane permanent failure during init; recovery worker will not start", {
+    logger.debug("Control-plane permanent failure during init; recovery worker will not start", {
       reason: decision.reason
     });
     return;

@@ -7,7 +7,7 @@ import { client } from './client.js'
 import { SDKError } from './errors.js'
 import { BACKEND_BASE_URL, DEFAULT_REMOTE_CONFIG, logMissingIngestOriginOnce, resolveApiBaseUrl } from '../constants/defaults.js'
 import { waitForShutdownCompletion, registerSignalHandlers, resetSignalHandlers, registerExitPersistenceHandler, registerBeforeExitFlushHandler, resetBeforeExitFlushHandler, isSDKShuttingDown } from './lifecycle.js'
-import { getLogger, setDebugMode, setLogLevel } from '../utils/logger.js'
+import { getLogger, setDebugMode, setLogLevel, warnRateLimited } from '../utils/logger.js'
 import { RemoteConfigClient, type InitResponse } from './remote-config-client.js'
 import { validateApiKey } from './api-key.js'
 import { assertRemoteConfig } from './config-validator.js'
@@ -203,9 +203,9 @@ export async function init(options?: string | Partial<SDKInitOptions> | Record<s
   if (validationError) {
     const logger = getLogger()
     if (validationError.code === 'INVALID_API_KEY' || validationError.code === 'SDK_API_KEY_MISSING') {
-      logger.error('SDK disabled: missing or invalid API key')
+      logger.error('API key is missing or invalid. Telemetry is disabled. Check your apiKey option and restart.')
     } else {
-      logger.error('SDK disabled: invalid telemetry init options')
+      logger.error('Invalid SDK configuration. Telemetry is disabled. Check your init() options and restart.')
     }
     runtimeModules.autoInstrument?.resetAutoInstrumentations()
     eventQueue.drainAll()
@@ -290,7 +290,7 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
     if (stopped()) return undefined
   }
 
-  logger.info('Telemetry initialization started', {
+  logger.debug('Telemetry initialization started', {
     endpoint: '/v1/init',
   })
 
@@ -342,7 +342,12 @@ async function initialize(options: SDKInitOptions, budgetMs?: number): Promise<R
     if (isSDKShuttingDown() || client.getState() === 'stopping' || client.getState() === 'stopped') {
       return undefined
     }
-    logger.error('Telemetry initialization failed; entering dormant state', { error })
+    if (initTimedOut) {
+      warnRateLimited('init-timeout', 'Could not reach Lynktrace before timeout. Telemetry is paused and will retry in the background. Check LYNKTRACE_ENDPOINT and network access.')
+    } else {
+      warnRateLimited('init-failed', 'Could not start Lynktrace. Telemetry is paused and will retry in the background. Check LYNKTRACE_ENDPOINT and network access.')
+    }
+    logger.debug('Telemetry initialization failed; entering dormant state', { error })
     await enterDormantState(error, options)
     if (initTimedOut && client.getState() !== 'stopping' && client.getState() !== 'stopped') {
       try { client.setDisabledReason('disabled: init-timeout') } catch {}
@@ -785,15 +790,19 @@ export async function activateSDK(
     const pressureSnapshot = adaptivePressure.getSnapshot()
     const quotaSnapshot = quotaController.getSnapshot()
 
-    logger.info('Telemetry initialized from remote configuration', {
+    const activeSubsystems = featureController.getActiveSubsystems()
+    logger.debug('Telemetry initialized from remote configuration', {
       mode,
       sdkVersion: client.metadata.sdkVersion,
       projectId: config.sdk.projectId,
-      activeSubsystems: featureController.getActiveSubsystems(),
+      activeSubsystems,
       pressureState: pressureSnapshot.state,
       pressureScore: pressureSnapshot.score,
       quotaState: quotaSnapshot.state,
     })
+    if (mode === 'cold_start') {
+      logger.info(formatReadyMessage(activeSubsystems, options.environment ?? config.sdk.environment))
+    }
     return manager.getConfig()
   })()
   activationBody.catch(() => undefined)
@@ -806,7 +815,8 @@ export async function activateSDK(
       return undefined
     }
     if (cancelled()) return undefined
-    logger.error('Telemetry activation failed; entering dormant state', { error })
+    logger.debug('Telemetry activation failed; entering dormant state', { error })
+    warnRateLimited('activation-failed', 'Lynktrace failed to activate. Telemetry is disabled until restarted. Set LYNKTRACE_LOG_LEVEL=debug for details.')
     await enterDormantState(error, options)
     return undefined
   } finally {
@@ -837,6 +847,23 @@ function checkInitOptions(options: SDKInitOptions): SDKError | null {
   }
 
   return null
+}
+
+function formatReadyMessage(activeSubsystems: readonly string[], environment: string): string {
+  const labels: Record<string, string> = {
+    errors: 'errors',
+    tracing: 'traces',
+    metrics: 'metrics',
+    logging: 'logs',
+    crons: 'cron jobs',
+  }
+  const names = activeSubsystems.map(s => labels[s] ?? s)
+  const envLabel = environment || 'production'
+  if (names.length === 0) return `Ready. No capture features enabled (${envLabel}).`
+  const list = names.length === 1
+    ? names[0]!
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+  return `Ready. Capturing ${list} (${envLabel}).`
 }
 
 function validateInitOptions(options: SDKInitOptions): void {
@@ -1020,7 +1047,7 @@ async function enterDormantState(_error?: unknown, options?: SDKInitOptions): Pr
 
   if (permanent) {
     BackgroundRecoveryWorker.stop()
-    logger.warn('Control-plane permanent failure during init; recovery worker will not start', {
+    logger.debug('Control-plane permanent failure during init; recovery worker will not start', {
       reason: decision.reason,
     })
     return

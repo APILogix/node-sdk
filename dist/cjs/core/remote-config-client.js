@@ -104,7 +104,7 @@ class RemoteConfigClient {
         );
       }
     }
-    (0, import_logger.getLogger)().info("[RemoteConfigClient] Init response accepted", {
+    (0, import_logger.getLogger)().debug("[RemoteConfigClient] Init response accepted", {
       endpoint: "/v1/init",
       success: normalized.success,
       projectId: normalized.projectId,
@@ -166,7 +166,7 @@ class RemoteConfigClient {
           jitteredDelay,
           Math.max(1, Math.floor(afterAttemptMs / 2))
         );
-        (0, import_logger.getLogger)().warn("[RemoteConfigClient] Retrying transient init failure", {
+        (0, import_logger.getLogger)().debug("[RemoteConfigClient] Retrying transient init failure", {
           endpoint: "/v1/init",
           attempt: attempt + 1,
           retryInMs: delayMs,

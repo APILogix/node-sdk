@@ -94,7 +94,7 @@ class OtelMetricsManager {
         this.meter = metrics.getMeter(SDK_NAME, SDK_VERSION)
         this.initialized = true
         this.ownsProvider = false
-        logger.info('OpenTelemetry meter provider already registered by APM telemetry; reusing global provider')
+        logger.debug('OpenTelemetry meter provider already registered by APM telemetry; reusing global provider')
         return
       }
 
@@ -160,7 +160,7 @@ class OtelMetricsManager {
 
       this.initialized = true
 
-      logger.info('OpenTelemetry metrics initialized', {
+      logger.debug('OpenTelemetry metrics initialized', {
         service: config.service,
         environment: config.environment,
         maxHistogramBuckets: maxBuckets,

@@ -257,7 +257,7 @@ export function createAxiosInstrumentation(enabled, mergedOptions, captureConfig
                     }
                 });
             }
-            logger.info('Axios instrumentation registered', {
+            logger.debug('Axios instrumentation registered', {
                 captureRequestData: options.captureRequestData,
                 captureResponseData: options.captureResponseData,
             });

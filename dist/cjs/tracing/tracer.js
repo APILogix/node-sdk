@@ -420,7 +420,7 @@ function initTracer(config, customResources, tailSampling = true, otlpTraces) {
       }
       attachedProcessors = sdkProcessors;
       if (attached) {
-        logger.info("OpenTelemetry tracer provider already registered; attached SDK span processors to existing provider");
+        logger.debug("OpenTelemetry tracer provider already registered; attached SDK span processors to existing provider");
       } else {
         logger.warn("OpenTelemetry tracer provider already registered by host; SDK tracing degraded gracefully (cannot attach processors)");
       }
@@ -435,7 +435,7 @@ function initTracer(config, customResources, tailSampling = true, otlpTraces) {
       tracer = import_api.trace.getTracer(import_version.SDK_NAME, import_version.SDK_VERSION);
       initialized = true;
       ownsProvider = false;
-      logger.info("OpenTelemetry tracer provider already registered by APM telemetry; reusing global provider");
+      logger.debug("OpenTelemetry tracer provider already registered by APM telemetry; reusing global provider");
       return;
     }
     const resource = (0, import_resources.resourceFromAttributes)({
@@ -489,7 +489,7 @@ function initTracer(config, customResources, tailSampling = true, otlpTraces) {
     tracer = import_api.trace.getTracer(import_version.SDK_NAME, import_version.SDK_VERSION);
     initialized = true;
     if (localTailSampling) (0, import_trace_aggregator.getTraceAggregator)().start();
-    logger.info("OpenTelemetry tracer initialized", {
+    logger.debug("OpenTelemetry tracer initialized", {
       service: config.sdk.service ?? config.sdk.projectId,
       environment: config.sdk.environment,
       release: config.sdk.release
@@ -1085,7 +1085,7 @@ async function shutdownTracer() {
       } catch {
       }
     }
-    logger.info("OpenTelemetry tracer shut down");
+    logger.debug("OpenTelemetry tracer shut down");
   } catch (err) {
     logger.error("Failed to shut down OpenTelemetry tracer", { error: err });
   }

@@ -268,7 +268,7 @@ export function detectMemoryLimit(): MemoryDetectionResult {
   // Log detection on first run
   try {
     const logger = getLogger();
-    logger.info(
+    logger.debug(
       `[memory-detector] Detected memory limit: ${result.detectedLimitMb} MB ` +
       `(effective: ${result.effectiveLimitMb} MB) via ${result.source} ` +
       `[confidence: ${result.confidence}]`,

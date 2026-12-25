@@ -61,14 +61,14 @@ class FeatureController {
       try {
         await Promise.resolve(factory());
         registration.alive = true;
-        logger.info(`[FeatureController] Started subsystem: ${feature}`);
+        logger.debug(`[FeatureController] Started subsystem: ${feature}`);
       } catch (err) {
         logger.error(
           `[FeatureController] Failed to start subsystem ${feature}: ${err instanceof Error ? err.message : String(err)}`
         );
       }
     } else {
-      (0, import_logger.getLogger)().info(`[FeatureController] Skipping subsystem (disabled): ${feature}`);
+      (0, import_logger.getLogger)().debug(`[FeatureController] Skipping subsystem (disabled): ${feature}`);
     }
   }
   /**
@@ -83,7 +83,7 @@ class FeatureController {
       const wasEnabled = oldFeatures[feature];
       const isEnabled = newFeatures[feature];
       if (!wasEnabled && isEnabled && !registration.alive) {
-        logger.info(`[FeatureController] Feature enabled, starting: ${feature}`);
+        logger.debug(`[FeatureController] Feature enabled, starting: ${feature}`);
         try {
           await Promise.resolve(registration.factory());
           registration.alive = true;
@@ -93,7 +93,7 @@ class FeatureController {
           );
         }
       } else if (wasEnabled && !isEnabled && registration.alive) {
-        logger.info(`[FeatureController] Feature disabled, stopping: ${feature}`);
+        logger.debug(`[FeatureController] Feature disabled, stopping: ${feature}`);
         try {
           await Promise.resolve(registration.teardown());
           registration.alive = false;
@@ -122,7 +122,7 @@ class FeatureController {
         try {
           await Promise.resolve(registration.teardown());
           registration.alive = false;
-          logger.info(`[FeatureController] Stopped subsystem: ${feature}`);
+          logger.debug(`[FeatureController] Stopped subsystem: ${feature}`);
         } catch (err) {
           logger.error(
             `[FeatureController] Error stopping ${feature}: ${err instanceof Error ? err.message : String(err)}`

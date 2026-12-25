@@ -34,7 +34,8 @@ __export(logger_exports, {
   setLogPrefix: () => setLogPrefix,
   setLogger: () => setLogger,
   stderrDrainer: () => stderrDrainer,
-  stdoutDrainer: () => stdoutDrainer
+  stdoutDrainer: () => stdoutDrainer,
+  warnRateLimited: () => warnRateLimited
 });
 module.exports = __toCommonJS(logger_exports);
 var import_errors = require("../core/errors.js");
@@ -42,11 +43,35 @@ var import_node_fs = require("node:fs");
 var import_severity = require("../types/severity.js");
 var import_api = require("@opentelemetry/api");
 let debugMode = false;
-let logPrefix = "Telemetry";
-let minimumLogLevel = import_severity.Severity.Info;
+let logPrefix = "Lynktrace";
+let minimumLogLevel = resolveEnvLogLevel() ?? import_severity.Severity.Info;
+function resolveEnvLogLevel() {
+  if (typeof process === "undefined" || !process.env) return void 0;
+  const raw = process.env["LYNKTRACE_LOG_LEVEL"]?.trim().toLowerCase();
+  if (!raw) return void 0;
+  if (raw === "debug" || raw === "trace") return import_severity.Severity.Debug;
+  if (raw === "info") return import_severity.Severity.Info;
+  if (raw === "warn" || raw === "warning") return import_severity.Severity.Warning;
+  if (raw === "error") return import_severity.Severity.Error;
+  if (raw === "fatal") return import_severity.Severity.Fatal;
+  return void 0;
+}
+const warningLastLoggedAt = /* @__PURE__ */ new Map();
+const MAX_WARNING_KEYS = 256;
+function warnRateLimited(key, message, windowMs = 6e4) {
+  const now = Date.now();
+  const last = warningLastLoggedAt.get(key);
+  if (last !== void 0 && now - last < windowMs) return;
+  if (warningLastLoggedAt.size >= MAX_WARNING_KEYS) {
+    const oldest = warningLastLoggedAt.keys().next().value;
+    if (oldest !== void 0) warningLastLoggedAt.delete(oldest);
+  }
+  warningLastLoggedAt.set(key, now);
+  getLogger().warn(message);
+}
 function setDebugMode(enabled) {
   debugMode = enabled;
-  minimumLogLevel = enabled ? import_severity.Severity.Debug : import_severity.Severity.Info;
+  minimumLogLevel = enabled ? import_severity.Severity.Debug : resolveEnvLogLevel() ?? import_severity.Severity.Info;
 }
 function isDebugMode() {
   return debugMode;
@@ -296,7 +321,7 @@ function stripPrefix(message) {
   if (message.startsWith(`[${logPrefix}]`)) {
     return message.slice(logPrefix.length + 2).trim();
   }
-  return message.replace(/^\[(LynkTrace|Pulse|Telemetry|APM|SDK)\]\s*/i, "").trim();
+  return message.replace(/^\[(Lynktrace|LynkTrace|Pulse|Telemetry|APM|SDK)\]\s*/i, "").trim();
 }
 const consoleLogger = {
   trace(message, context) {
@@ -444,5 +469,6 @@ function getLogger() {
   setLogPrefix,
   setLogger,
   stderrDrainer,
-  stdoutDrainer
+  stdoutDrainer,
+  warnRateLimited
 });

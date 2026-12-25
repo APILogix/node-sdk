@@ -92,7 +92,7 @@ class BackgroundRecoveryWorker {
     if (this.stopped || this.running) return;
     this.running = true;
     const logger = (0, import_logger.getLogger)();
-    logger.info("SDK entering background recovery mode.");
+    logger.debug("SDK entering background recovery mode.");
     this.scheduleNextAttempt();
   }
   stop() {

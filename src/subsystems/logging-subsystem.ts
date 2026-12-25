@@ -126,12 +126,12 @@ export class LoggingSubsystem {
   start(): void {
     if (this.intercepted || this.destroyed || !this.config.enabled) return
     if (this.config.captureConsole) this.installInterceptors()
-    getLogger().info('[LoggingSubsystem] Started')
+    getLogger().debug('[LoggingSubsystem] Started')
   }
 
   stop(): void {
     this.removeInterceptors()
-    getLogger().info('[LoggingSubsystem] Stopped')
+    getLogger().debug('[LoggingSubsystem] Stopped')
   }
 
   captureLog(

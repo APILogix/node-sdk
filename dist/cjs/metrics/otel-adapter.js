@@ -75,7 +75,7 @@ class OtelMetricsManager {
         this.meter = import_api.metrics.getMeter(import_version.SDK_NAME, import_version.SDK_VERSION);
         this.initialized = true;
         this.ownsProvider = false;
-        logger.info("OpenTelemetry meter provider already registered by APM telemetry; reusing global provider");
+        logger.debug("OpenTelemetry meter provider already registered by APM telemetry; reusing global provider");
         return;
       }
       const load = (0, import_node_module.createRequire)(import_meta.url);
@@ -136,7 +136,7 @@ class OtelMetricsManager {
       }, this.flushIntervalMs);
       this.flushTimer?.unref();
       this.initialized = true;
-      logger.info("OpenTelemetry metrics initialized", {
+      logger.debug("OpenTelemetry metrics initialized", {
         service: config.service,
         environment: config.environment,
         maxHistogramBuckets: maxBuckets,

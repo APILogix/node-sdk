@@ -288,7 +288,7 @@ export class TransportRouter {
 
   enable(): void {
     this.disabled = false
-    getLogger().info('[TransportRouter] Transport enabled')
+    getLogger().debug('[TransportRouter] Transport enabled')
   }
 
   isDisabled(): boolean {
@@ -691,7 +691,7 @@ export class TransportRouter {
     })
     if (TransportRouter.lastResolvedConfigLogKey === key) return
     TransportRouter.lastResolvedConfigLogKey = key
-    getLogger().info('[TransportRouter] Resolved transport config', {
+    getLogger().debug('[TransportRouter] Resolved transport config', {
       maxBytesPerSecond: this.byteRateLimiter.maxBytesPerWindow,
       maxPostsPerSecond: this.maxPostsPerRoutePerSecond,
       maxPostsPerRoutePerSecond: this.maxPostsPerRoutePerSecond,

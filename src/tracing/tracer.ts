@@ -541,7 +541,7 @@ export function initTracer(config: Readonly<RemoteConfigResponse>, customResourc
             attachedProcessors = sdkProcessors
 
             if (attached) {
-                logger.info('OpenTelemetry tracer provider already registered; attached SDK span processors to existing provider')
+                logger.debug('OpenTelemetry tracer provider already registered; attached SDK span processors to existing provider')
             } else {
                 logger.warn('OpenTelemetry tracer provider already registered by host; SDK tracing degraded gracefully (cannot attach processors)')
             }
@@ -558,7 +558,7 @@ export function initTracer(config: Readonly<RemoteConfigResponse>, customResourc
             tracer = otelTrace.getTracer(SDK_NAME, SDK_VERSION)
             initialized = true
             ownsProvider = false
-            logger.info('OpenTelemetry tracer provider already registered by APM telemetry; reusing global provider')
+            logger.debug('OpenTelemetry tracer provider already registered by APM telemetry; reusing global provider')
             return
         }
         // Build resource descriptor
@@ -632,7 +632,7 @@ export function initTracer(config: Readonly<RemoteConfigResponse>, customResourc
         // spans can flow through the aggregator.
         if (localTailSampling) getTraceAggregator().start()
 
-        logger.info('OpenTelemetry tracer initialized', {
+        logger.debug('OpenTelemetry tracer initialized', {
             service: config.sdk.service ?? config.sdk.projectId,
             environment: config.sdk.environment,
             release: config.sdk.release,
@@ -1541,7 +1541,7 @@ export async function shutdownTracer(): Promise<void> {
                 propagation.disable()
             } catch {}
         }
-        logger.info('OpenTelemetry tracer shut down')
+        logger.debug('OpenTelemetry tracer shut down')
     } catch (err) {
         logger.error('Failed to shut down OpenTelemetry tracer', { error: err })
     }

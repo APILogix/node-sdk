@@ -74,7 +74,7 @@ export class RemoteConfigClient {
                 throw new SDKError('Init response identity does not match config.sdk', 'INVALID_INIT_RESPONSE');
             }
         }
-        getLogger().info('[RemoteConfigClient] Init response accepted', {
+        getLogger().debug('[RemoteConfigClient] Init response accepted', {
             endpoint: '/v1/init',
             success: normalized.success,
             projectId: normalized.projectId,
@@ -147,7 +147,7 @@ export class RemoteConfigClient {
                 const jitterMultiplier = 0.5 + Math.random();
                 const jitteredDelay = Math.round(baseExponential * jitterMultiplier);
                 const delayMs = retryAfterMs ?? Math.min(jitteredDelay, Math.max(1, Math.floor(afterAttemptMs / 2)));
-                getLogger().warn('[RemoteConfigClient] Retrying transient init failure', {
+                getLogger().debug('[RemoteConfigClient] Retrying transient init failure', {
                     endpoint: '/v1/init',
                     attempt: attempt + 1,
                     retryInMs: delayMs,

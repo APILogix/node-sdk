@@ -222,8 +222,9 @@ describe('Fix 1: Batching, clamps, rate limiter, and CostGovernor warn window', 
   it('clamps hostile remote config (batchSize 10, flushIntervalMs 0) and logs once', async () => {
     const warnings: Array<{ message: string; ctx?: Record<string, unknown> | undefined }> = []
     const infos: Array<{ message: string; ctx?: Record<string, unknown> | undefined }> = []
+    const debugs: Array<{ message: string; ctx?: Record<string, unknown> | undefined }> = []
     const logger: Logger = {
-      debug() {},
+      debug(message, ctx) { debugs.push({ message, ctx }) },
       info(message, ctx) { infos.push({ message, ctx }) },
       warn(message, ctx) { warnings.push({ message, ctx }) },
       error() {},
@@ -261,7 +262,7 @@ describe('Fix 1: Batching, clamps, rate limiter, and CostGovernor warn window', 
     assert.equal(debug.resolvedRoutes.errors.immediate, true)
     assert.equal(debug.maxPostsPerSecond, DEFAULT_MAX_POSTS_PER_SECOND)
     assert.equal(debug.maxGlobalPostsPerSecond, DEFAULT_MAX_GLOBAL_POSTS_PER_SECOND)
-    assert.ok(infos.some(l => l.message.includes('Resolved transport config')))
+    assert.ok(debugs.some(l => l.message.includes('Resolved transport config')))
 
     const traceClampWarns = warnings.filter(
       w => w.message.includes('Clamped out-of-range') && w.ctx?.route === 'traces',

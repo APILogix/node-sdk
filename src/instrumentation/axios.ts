@@ -298,7 +298,7 @@ export function createAxiosInstrumentation(
         })
       }
 
-      logger.info('Axios instrumentation registered', {
+      logger.debug('Axios instrumentation registered', {
         captureRequestData: options.captureRequestData,
         captureResponseData: options.captureResponseData,
       })

@@ -153,7 +153,7 @@ function detectMemoryLimit() {
   cachedResult = result;
   try {
     const logger = (0, import_logger.getLogger)();
-    logger.info(
+    logger.debug(
       `[memory-detector] Detected memory limit: ${result.detectedLimitMb} MB (effective: ${result.effectiveLimitMb} MB) via ${result.source} [confidence: ${result.confidence}]`
     );
   } catch {

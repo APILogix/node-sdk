@@ -132,7 +132,7 @@ class CronSubsystem {
     } catch {
       logger.warn("[CronSubsystem] Check-in delivery failed");
     }
-    logger.info(`[CronSubsystem] Check-in: ${monitorSlug} \u2192 ${status}`);
+    logger.debug(`[CronSubsystem] Check-in: ${monitorSlug} \u2192 ${status}`);
   }
   /**
    * Handle config change.
@@ -161,7 +161,7 @@ class CronSubsystem {
       if (monitor.timeoutHandle) clearTimeout(monitor.timeoutHandle);
     }
     this.inFlight.clear();
-    (0, import_logger.getLogger)().info("[CronSubsystem] Stopped");
+    (0, import_logger.getLogger)().debug("[CronSubsystem] Stopped");
   }
   destroy() {
     this.stop();

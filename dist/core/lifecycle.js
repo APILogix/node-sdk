@@ -343,7 +343,7 @@ export function registerSignalHandlers() {
             }
             return;
         }
-        logger.info(`Received ${signal} — initiating graceful shutdown`);
+        logger.debug(`Received ${signal} — initiating graceful shutdown`);
         const signalBudget = resolveTimeout(undefined);
         try {
             await shutdown(signalBudget);
@@ -391,7 +391,7 @@ async function runShutdown(timeoutMs) {
     const timeout = resolveTimeout(timeoutMs);
     const deadline = startedAt + timeout;
     const stepErrors = [];
-    logger.info('Telemetry shutdown started', {
+    logger.debug('Telemetry shutdown started', {
         queuedEventCount: eventQueue.size(),
         timeoutMs: timeout,
     });
@@ -459,7 +459,7 @@ async function runShutdown(timeoutMs) {
         deadLetterCount: eventQueue.getDeadLetterCount(),
         stepErrors: Object.freeze([...stepErrors]),
     };
-    logger.info('Telemetry shutdown completed', {
+    logger.debug('Telemetry shutdown completed', {
         timedOut: result.timedOut,
         durationMs: result.durationMs,
         deadLetterCount: result.deadLetterCount,
@@ -555,7 +555,8 @@ async function runOrchestratedShutdown(stepErrors, deadline) {
             // snapshot; queue-only draining can miss batches currently in fetch().
             const residual = await router.shutdown(Math.max(0, deadline - Date.now()));
             if (residual.length > 0) {
-                getLogger().warn('Persisting undelivered events from transport queues for replay on next start', {
+                getLogger().warn(`${residual.length} event(s) could not be sent before shutdown and were saved locally for retry on next start.`);
+                getLogger().debug('Persisting undelivered events from transport queues for replay on next start', {
                     count: residual.length,
                 });
                 // SDKEvent and Event are interchangeable in this context — every

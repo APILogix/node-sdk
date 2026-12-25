@@ -157,7 +157,7 @@ export class CronSubsystem {
     }
 
     try { this.emitter(event) } catch { logger.warn('[CronSubsystem] Check-in delivery failed') }
-    logger.info(`[CronSubsystem] Check-in: ${monitorSlug} → ${status}`)
+    logger.debug(`[CronSubsystem] Check-in: ${monitorSlug} → ${status}`)
   }
 
   /**
@@ -189,7 +189,7 @@ export class CronSubsystem {
       if (monitor.timeoutHandle) clearTimeout(monitor.timeoutHandle)
     }
     this.inFlight.clear()
-    getLogger().info('[CronSubsystem] Stopped')
+    getLogger().debug('[CronSubsystem] Stopped')
   }
 
   destroy(): void {

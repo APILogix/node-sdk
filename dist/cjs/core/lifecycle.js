@@ -261,7 +261,7 @@ function registerSignalHandlers() {
       }
       return;
     }
-    logger.info(`Received ${signal} \u2014 initiating graceful shutdown`);
+    logger.debug(`Received ${signal} \u2014 initiating graceful shutdown`);
     const signalBudget = resolveTimeout(void 0);
     try {
       await shutdown(signalBudget);
@@ -302,7 +302,7 @@ async function runShutdown(timeoutMs) {
   const timeout = resolveTimeout(timeoutMs);
   const deadline = startedAt + timeout;
   const stepErrors = [];
-  logger.info("Telemetry shutdown started", {
+  logger.debug("Telemetry shutdown started", {
     queuedEventCount: import_queue.eventQueue.size(),
     timeoutMs: timeout
   });
@@ -363,7 +363,7 @@ async function runShutdown(timeoutMs) {
     deadLetterCount: import_queue.eventQueue.getDeadLetterCount(),
     stepErrors: Object.freeze([...stepErrors])
   };
-  logger.info("Telemetry shutdown completed", {
+  logger.debug("Telemetry shutdown completed", {
     timedOut: result.timedOut,
     durationMs: result.durationMs,
     deadLetterCount: result.deadLetterCount,
@@ -448,7 +448,8 @@ async function runOrchestratedShutdown(stepErrors, deadline) {
     if (router) {
       const residual = await router.shutdown(Math.max(0, deadline - Date.now()));
       if (residual.length > 0) {
-        (0, import_logger.getLogger)().warn("Persisting undelivered events from transport queues for replay on next start", {
+        (0, import_logger.getLogger)().warn(`${residual.length} event(s) could not be sent before shutdown and were saved locally for retry on next start.`);
+        (0, import_logger.getLogger)().debug("Persisting undelivered events from transport queues for replay on next start", {
           count: residual.length
         });
         import_persistent_storage.persistentStorage.persistBatch(residual);

@@ -971,7 +971,7 @@ export function registerAutoInstrumentations() {
             installHttpLifecycleGuard();
         }
         catch { }
-        logger.info('Auto-instrumentations upgraded from bootstrap with remote config', {
+        logger.debug('Auto-instrumentations upgraded from bootstrap with remote config', {
             count: Object.keys(registry).length,
             mongodb: resolved.mongodb,
             pg: resolved.pg,
@@ -1001,7 +1001,7 @@ export function registerAutoInstrumentations() {
     const registry = {};
     const safeRegister = (name, factory) => {
         if (isModuleAlreadyInstrumented(name)) {
-            logger.info(`Auto-instrumentation skipped for ${name}: already instrumented by host`);
+            logger.debug(`Auto-instrumentation skipped for ${name}: already instrumented by host`);
             return;
         }
         try {
@@ -1180,7 +1180,7 @@ export function registerAutoInstrumentations() {
     catch (err) {
         logger.debug('installHttpLifecycleGuard threw during auto-instrumentation', { error: String(err) });
     }
-    logger.info('Auto-instrumentations registered (remote-config-driven)', {
+    logger.debug('Auto-instrumentations registered (remote-config-driven)', {
         count: otelInstrumentations.length,
         mongodb: resolved.mongodb,
         pg: resolved.pg,
@@ -1234,7 +1234,7 @@ export function registerBootstrapAutoInstrumentations() {
         const registry = {};
         const safeRegister = (name, factory) => {
             if (isModuleAlreadyInstrumented(name)) {
-                logger.info(`Bootstrap auto-instrumentation skipped for ${name}: already instrumented by host`);
+                logger.debug(`Bootstrap auto-instrumentation skipped for ${name}: already instrumented by host`);
                 return;
             }
             try {

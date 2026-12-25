@@ -71,7 +71,7 @@ export class BackgroundRecoveryWorker {
             return;
         this.running = true;
         const logger = getLogger();
-        logger.info('SDK entering background recovery mode.');
+        logger.debug('SDK entering background recovery mode.');
         this.scheduleNextAttempt();
     }
     stop() {

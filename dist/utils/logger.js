@@ -29,15 +29,49 @@ import { Severity, doesSeverityMeetThreshold } from '../types/severity.js';
 import { trace as otelTrace } from '@opentelemetry/api';
 // ─── Configuration ──────────────────────────────────────────────────────────
 let debugMode = false;
-let logPrefix = 'Telemetry';
-let minimumLogLevel = Severity.Info;
+let logPrefix = 'Lynktrace';
+let minimumLogLevel = resolveEnvLogLevel() ?? Severity.Info;
+function resolveEnvLogLevel() {
+    if (typeof process === 'undefined' || !process.env)
+        return undefined;
+    const raw = process.env['LYNKTRACE_LOG_LEVEL']?.trim().toLowerCase();
+    if (!raw)
+        return undefined;
+    if (raw === 'debug' || raw === 'trace')
+        return Severity.Debug;
+    if (raw === 'info')
+        return Severity.Info;
+    if (raw === 'warn' || raw === 'warning')
+        return Severity.Warning;
+    if (raw === 'error')
+        return Severity.Error;
+    if (raw === 'fatal')
+        return Severity.Fatal;
+    return undefined;
+}
+const warningLastLoggedAt = new Map();
+const MAX_WARNING_KEYS = 256;
+/** Emit a rate-limited user-facing warning (no payload dumps, no secrets). */
+export function warnRateLimited(key, message, windowMs = 60_000) {
+    const now = Date.now();
+    const last = warningLastLoggedAt.get(key);
+    if (last !== undefined && now - last < windowMs)
+        return;
+    if (warningLastLoggedAt.size >= MAX_WARNING_KEYS) {
+        const oldest = warningLastLoggedAt.keys().next().value;
+        if (oldest !== undefined)
+            warningLastLoggedAt.delete(oldest);
+    }
+    warningLastLoggedAt.set(key, now);
+    getLogger().warn(message);
+}
 /**
  * Enable or disable debug logging globally.
  * Called during SDK initialization based on `options.debug`.
  */
 export function setDebugMode(enabled) {
     debugMode = enabled;
-    minimumLogLevel = enabled ? Severity.Debug : Severity.Info;
+    minimumLogLevel = enabled ? Severity.Debug : (resolveEnvLogLevel() ?? Severity.Info);
 }
 /**
  * Get whether debug mode is currently enabled.
@@ -352,7 +386,7 @@ function stripPrefix(message) {
     if (message.startsWith(`[${logPrefix}]`)) {
         return message.slice(logPrefix.length + 2).trim();
     }
-    return message.replace(/^\[(LynkTrace|Pulse|Telemetry|APM|SDK)\]\s*/i, '').trim();
+    return message.replace(/^\[(Lynktrace|LynkTrace|Pulse|Telemetry|APM|SDK)\]\s*/i, '').trim();
 }
 // ─── Console Logger (Standard Pretty / Dev output) ─────────────────────────
 export const consoleLogger = {

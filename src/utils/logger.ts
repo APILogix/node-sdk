@@ -41,8 +41,36 @@ export interface Logger {
 // ─── Configuration ──────────────────────────────────────────────────────────
 
 let debugMode = false
-let logPrefix = 'Telemetry'
-let minimumLogLevel: SeverityLevel = Severity.Info
+let logPrefix = 'Lynktrace'
+let minimumLogLevel: SeverityLevel = resolveEnvLogLevel() ?? Severity.Info
+
+function resolveEnvLogLevel(): SeverityLevel | undefined {
+  if (typeof process === 'undefined' || !process.env) return undefined
+  const raw = process.env['LYNKTRACE_LOG_LEVEL']?.trim().toLowerCase()
+  if (!raw) return undefined
+  if (raw === 'debug' || raw === 'trace') return Severity.Debug
+  if (raw === 'info') return Severity.Info
+  if (raw === 'warn' || raw === 'warning') return Severity.Warning
+  if (raw === 'error') return Severity.Error
+  if (raw === 'fatal') return Severity.Fatal
+  return undefined
+}
+
+const warningLastLoggedAt = new Map<string, number>()
+const MAX_WARNING_KEYS = 256
+
+/** Emit a rate-limited user-facing warning (no payload dumps, no secrets). */
+export function warnRateLimited(key: string, message: string, windowMs = 60_000): void {
+  const now = Date.now()
+  const last = warningLastLoggedAt.get(key)
+  if (last !== undefined && now - last < windowMs) return
+  if (warningLastLoggedAt.size >= MAX_WARNING_KEYS) {
+    const oldest = warningLastLoggedAt.keys().next().value
+    if (oldest !== undefined) warningLastLoggedAt.delete(oldest)
+  }
+  warningLastLoggedAt.set(key, now)
+  getLogger().warn(message)
+}
 
 /**
  * Enable or disable debug logging globally.
@@ -50,7 +78,7 @@ let minimumLogLevel: SeverityLevel = Severity.Info
  */
 export function setDebugMode(enabled: boolean): void {
   debugMode = enabled
-  minimumLogLevel = enabled ? Severity.Debug : Severity.Info
+  minimumLogLevel = enabled ? Severity.Debug : (resolveEnvLogLevel() ?? Severity.Info)
 }
 
 /**
@@ -375,7 +403,7 @@ function stripPrefix(message: string): string {
   if (message.startsWith(`[${logPrefix}]`)) {
     return message.slice(logPrefix.length + 2).trim()
   }
-  return message.replace(/^\[(LynkTrace|Pulse|Telemetry|APM|SDK)\]\s*/i, '').trim()
+  return message.replace(/^\[(Lynktrace|LynkTrace|Pulse|Telemetry|APM|SDK)\]\s*/i, '').trim()
 }
 
 // ─── Console Logger (Standard Pretty / Dev output) ─────────────────────────

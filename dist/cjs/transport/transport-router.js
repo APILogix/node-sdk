@@ -240,7 +240,7 @@ class TransportRouter {
   }
   enable() {
     this.disabled = false;
-    (0, import_logger.getLogger)().info("[TransportRouter] Transport enabled");
+    (0, import_logger.getLogger)().debug("[TransportRouter] Transport enabled");
   }
   isDisabled() {
     return this.disabled;
@@ -579,7 +579,7 @@ class TransportRouter {
     });
     if (TransportRouter.lastResolvedConfigLogKey === key) return;
     TransportRouter.lastResolvedConfigLogKey = key;
-    (0, import_logger.getLogger)().info("[TransportRouter] Resolved transport config", {
+    (0, import_logger.getLogger)().debug("[TransportRouter] Resolved transport config", {
       maxBytesPerSecond: this.byteRateLimiter.maxBytesPerWindow,
       maxPostsPerSecond: this.maxPostsPerRoutePerSecond,
       maxPostsPerRoutePerSecond: this.maxPostsPerRoutePerSecond,

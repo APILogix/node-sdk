@@ -413,7 +413,7 @@ export class AdaptivePressureMonitor {
       this.transitionCount++
       if (nextState === 'RECOVERING') this.recoveryTransitionCount++
 
-      getLogger().info('[AdaptivePressure] Pressure state changed', {
+      getLogger().debug('[AdaptivePressure] Pressure state changed', {
         from: previousState,
         to: nextState,
         score: compositeScore,

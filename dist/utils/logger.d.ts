@@ -32,6 +32,8 @@ export interface Logger {
     error(message: string, context?: Record<string, unknown>): void;
     fatal?(message: string, context?: Record<string, unknown>): void;
 }
+/** Emit a rate-limited user-facing warning (no payload dumps, no secrets). */
+export declare function warnRateLimited(key: string, message: string, windowMs?: number): void;
 /**
  * Enable or disable debug logging globally.
  * Called during SDK initialization based on `options.debug`.
