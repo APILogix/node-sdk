@@ -24,6 +24,7 @@ const TRUNCATED = '[Truncated]'
 const MAX_SCRUB_NODES_PER_EVENT = 2_000
 const MAX_SCRUB_COLLECTION_ITEMS = 500
 const MAX_SCRUB_TOTAL_STRING_CHARS = 512 * 1024
+const EXACT_ONLY_SENSITIVE_FIELDS = new Set(['card', 'pan'])
 const NON_SECRET_TOKEN_INDICATORS = new Set([
   'count', 'total', 'usage', 'prompt', 'completion', 'consumed', 'balance', 'remaining',
 ])
@@ -342,6 +343,9 @@ export class SecurityScrubber {
           const hasCountIndicator = wordTokens.some(w => NON_SECRET_TOKEN_INDICATORS.has(w))
 
           for (const w of wordTokens) {
+            if (EXACT_ONLY_SENSITIVE_FIELDS.has(w)) {
+              continue
+            }
             if (this.sensitiveFields.has(w) || this.sensitiveHeaders.has(w)) {
               if (w === 'token' && hasCountIndicator) {
                 continue

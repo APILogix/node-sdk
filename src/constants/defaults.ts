@@ -266,6 +266,7 @@ export const DEFAULT_PRIVACY: Readonly<PrivacyConfig> = Object.freeze({
     fields: Object.freeze([
       'password', 'token', 'secret', 'creditCard', 'ssn', 'nationalId', 'apiKey',
       'id_token', 'access_token', 'refresh_token', 'client_secret', 'assertion',
+      'card', 'cardNumber', 'card_number', 'userCardNumber', 'billing_card_number', 'pan',
     ]),
     maxDepth: 10,
   }),

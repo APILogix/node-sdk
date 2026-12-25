@@ -138,6 +138,61 @@ describe('SecurityScrubber', () => {
       assert.equal((scrubbed as any).context.apiKey, '[Redacted]')
     })
 
+    it('redacts exact non-immutable card/pan keys and compound card number fields without matching cardId/cardType/panEnabled/cardinality/span', () => {
+      const exactScrubber = SecurityScrubber.initialize({
+        capture: { headers: true, body: true, response: false, query: true, cookies: false },
+        scrubbing: {
+          enabled: true,
+          headers: ['authorization'],
+          fields: ['card', 'cardNumber', 'card_number', 'userCardNumber', 'billing_card_number', 'pan'],
+        },
+        piiDetection: { enabled: true, maskEmails: true, maskPhones: true, maskIPs: false, maskCreditCards: true },
+      })
+      const event = {
+        type: 'span',
+        attributes: {
+          card: '4111-2222-3333-4444',
+          'user.card': '4111 1111 1111 1111',
+          cardNumber: '4111-2222-3333-4444',
+          card_number: '4111 1111 1111 1111',
+          userCardNumber: '4111-2222-3333-4444',
+          billing_card_number: '4111 1111 1111 1111',
+          pan: '4111-2222-3333-4444',
+          cardId: 'card_12345',
+          cardType: 'visa',
+          panEnabled: true,
+          cardinality: 42,
+          span: 'checkout.submit',
+        },
+      }
+      const attrs = (exactScrubber.scrub(event as any) as any).attributes
+      assert.equal(attrs.card, '[Redacted]')
+      assert.equal(attrs['user.card'], '[Redacted]')
+      assert.equal(attrs.cardNumber, '[Redacted]')
+      assert.equal(attrs.card_number, '[Redacted]')
+      assert.equal(attrs.userCardNumber, '[Redacted]')
+      assert.equal(attrs.billing_card_number, '[Redacted]')
+      assert.equal(attrs.pan, '[Redacted]')
+      assert.equal(attrs.cardId, 'card_12345')
+      assert.equal(attrs.cardType, 'visa')
+      assert.equal(attrs.panEnabled, true)
+      assert.equal(attrs.cardinality, 42)
+      assert.equal(attrs.span, 'checkout.submit')
+
+      // Confirm card/pan are NOT immutable when omitted from configured scrubbing.fields
+      const optedOut = SecurityScrubber.initialize({
+        capture: { headers: true, body: true, response: false, query: true, cookies: false },
+        scrubbing: { enabled: true, headers: [], fields: [] },
+        piiDetection: { enabled: true, maskEmails: true, maskPhones: true, maskIPs: false, maskCreditCards: false },
+      })
+      const optOutAttrs = (optedOut.scrub({
+        type: 'span',
+        attributes: { card: '4111-2222-3333-4444', pan: '4111-2222-3333-4444' },
+      } as any) as any).attributes
+      assert.equal(optOutAttrs.card, '4111-2222-3333-4444')
+      assert.equal(optOutAttrs.pan, '4111-2222-3333-4444')
+    })
+
     it('should scrub fields in request body objects', () => {
       const event = {
         type: 'request',
