@@ -264,7 +264,13 @@ const DEFAULT_PRIVACY = Object.freeze({
       "access_token",
       "refresh_token",
       "client_secret",
-      "assertion"
+      "assertion",
+      "card",
+      "cardNumber",
+      "card_number",
+      "userCardNumber",
+      "billing_card_number",
+      "pan"
     ]),
     maxDepth: 10
   }),

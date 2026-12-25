@@ -13,7 +13,80 @@
  */
 import { adaptivePressure } from '../utils/adaptive-pressure.js';
 import { getLogger } from '../utils/logger.js';
-const CRITICAL_P2_GROUP_KEEP_RATE = 0.10;
+export const CRITICAL_P2_GROUP_KEEP_RATE = 0.10;
+export const PRESSURED_INFO_LOG_KEEP_RATE = 0.25;
+export const CRITICAL_INFO_LOG_KEEP_RATE = 0.05;
+export const MAX_PRESSURE_METRIC_SERIES = 1_000;
+/**
+ * Bounded-memory aggregator for counters and histograms recorded under pressure.
+ * Metrics are never sampled by LoadShedder; excess distinct series beyond maxSeries
+ * are counted in droppedSeries to guarantee bounded memory.
+ */
+export class PressureMetricAggregator {
+    maxSeries;
+    series = new Map();
+    droppedSeries = 0;
+    constructor(maxSeries = MAX_PRESSURE_METRIC_SERIES) {
+        this.maxSeries = maxSeries;
+    }
+    makeKey(name, tags) {
+        const keys = Object.keys(tags).sort();
+        let key = name;
+        for (const k of keys)
+            key += `\0${k}=${tags[k]}`;
+        return key;
+    }
+    recordCounter(name, value, tags = {}, timestamp = Date.now()) {
+        const key = `c\0${this.makeKey(name, tags)}`;
+        const existing = this.series.get(key);
+        if (existing && existing.kind === 'counter') {
+            existing.value += value;
+            existing.count++;
+            existing.lastTimestamp = timestamp;
+            return true;
+        }
+        if (this.series.size >= this.maxSeries) {
+            this.droppedSeries++;
+            return false;
+        }
+        this.series.set(key, { kind: 'counter', name, tags: { ...tags }, value, count: 1, lastTimestamp: timestamp });
+        return true;
+    }
+    recordHistogram(name, value, tags = {}, timestamp = Date.now()) {
+        const key = `h\0${this.makeKey(name, tags)}`;
+        const existing = this.series.get(key);
+        if (existing && existing.kind === 'histogram') {
+            existing.count++;
+            existing.sum += value;
+            if (value < existing.min)
+                existing.min = value;
+            if (value > existing.max)
+                existing.max = value;
+            existing.lastTimestamp = timestamp;
+            return true;
+        }
+        if (this.series.size >= this.maxSeries) {
+            this.droppedSeries++;
+            return false;
+        }
+        this.series.set(key, {
+            kind: 'histogram', name, tags: { ...tags }, count: 1, sum: value, min: value, max: value, lastTimestamp: timestamp,
+        });
+        return true;
+    }
+    get size() {
+        return this.series.size;
+    }
+    drain() {
+        const out = [...this.series.values()];
+        this.series.clear();
+        return out;
+    }
+    clear() {
+        this.series.clear();
+        this.droppedSeries = 0;
+    }
+}
 /**
  * Bounded tracker for Correlation Groups (tracks error/diagnostic promotion).
  */
@@ -79,6 +152,8 @@ export class LoadShedder {
         p2_request: 0,
         p3_low: 0,
     };
+    droppedByType = {};
+    appliedLogSampleRate = 1;
     totalShed = 0;
     totalAdmitted = 0;
     lastWarningAt = -Infinity;
@@ -156,7 +231,8 @@ export class LoadShedder {
                 return 'p1_error';
             }
         }
-        if (type === 'cron_checkin' && event['status'] === 'error') {
+        // Cron check-ins of every status are never dropped by load shedding.
+        if (type === 'cron_checkin') {
             return 'p1_error';
         }
         // If this event belongs to a correlation group with an active error/crash,
@@ -219,46 +295,81 @@ export class LoadShedder {
         const rawState = this.getPressureState();
         const state = normalizePressureState(rawState);
         const groupKey = this.resolveCorrelationKey(event);
+        const eventType = typeof event['type'] === 'string' ? event['type'] : 'unknown';
+        const eventId = typeof event['eventId'] === 'string' && event['eventId'].trim()
+            ? event['eventId'].trim()
+            : '';
         let shed = false;
-        switch (state) {
-            case 'HEALTHY':
-                shed = false;
-                break;
-            case 'ELEVATED':
-                // Warning state — shed nothing to preserve full fidelity
-                shed = false;
-                break;
-            case 'PRESSURED':
-                // Shed low-priority telemetry (P3); preserve all P0, P1, and correlated P2 groups
-                shed = priority === 'p3_low';
-                break;
-            case 'CRITICAL':
-                // In CRITICAL pressure, protect the application:
-                // 1. P0 (fatal/crash) NEVER dropped.
-                // 2. P1 (errors + correlated trace context) ALWAYS preserved.
-                // 3. P3 (low-value) 100% shed.
-                // 4. P2 (non-error requests/spans) keeps a deterministic group-level sample
-                //    (all spans & requests in the same trace make the same admission decision).
-                if (priority === 'p0_critical' || priority === 'p1_error') {
+        let appliedSampleRate;
+        // Metrics are never sampled or dropped by LoadShedder (aggregated under pressure
+        // with bounded memory; hard queue/memory limits in TransportEventQueue still apply).
+        if (eventType === 'metric' || eventType === 'cron_checkin') {
+            shed = false;
+        }
+        else
+            switch (state) {
+                case 'HEALTHY':
                     shed = false;
-                }
-                else if (priority === 'p3_low') {
-                    shed = true;
-                }
-                else if (priority === 'p2_request') {
-                    const sampleKey = groupKey || stableFallbackKey(event);
-                    const keepGroup = shouldKeepDeterministicGroupSample(sampleKey, CRITICAL_P2_GROUP_KEEP_RATE);
-                    shed = !keepGroup;
-                }
-                break;
-            case 'RECOVERING':
-                // In RECOVERING state, shed low-priority (P3) to prevent backlog storm,
-                // but preserve P0, P1, P2.
-                shed = priority === 'p3_low';
-                break;
+                    break;
+                case 'ELEVATED':
+                    // Warning state — shed nothing to preserve full fidelity
+                    shed = false;
+                    break;
+                case 'PRESSURED':
+                    if (priority === 'p3_low' && eventType === 'log') {
+                        appliedSampleRate = PRESSURED_INFO_LOG_KEEP_RATE;
+                        shed = !shouldKeepDeterministicGroupSample(eventId || groupKey || stableFallbackKey(event), appliedSampleRate);
+                    }
+                    else {
+                        // Shed other low-priority telemetry (P3); preserve all P0, P1, and correlated P2 groups
+                        shed = priority === 'p3_low';
+                    }
+                    break;
+                case 'CRITICAL':
+                    // In CRITICAL pressure, protect the application:
+                    // 1. P0 (fatal/crash) NEVER dropped.
+                    // 2. P1 (errors, cron check-ins + correlated trace context) ALWAYS preserved.
+                    // 3. Metrics NEVER sampled (aggregated with bounded memory).
+                    // 4. Info/lower logs deterministically sampled by eventId at CRITICAL_INFO_LOG_KEEP_RATE.
+                    // 5. Other P3 (messages/breadcrumbs) shed.
+                    // 6. P2 (non-error requests/spans) keeps a deterministic group-level sample.
+                    if (priority === 'p0_critical' || priority === 'p1_error') {
+                        shed = false;
+                    }
+                    else if (priority === 'p3_low' && eventType === 'log') {
+                        appliedSampleRate = CRITICAL_INFO_LOG_KEEP_RATE;
+                        shed = !shouldKeepDeterministicGroupSample(eventId || groupKey || stableFallbackKey(event), appliedSampleRate);
+                    }
+                    else if (priority === 'p3_low') {
+                        shed = true;
+                    }
+                    else if (priority === 'p2_request') {
+                        const sampleKey = groupKey || stableFallbackKey(event);
+                        const keepGroup = shouldKeepDeterministicGroupSample(sampleKey, CRITICAL_P2_GROUP_KEEP_RATE);
+                        shed = !keepGroup;
+                    }
+                    break;
+                case 'RECOVERING':
+                    if (priority === 'p3_low' && eventType === 'log') {
+                        appliedSampleRate = PRESSURED_INFO_LOG_KEEP_RATE;
+                        shed = !shouldKeepDeterministicGroupSample(eventId || groupKey || stableFallbackKey(event), appliedSampleRate);
+                    }
+                    else {
+                        // In RECOVERING state, shed other low-priority (P3) to prevent backlog storm,
+                        // but preserve P0, P1, P2.
+                        shed = priority === 'p3_low';
+                    }
+                    break;
+            }
+        if (appliedSampleRate !== undefined) {
+            this.appliedLogSampleRate = appliedSampleRate;
+        }
+        else if (state === 'HEALTHY' || state === 'ELEVATED') {
+            this.appliedLogSampleRate = 1;
         }
         if (shed) {
             this.droppedCounts[priority]++;
+            this.droppedByType[eventType] = (this.droppedByType[eventType] ?? 0) + 1;
             this.totalShed++;
             if (groupKey && !this.seenGroups.has(groupKey)) {
                 this.seenGroups.set(groupKey, false);
@@ -276,10 +387,14 @@ export class LoadShedder {
                 this.pruneSeenGroups();
             }
             // Tag event with degradation metadata if operating under pressure
-            if ((state === 'CRITICAL' || state === 'PRESSURED') && Object.isExtensible(event)) {
+            if ((state === 'CRITICAL' || state === 'PRESSURED' || state === 'RECOVERING') && Object.isExtensible(event)) {
                 event['telemetry_degraded'] = true;
                 event['pressure_level'] = state;
-                if (priority === 'p2_request') {
+                if (appliedSampleRate !== undefined) {
+                    event['sampling_reason'] = 'pressure_log_sampled';
+                    event['sampling_rate'] = appliedSampleRate;
+                }
+                else if (priority === 'p2_request' && state === 'CRITICAL') {
                     event['sampling_reason'] = 'pressure_group_sampled';
                 }
             }
@@ -302,8 +417,10 @@ export class LoadShedder {
         return {
             droppedByPriority: { ...this.droppedCounts },
             admittedByPriority: { ...this.admittedCounts },
+            droppedByType: { ...this.droppedByType },
             currentLevel: this.getPressureLevel(),
             currentState: normalizePressureState(this.getPressureState()),
+            appliedLogSampleRate: this.appliedLogSampleRate,
             totalShed: this.totalShed,
             totalAdmitted: this.totalAdmitted,
             groupsAdmitted: this.groupsAdmitted,
@@ -323,6 +440,8 @@ export class LoadShedder {
             p2_request: 0,
             p3_low: 0,
         };
+        this.droppedByType = {};
+        this.appliedLogSampleRate = 1;
         this.totalShed = 0;
         this.totalAdmitted = 0;
         this.lastWarningAt = -Infinity;

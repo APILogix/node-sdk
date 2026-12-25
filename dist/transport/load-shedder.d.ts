@@ -17,12 +17,54 @@ export type { TelemetryPriority };
 export interface LoadShedderStats {
     readonly droppedByPriority: Record<TelemetryPriority, number>;
     readonly admittedByPriority: Record<TelemetryPriority, number>;
+    readonly droppedByType: Record<string, number>;
     readonly currentLevel: CompositePressureLevel;
     readonly currentState: PressureState;
+    readonly appliedLogSampleRate: number;
     readonly totalShed: number;
     readonly totalAdmitted: number;
     readonly groupsAdmitted: number;
     readonly groupsShed: number;
+}
+export declare const CRITICAL_P2_GROUP_KEEP_RATE = 0.1;
+export declare const PRESSURED_INFO_LOG_KEEP_RATE = 0.25;
+export declare const CRITICAL_INFO_LOG_KEEP_RATE = 0.05;
+export declare const MAX_PRESSURE_METRIC_SERIES = 1000;
+export interface AggregatedPressureCounter {
+    readonly kind: 'counter';
+    readonly name: string;
+    readonly tags: Record<string, string>;
+    value: number;
+    count: number;
+    lastTimestamp: number;
+}
+export interface AggregatedPressureHistogram {
+    readonly kind: 'histogram';
+    readonly name: string;
+    readonly tags: Record<string, string>;
+    count: number;
+    sum: number;
+    min: number;
+    max: number;
+    lastTimestamp: number;
+}
+export type AggregatedPressureMetric = AggregatedPressureCounter | AggregatedPressureHistogram;
+/**
+ * Bounded-memory aggregator for counters and histograms recorded under pressure.
+ * Metrics are never sampled by LoadShedder; excess distinct series beyond maxSeries
+ * are counted in droppedSeries to guarantee bounded memory.
+ */
+export declare class PressureMetricAggregator {
+    private readonly maxSeries;
+    private readonly series;
+    droppedSeries: number;
+    constructor(maxSeries?: number);
+    private makeKey;
+    recordCounter(name: string, value: number, tags?: Record<string, string>, timestamp?: number): boolean;
+    recordHistogram(name: string, value: number, tags?: Record<string, string>, timestamp?: number): boolean;
+    get size(): number;
+    drain(): AggregatedPressureMetric[];
+    clear(): void;
 }
 /**
  * Bounded tracker for Correlation Groups (tracks error/diagnostic promotion).
@@ -40,6 +82,8 @@ export declare class LoadShedder {
     private readonly getPressureState;
     private droppedCounts;
     private admittedCounts;
+    private droppedByType;
+    private appliedLogSampleRate;
     private totalShed;
     private totalAdmitted;
     private lastWarningAt;

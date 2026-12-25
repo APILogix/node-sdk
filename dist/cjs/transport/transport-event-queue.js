@@ -27,7 +27,7 @@ module.exports = __toCommonJS(transport_event_queue_exports);
 var import_wire_snapshot = require("./wire-snapshot.js");
 const MAX_BUFFERED_BYTES_PER_ROUTE = 16 * 1024 * 1024;
 const MAX_SINGLE_EVENT_BUFFER_BYTES = 1024 * 1024;
-const EVENT_SIZE_ESTIMATE_NODE_LIMIT = 2e3;
+const EVENT_SIZE_ESTIMATE_NODE_LIMIT = 4e3;
 const INITIAL_RING_CAP = 64;
 class InternalRing {
   constructor(maxCap) {
@@ -390,18 +390,18 @@ function estimateWireBytes(event) {
     seen.add(value);
     if (Array.isArray(value)) {
       bytes += 2;
-      const limit = Math.min(value.length, event.type === "trace" ? 1e4 : 100);
-      if (value.length > limit) bytes += MAX_SINGLE_EVENT_BUFFER_BYTES;
+      const limit = Math.min(value.length, event.type === "trace" ? 1e4 : 1e3);
       for (let i = 0; i < limit; i++) stack.push(value[i]);
+      if (value.length > limit) bytes += (value.length - limit) * 8;
       continue;
     }
     bytes += 2;
     let keyCount = 0;
     for (const key in value) {
       if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
-      if (keyCount >= 100) {
-        bytes += MAX_SINGLE_EVENT_BUFFER_BYTES;
-        break;
+      if (keyCount >= 500) {
+        bytes += key.length + 12;
+        continue;
       }
       keyCount++;
       bytes += key.length + 4;
@@ -455,18 +455,17 @@ function measureEvent(event) {
       continue;
     }
     if (Array.isArray(value)) {
-      const limit = Math.min(value.length, event.type === "trace" ? 1e4 : 100);
-      bytes += 24 + limit * 8;
-      if (value.length > limit) bytes += MAX_SINGLE_EVENT_BUFFER_BYTES;
+      const limit = Math.min(value.length, event.type === "trace" ? 1e4 : 1e3);
+      bytes += 24 + value.length * 8;
       for (let index = 0; index < limit; index++) stack.push(value[index]);
       continue;
     }
     let keyCount = 0;
     for (const key in value) {
       if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
-      if (keyCount >= 100) {
-        bytes += MAX_SINGLE_EVENT_BUFFER_BYTES;
-        break;
+      if (keyCount >= 500) {
+        bytes += key.length * 2 + 16;
+        continue;
       }
       keyCount++;
       bytes += key.length * 2 + 16;
@@ -477,7 +476,7 @@ function measureEvent(event) {
       }
     }
   }
-  if (stack.length > 0 || visited >= nodeLimit) {
+  if (bytes > MAX_SINGLE_EVENT_BUFFER_BYTES) {
     return MAX_SINGLE_EVENT_BUFFER_BYTES + 1;
   }
   return Math.ceil(bytes);

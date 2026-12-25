@@ -18,6 +18,41 @@ import { MemoryPressureMonitor } from './backpressure.js';
 import { EventLoopLagMonitor } from './event-loop-lag.js';
 import { getLogger } from './logger.js';
 import { performance } from 'node:perf_hooks';
+export const DEFAULT_POLL_INTERVAL_MS = 1_000;
+export const DEFAULT_WARMUP_MS = 5_000;
+export const DEFAULT_REQUIRED_CONSECUTIVE_BAD_SAMPLES = 3;
+/** Merge overlapping GC intervals and clip them to [windowStart, windowEnd]. */
+export function mergeAndClipGcIntervals(intervals, windowStart, windowEnd) {
+    if (intervals.length === 0 || windowEnd <= windowStart)
+        return 0;
+    const clipped = [];
+    for (const iv of intervals) {
+        const start = Math.max(windowStart, iv.start);
+        const end = Math.min(windowEnd, iv.end);
+        if (end > start)
+            clipped.push({ start, end });
+    }
+    if (clipped.length === 0)
+        return 0;
+    clipped.sort((a, b) => a.start - b.start);
+    let mergedMs = 0;
+    let curStart = clipped[0].start;
+    let curEnd = clipped[0].end;
+    for (let i = 1; i < clipped.length; i++) {
+        const next = clipped[i];
+        if (next.start <= curEnd) {
+            if (next.end > curEnd)
+                curEnd = next.end;
+        }
+        else {
+            mergedMs += curEnd - curStart;
+            curStart = next.start;
+            curEnd = next.end;
+        }
+    }
+    mergedMs += curEnd - curStart;
+    return mergedMs;
+}
 // ─── Hysteresis Thresholds ──────────────────────────────────────────────────
 const ENTER_ELEVATED_SCORE = 35;
 const EXIT_ELEVATED_SCORE = 22;
@@ -43,12 +78,18 @@ export class AdaptivePressureMonitor {
     previousElu;
     lastEluAt = 0;
     consecutiveHighElu = 0;
-    // GC tracking
+    consecutiveBadRuntimeSamples = 0;
+    warmupMs;
+    requiredConsecutiveBadSamples;
+    warmupUntilMs = 0;
+    // GC tracking (monotonic performance.now() clock, merged & clipped to poll window)
     gcObserver = null;
-    gcTimeMs = 0;
+    gcIntervals = [];
     gcWindowStart = 0;
     constructor(options = {}) {
-        this.pollIntervalMs = options.pollIntervalMs ?? 1000;
+        this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+        this.warmupMs = options.warmupMs ?? DEFAULT_WARMUP_MS;
+        this.requiredConsecutiveBadSamples = Math.max(1, options.requiredConsecutiveBadSamples ?? DEFAULT_REQUIRED_CONSECUTIVE_BAD_SAMPLES);
         this.getQueueUtilization = options.getQueueUtilization ?? (() => 0);
         this.options = {
             runtimeMetrics: options.runtimeMetrics ?? true,
@@ -86,10 +127,14 @@ export class AdaptivePressureMonitor {
         if (this.options.gcMonitoring) {
             this.startGCTracking();
         }
-        this.gcWindowStart = Date.now();
+        const nowPerf = performance.now();
+        this.gcWindowStart = nowPerf;
+        this.gcIntervals = [];
+        this.warmupUntilMs = nowPerf + this.warmupMs;
         this.previousElu = performance.eventLoopUtilization();
-        this.lastEluAt = performance.now();
+        this.lastEluAt = nowPerf;
         this.consecutiveHighElu = 0;
+        this.consecutiveBadRuntimeSamples = 0;
         this.timer = setInterval(() => {
             try {
                 this.poll();
@@ -109,20 +154,25 @@ export class AdaptivePressureMonitor {
         this.previousElu = undefined;
         this.lastEluAt = 0;
         this.consecutiveHighElu = 0;
+        this.consecutiveBadRuntimeSamples = 0;
+        this.gcIntervals = [];
         this.levelChangeCallbacks = [];
     }
     /** Reset all monitoring state (useful after init warmup). */
     resetWarmup() {
+        const nowPerf = performance.now();
         this.lagMonitor.reset();
-        this.gcTimeMs = 0;
-        this.gcWindowStart = Date.now();
+        this.gcIntervals = [];
+        this.gcWindowStart = nowPerf;
+        this.warmupUntilMs = nowPerf + this.warmupMs;
         this.currentState = 'HEALTHY';
         this.recoveryCycles = 0;
         this.previousElu = this.timer ? performance.eventLoopUtilization() : undefined;
-        this.lastEluAt = this.timer ? performance.now() : 0;
+        this.lastEluAt = this.timer ? nowPerf : 0;
         this.consecutiveHighElu = 0;
+        this.consecutiveBadRuntimeSamples = 0;
         this.lastSnapshot = { ...this.lastSnapshot, level: 'normal', state: 'HEALTHY',
-            eventLoopLagMs: 0, eventLoopUtilization: 0, score: 0 };
+            eventLoopLagMs: 0, eventLoopUtilization: 0, gcPressure: 0, score: 0 };
     }
     configure(options) {
         if (options.getQueueUtilization !== undefined) {
@@ -204,25 +254,24 @@ export class AdaptivePressureMonitor {
     }
     // ─── Internal Engine ──────────────────────────────────────────────────────
     poll() {
-        const now = Date.now();
+        const nowPerf = performance.now();
+        const inWarmup = nowPerf < this.warmupUntilMs;
         const currentLagMs = this.options.eventLoopMonitoring
             ? (this.lagMonitor.getStats()?.p99 ?? 0)
             : 0;
         const eventLoopUtilization = this.readEventLoopUtilization();
-        if (eventLoopUtilization >= 0.97)
-            this.consecutiveHighElu++;
-        else
-            this.consecutiveHighElu = 0;
         let gcPressure = 0;
         if (this.options.gcMonitoring) {
-            const gcWindowDuration = Math.max(500, now - this.gcWindowStart);
-            gcPressure = (this.gcTimeMs / gcWindowDuration) * 100;
-            this.gcTimeMs = 0;
-            this.gcWindowStart = now;
+            const windowStart = this.gcWindowStart > 0 ? this.gcWindowStart : nowPerf - this.pollIntervalMs;
+            const gcWindowDuration = Math.max(1, nowPerf - windowStart);
+            const mergedGcMs = mergeAndClipGcIntervals(this.gcIntervals, windowStart, nowPerf);
+            gcPressure = Math.min(100, (mergedGcMs / gcWindowDuration) * 100);
+            this.gcIntervals = [];
+            this.gcWindowStart = nowPerf;
         }
         else {
-            this.gcTimeMs = 0;
-            this.gcWindowStart = now;
+            this.gcIntervals = [];
+            this.gcWindowStart = nowPerf;
         }
         const memoryState = this.options.runtimeMetrics || this.options.protectApplication
             ? this.memoryMonitor.getState()
@@ -242,13 +291,37 @@ export class AdaptivePressureMonitor {
         catch {
             queueUtil = 0;
         }
-        // Score each individual signal
+        // Safety signals (memory & queue) ALWAYS bypass warmup and the consecutive-sample rule.
         const memoryScore = scoreMemory(memoryState.effectiveUtilization, memoryState.level);
-        const lagScore = scoreLag(currentLagMs);
         const queueScore = scoreQueue(queueUtil);
-        const gcScore = scoreGC(gcPressure);
-        // Composite score: maximum across all monitored signals
-        const compositeScore = Math.max(memoryScore, lagScore, scoreEventLoopUtilization(eventLoopUtilization, this.consecutiveHighElu), queueScore, gcScore);
+        const safetyScore = Math.max(memoryScore, queueScore);
+        // Event-loop and GC signals are ignored during warmup and require
+        // `requiredConsecutiveBadSamples` consecutive bad polls before escalating.
+        let runtimeScore = 0;
+        if (!inWarmup) {
+            if (eventLoopUtilization >= 0.97)
+                this.consecutiveHighElu++;
+            else
+                this.consecutiveHighElu = 0;
+            const lagScore = scoreLag(currentLagMs);
+            const eluScore = scoreEventLoopUtilization(eventLoopUtilization, this.consecutiveHighElu);
+            const gcScore = scoreGC(gcPressure);
+            const rawRuntimeScore = Math.max(lagScore, eluScore, gcScore);
+            if (rawRuntimeScore >= ENTER_ELEVATED_SCORE) {
+                this.consecutiveBadRuntimeSamples++;
+            }
+            else {
+                this.consecutiveBadRuntimeSamples = 0;
+            }
+            if (this.consecutiveBadRuntimeSamples >= this.requiredConsecutiveBadSamples) {
+                runtimeScore = rawRuntimeScore;
+            }
+        }
+        else {
+            this.consecutiveHighElu = 0;
+            this.consecutiveBadRuntimeSamples = 0;
+        }
+        const compositeScore = Math.max(safetyScore, runtimeScore);
         // Transition state machine with hysteresis
         const nextState = this.evaluateStateWithHysteresis(compositeScore);
         const stateChanged = nextState !== this.currentState;
@@ -361,7 +434,9 @@ export class AdaptivePressureMonitor {
         try {
             this.gcObserver = new PerformanceObserver(list => {
                 for (const entry of list.getEntries()) {
-                    this.gcTimeMs += entry.duration;
+                    if (entry.duration > 0) {
+                        this.gcIntervals.push({ start: entry.startTime, end: entry.startTime + entry.duration });
+                    }
                 }
             });
             this.gcObserver.observe({ entryTypes: ['gc'] });

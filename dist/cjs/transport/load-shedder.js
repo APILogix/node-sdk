@@ -18,14 +18,91 @@ var __copyProps = (to, from, except, desc) => {
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var load_shedder_exports = {};
 __export(load_shedder_exports, {
+  CRITICAL_INFO_LOG_KEEP_RATE: () => CRITICAL_INFO_LOG_KEEP_RATE,
+  CRITICAL_P2_GROUP_KEEP_RATE: () => CRITICAL_P2_GROUP_KEEP_RATE,
   CorrelationGroupTracker: () => CorrelationGroupTracker,
   LoadShedder: () => LoadShedder,
+  MAX_PRESSURE_METRIC_SERIES: () => MAX_PRESSURE_METRIC_SERIES,
+  PRESSURED_INFO_LOG_KEEP_RATE: () => PRESSURED_INFO_LOG_KEEP_RATE,
+  PressureMetricAggregator: () => PressureMetricAggregator,
   loadShedder: () => loadShedder
 });
 module.exports = __toCommonJS(load_shedder_exports);
 var import_adaptive_pressure = require("../utils/adaptive-pressure.js");
 var import_logger = require("../utils/logger.js");
 const CRITICAL_P2_GROUP_KEEP_RATE = 0.1;
+const PRESSURED_INFO_LOG_KEEP_RATE = 0.25;
+const CRITICAL_INFO_LOG_KEEP_RATE = 0.05;
+const MAX_PRESSURE_METRIC_SERIES = 1e3;
+class PressureMetricAggregator {
+  constructor(maxSeries = MAX_PRESSURE_METRIC_SERIES) {
+    this.maxSeries = maxSeries;
+  }
+  maxSeries;
+  series = /* @__PURE__ */ new Map();
+  droppedSeries = 0;
+  makeKey(name, tags) {
+    const keys = Object.keys(tags).sort();
+    let key = name;
+    for (const k of keys) key += `\0${k}=${tags[k]}`;
+    return key;
+  }
+  recordCounter(name, value, tags = {}, timestamp = Date.now()) {
+    const key = `c\0${this.makeKey(name, tags)}`;
+    const existing = this.series.get(key);
+    if (existing && existing.kind === "counter") {
+      existing.value += value;
+      existing.count++;
+      existing.lastTimestamp = timestamp;
+      return true;
+    }
+    if (this.series.size >= this.maxSeries) {
+      this.droppedSeries++;
+      return false;
+    }
+    this.series.set(key, { kind: "counter", name, tags: { ...tags }, value, count: 1, lastTimestamp: timestamp });
+    return true;
+  }
+  recordHistogram(name, value, tags = {}, timestamp = Date.now()) {
+    const key = `h\0${this.makeKey(name, tags)}`;
+    const existing = this.series.get(key);
+    if (existing && existing.kind === "histogram") {
+      existing.count++;
+      existing.sum += value;
+      if (value < existing.min) existing.min = value;
+      if (value > existing.max) existing.max = value;
+      existing.lastTimestamp = timestamp;
+      return true;
+    }
+    if (this.series.size >= this.maxSeries) {
+      this.droppedSeries++;
+      return false;
+    }
+    this.series.set(key, {
+      kind: "histogram",
+      name,
+      tags: { ...tags },
+      count: 1,
+      sum: value,
+      min: value,
+      max: value,
+      lastTimestamp: timestamp
+    });
+    return true;
+  }
+  get size() {
+    return this.series.size;
+  }
+  drain() {
+    const out = [...this.series.values()];
+    this.series.clear();
+    return out;
+  }
+  clear() {
+    this.series.clear();
+    this.droppedSeries = 0;
+  }
+}
 class CorrelationGroupTracker {
   maxGroups = 5e3;
   errorGroups = /* @__PURE__ */ new Map();
@@ -84,6 +161,8 @@ class LoadShedder {
     p2_request: 0,
     p3_low: 0
   };
+  droppedByType = {};
+  appliedLogSampleRate = 1;
   totalShed = 0;
   totalAdmitted = 0;
   lastWarningAt = -Infinity;
@@ -143,7 +222,7 @@ class LoadShedder {
         return "p1_error";
       }
     }
-    if (type === "cron_checkin" && event["status"] === "error") {
+    if (type === "cron_checkin") {
       return "p1_error";
     }
     if (groupKey && this.groupTracker.hasError(groupKey)) {
@@ -198,8 +277,13 @@ class LoadShedder {
     const rawState = this.getPressureState();
     const state = normalizePressureState(rawState);
     const groupKey = this.resolveCorrelationKey(event);
+    const eventType = typeof event["type"] === "string" ? event["type"] : "unknown";
+    const eventId = typeof event["eventId"] === "string" && event["eventId"].trim() ? event["eventId"].trim() : "";
     let shed = false;
-    switch (state) {
+    let appliedSampleRate;
+    if (eventType === "metric" || eventType === "cron_checkin") {
+      shed = false;
+    } else switch (state) {
       case "HEALTHY":
         shed = false;
         break;
@@ -207,11 +291,19 @@ class LoadShedder {
         shed = false;
         break;
       case "PRESSURED":
-        shed = priority === "p3_low";
+        if (priority === "p3_low" && eventType === "log") {
+          appliedSampleRate = PRESSURED_INFO_LOG_KEEP_RATE;
+          shed = !shouldKeepDeterministicGroupSample(eventId || groupKey || stableFallbackKey(event), appliedSampleRate);
+        } else {
+          shed = priority === "p3_low";
+        }
         break;
       case "CRITICAL":
         if (priority === "p0_critical" || priority === "p1_error") {
           shed = false;
+        } else if (priority === "p3_low" && eventType === "log") {
+          appliedSampleRate = CRITICAL_INFO_LOG_KEEP_RATE;
+          shed = !shouldKeepDeterministicGroupSample(eventId || groupKey || stableFallbackKey(event), appliedSampleRate);
         } else if (priority === "p3_low") {
           shed = true;
         } else if (priority === "p2_request") {
@@ -221,11 +313,22 @@ class LoadShedder {
         }
         break;
       case "RECOVERING":
-        shed = priority === "p3_low";
+        if (priority === "p3_low" && eventType === "log") {
+          appliedSampleRate = PRESSURED_INFO_LOG_KEEP_RATE;
+          shed = !shouldKeepDeterministicGroupSample(eventId || groupKey || stableFallbackKey(event), appliedSampleRate);
+        } else {
+          shed = priority === "p3_low";
+        }
         break;
+    }
+    if (appliedSampleRate !== void 0) {
+      this.appliedLogSampleRate = appliedSampleRate;
+    } else if (state === "HEALTHY" || state === "ELEVATED") {
+      this.appliedLogSampleRate = 1;
     }
     if (shed) {
       this.droppedCounts[priority]++;
+      this.droppedByType[eventType] = (this.droppedByType[eventType] ?? 0) + 1;
       this.totalShed++;
       if (groupKey && !this.seenGroups.has(groupKey)) {
         this.seenGroups.set(groupKey, false);
@@ -241,10 +344,13 @@ class LoadShedder {
         this.groupsAdmitted++;
         this.pruneSeenGroups();
       }
-      if ((state === "CRITICAL" || state === "PRESSURED") && Object.isExtensible(event)) {
+      if ((state === "CRITICAL" || state === "PRESSURED" || state === "RECOVERING") && Object.isExtensible(event)) {
         event["telemetry_degraded"] = true;
         event["pressure_level"] = state;
-        if (priority === "p2_request") {
+        if (appliedSampleRate !== void 0) {
+          event["sampling_reason"] = "pressure_log_sampled";
+          event["sampling_rate"] = appliedSampleRate;
+        } else if (priority === "p2_request" && state === "CRITICAL") {
           event["sampling_reason"] = "pressure_group_sampled";
         }
       }
@@ -269,8 +375,10 @@ class LoadShedder {
     return {
       droppedByPriority: { ...this.droppedCounts },
       admittedByPriority: { ...this.admittedCounts },
+      droppedByType: { ...this.droppedByType },
       currentLevel: this.getPressureLevel(),
       currentState: normalizePressureState(this.getPressureState()),
+      appliedLogSampleRate: this.appliedLogSampleRate,
       totalShed: this.totalShed,
       totalAdmitted: this.totalAdmitted,
       groupsAdmitted: this.groupsAdmitted,
@@ -290,6 +398,8 @@ class LoadShedder {
       p2_request: 0,
       p3_low: 0
     };
+    this.droppedByType = {};
+    this.appliedLogSampleRate = 1;
     this.totalShed = 0;
     this.totalAdmitted = 0;
     this.lastWarningAt = -Infinity;
@@ -333,7 +443,12 @@ function normalizePressureState(raw) {
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
+  CRITICAL_INFO_LOG_KEEP_RATE,
+  CRITICAL_P2_GROUP_KEEP_RATE,
   CorrelationGroupTracker,
   LoadShedder,
+  MAX_PRESSURE_METRIC_SERIES,
+  PRESSURED_INFO_LOG_KEEP_RATE,
+  PressureMetricAggregator,
   loadShedder
 });

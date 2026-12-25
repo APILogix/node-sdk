@@ -33,6 +33,7 @@ const TRUNCATED = "[Truncated]";
 const MAX_SCRUB_NODES_PER_EVENT = 2e3;
 const MAX_SCRUB_COLLECTION_ITEMS = 500;
 const MAX_SCRUB_TOTAL_STRING_CHARS = 512 * 1024;
+const EXACT_ONLY_SENSITIVE_FIELDS = /* @__PURE__ */ new Set(["card", "pan"]);
 const NON_SECRET_TOKEN_INDICATORS = /* @__PURE__ */ new Set([
   "count",
   "total",
@@ -316,6 +317,9 @@ class SecurityScrubber {
           const wordTokens = rawKey.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
           const hasCountIndicator = wordTokens.some((w) => NON_SECRET_TOKEN_INDICATORS.has(w));
           for (const w of wordTokens) {
+            if (EXACT_ONLY_SENSITIVE_FIELDS.has(w)) {
+              continue;
+            }
             if (this.sensitiveFields.has(w) || this.sensitiveHeaders.has(w)) {
               if (w === "token" && hasCountIndicator) {
                 continue;

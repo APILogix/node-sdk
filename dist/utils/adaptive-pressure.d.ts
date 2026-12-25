@@ -32,6 +32,10 @@ export interface PressureSnapshot {
 export interface AdaptivePressureOptions {
     /** Polling interval in milliseconds. Default: 1000 */
     readonly pollIntervalMs?: number;
+    /** Warmup duration in ms during which event-loop/GC signals are ignored. Default: 5000 */
+    readonly warmupMs?: number;
+    /** Consecutive bad polls required for event-loop/GC escalation. Default: 3 */
+    readonly requiredConsecutiveBadSamples?: number;
     /** Function to get current queue utilization (0.0–1.0). */
     readonly getQueueUtilization?: () => number;
     /** Optional absolute heap ceiling (MB). Passed to MemoryPressureMonitor. */
@@ -45,6 +49,15 @@ export interface AdaptivePressureOptions {
     /** Internal safety checks continue even when runtime telemetry is disabled. */
     readonly protectApplication?: boolean;
 }
+export declare const DEFAULT_POLL_INTERVAL_MS = 1000;
+export declare const DEFAULT_WARMUP_MS = 5000;
+export declare const DEFAULT_REQUIRED_CONSECUTIVE_BAD_SAMPLES = 3;
+interface GcInterval {
+    readonly start: number;
+    readonly end: number;
+}
+/** Merge overlapping GC intervals and clip them to [windowStart, windowEnd]. */
+export declare function mergeAndClipGcIntervals(intervals: readonly GcInterval[], windowStart: number, windowEnd: number): number;
 export declare class AdaptivePressureMonitor {
     private readonly pollIntervalMs;
     private getQueueUtilization;
@@ -61,8 +74,12 @@ export declare class AdaptivePressureMonitor {
     private previousElu;
     private lastEluAt;
     private consecutiveHighElu;
+    private consecutiveBadRuntimeSamples;
+    private readonly warmupMs;
+    private readonly requiredConsecutiveBadSamples;
+    private warmupUntilMs;
     private gcObserver;
-    private gcTimeMs;
+    private gcIntervals;
     private gcWindowStart;
     constructor(options?: AdaptivePressureOptions);
     start(): void;
@@ -87,3 +104,4 @@ export declare class AdaptivePressureMonitor {
     private stopGCTracking;
 }
 export declare const adaptivePressure: AdaptivePressureMonitor;
+export {};
