@@ -1,6 +1,9 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { AdaptivePressureMonitor } from '../../src/utils/adaptive-pressure.js'
+import {
+  AdaptivePressureMonitor,
+  mergeAndClipGcIntervals,
+} from '../../src/utils/adaptive-pressure.js'
 import { MemoryPressureMonitor } from '../../src/utils/backpressure.js'
 
 describe('Adaptive Pressure State Machine & Hysteresis', () => {
@@ -98,16 +101,61 @@ describe('Adaptive Pressure State Machine & Hysteresis', () => {
     assert.equal(monitor.getState(), 'HEALTHY')
   })
 
-  it('protects a saturated main thread even when runtime telemetry is disabled', () => {
-    const monitor = new AdaptivePressureMonitor({ runtimeMetrics: false, eventLoopMonitoring: false,
-      gcMonitoring: false, protectApplication: true, maxMemoryMb: 1024 })
+  it('merges overlapping GC intervals and clips them to the poll window', () => {
+    const merged = mergeAndClipGcIntervals([
+      { start: 800, end: 1600 },  // clipped to [1000, 1600]
+      { start: 1200, end: 1800 }, // overlaps -> merged to [1000, 1800]
+      { start: 1900, end: 2400 }, // clipped to [1900, 2000]
+    ], 1000, 2000)
+    assert.equal(merged, 900)
+  })
+
+  it('ignores event-loop saturation during warmup and escalates after 3 consecutive bad samples post-warmup', () => {
+    const monitor = new AdaptivePressureMonitor({
+      runtimeMetrics: false,
+      eventLoopMonitoring: false,
+      gcMonitoring: false,
+      protectApplication: true,
+      maxMemoryMb: 1024,
+      warmupMs: 0,
+      requiredConsecutiveBadSamples: 3,
+    })
     ;(monitor as unknown as { readEventLoopUtilization(): number }).readEventLoopUtilization = () => 0.99
-    // A single 1s ELU spike enters PRESSURED without falsely shedding P2 traffic.
+    // First 2 bad samples do not escalate.
     monitor.poll()
-    assert.equal(monitor.getState(), 'PRESSURED')
-    assert.equal(monitor.getSnapshot().eventLoopUtilization, 0.99)
-    // Two consecutive saturated polls escalate to CRITICAL to protect the app.
+    assert.equal(monitor.getState(), 'HEALTHY')
+    monitor.poll()
+    assert.equal(monitor.getState(), 'HEALTHY')
+    // 3rd consecutive sustained saturated poll escalates to CRITICAL.
     monitor.poll()
     assert.equal(monitor.getState(), 'CRITICAL')
+    assert.equal(monitor.getSnapshot().eventLoopUtilization, 0.99)
+  })
+
+  it('ignores event-loop spikes during active warmup while memory/queue bypass the 3-sample rule', () => {
+    let queueUtil = 0
+    const monitor = new AdaptivePressureMonitor({
+      runtimeMetrics: false,
+      eventLoopMonitoring: false,
+      gcMonitoring: false,
+      protectApplication: true,
+      warmupMs: 60_000,
+      getQueueUtilization: () => queueUtil,
+    })
+    monitor.start()
+    try {
+      ;(monitor as unknown as { readEventLoopUtilization(): number }).readEventLoopUtilization = () => 0.99
+      monitor.poll()
+      monitor.poll()
+      monitor.poll()
+      assert.equal(monitor.getState(), 'HEALTHY')
+
+      // Queue utilization bypasses both warmup and the 3-sample rule immediately.
+      queueUtil = 0.95
+      monitor.poll()
+      assert.equal(monitor.getState(), 'CRITICAL')
+    } finally {
+      monitor.stop()
+    }
   })
 })
