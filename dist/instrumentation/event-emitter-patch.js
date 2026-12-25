@@ -20,6 +20,54 @@ let originalOnce = null;
 let originalPrependListener = null;
 let originalPrependOnceListener = null;
 const contextListenerCache = new WeakMap();
+const spanCleanupRegistry = new WeakMap();
+function registerSpanCleanup(span, slot) {
+    let entry = spanCleanupRegistry.get(span);
+    if (!entry) {
+        entry = { hooked: false, slots: new Set() };
+        spanCleanupRegistry.set(span, entry);
+    }
+    if (entry.slots.size > 64) {
+        for (const ref of entry.slots) {
+            if (!ref.deref())
+                entry.slots.delete(ref);
+        }
+    }
+    entry.slots.add(new WeakRef(slot));
+    if (entry.hooked)
+        return;
+    const spanObj = span;
+    if (typeof spanObj.end !== 'function')
+        return;
+    const origEnd = spanObj.end;
+    try {
+        entry.hooked = true;
+        const currentEntry = entry;
+        spanObj.end = function contextCleanupSpanEnd(...args) {
+            try {
+                return origEnd.apply(this, args);
+            }
+            finally {
+                for (const ref of currentEntry.slots) {
+                    const target = ref.deref();
+                    if (target) {
+                        target.bound = undefined;
+                        target.spanRef = null;
+                    }
+                }
+                currentEntry.slots.clear();
+                spanCleanupRegistry.delete(span);
+                try {
+                    spanObj.end = origEnd;
+                }
+                catch { }
+            }
+        };
+    }
+    catch {
+        // Host/frozen span object rejected property assignment; fail open.
+    }
+}
 // OTel binds the listener itself on these instances, including once()'s
 // internal on() call. Wrapping again also interferes with listener removal.
 export const otelBoundEmitters = new WeakSet();
@@ -84,16 +132,17 @@ export function patchEventEmitter() {
             perContextCache = new WeakMap();
             contextListenerCache.set(activeCtx, perContextCache);
         }
-        let bound = activeCtx;
-        let spanRef = activeSpan;
+        const slot = { bound: activeCtx, spanRef: activeSpan };
+        registerSpanCleanup(activeSpan, slot);
         const wrapper = function contextBoundListener(...args) {
-            if (!bound || isSpanEnded(spanRef)) {
-                bound = undefined;
-                spanRef = null;
+            if (!slot.bound || isSpanEnded(slot.spanRef)) {
+                slot.bound = undefined;
+                slot.spanRef = null;
                 return listener.apply(this, args);
             }
             else {
-                return bound === otelContext.active() ? listener.apply(this, args) : otelContext.with(bound, listener, this, ...args);
+                const ctx = slot.bound;
+                return ctx === otelContext.active() ? listener.apply(this, args) : otelContext.with(ctx, listener, this, ...args);
             }
         };
         Object.defineProperty(wrapper, 'listener', { value: listener, configurable: true });
@@ -109,13 +158,13 @@ export function patchEventEmitter() {
         if (!activeSpan || isSpanEnded(activeSpan) || isGlobalOrSystemEmitter(emitter)) {
             return (prepend ? originalPrependOnceListener : originalOnce).call(emitter, event, listener);
         }
-        let bound = activeCtx;
-        let spanRef = activeSpan;
+        const slot = { bound: activeCtx, spanRef: activeSpan };
+        registerSpanCleanup(activeSpan, slot);
         const wrapper = function contextBoundOnceListener(...args) {
             this.removeListener(event, wrapper);
-            const ctx = bound && !isSpanEnded(spanRef) ? bound : undefined;
-            bound = undefined;
-            spanRef = null;
+            const ctx = slot.bound && !isSpanEnded(slot.spanRef) ? slot.bound : undefined;
+            slot.bound = undefined;
+            slot.spanRef = null;
             return ctx && ctx !== otelContext.active() ? otelContext.with(ctx, listener, this, ...args) : listener.apply(this, args);
         };
         Object.defineProperty(wrapper, 'listener', { value: listener, configurable: true });

@@ -33,6 +33,57 @@ let originalPrependListener: ListenerMethod | null = null
 let originalPrependOnceListener: ListenerMethod | null = null
 
 const contextListenerCache = new WeakMap<Context, WeakMap<EventListener, RemovableListener>>()
+interface BoundSlot {
+  bound: Context | undefined
+  spanRef: unknown
+}
+interface SpanCleanupEntry {
+  hooked: boolean
+  slots: Set<WeakRef<BoundSlot>>
+}
+const spanCleanupRegistry = new WeakMap<object, SpanCleanupEntry>()
+
+function registerSpanCleanup(span: object, slot: BoundSlot): void {
+  let entry = spanCleanupRegistry.get(span)
+  if (!entry) {
+    entry = { hooked: false, slots: new Set() }
+    spanCleanupRegistry.set(span, entry)
+  }
+  if (entry.slots.size > 64) {
+    for (const ref of entry.slots) {
+      if (!ref.deref()) entry.slots.delete(ref)
+    }
+  }
+  entry.slots.add(new WeakRef(slot))
+  if (entry.hooked) return
+
+  const spanObj = span as { end?: (...args: unknown[]) => unknown }
+  if (typeof spanObj.end !== 'function') return
+  const origEnd = spanObj.end
+  try {
+    entry.hooked = true
+    const currentEntry = entry
+    spanObj.end = function contextCleanupSpanEnd(this: unknown, ...args: unknown[]): unknown {
+      try {
+        return origEnd.apply(this, args)
+      } finally {
+        for (const ref of currentEntry.slots) {
+          const target = ref.deref()
+          if (target) {
+            target.bound = undefined
+            target.spanRef = null
+          }
+        }
+        currentEntry.slots.clear()
+        spanCleanupRegistry.delete(span)
+        try { spanObj.end = origEnd } catch {}
+      }
+    }
+  } catch {
+    // Host/frozen span object rejected property assignment; fail open.
+  }
+}
+
 // OTel binds the listener itself on these instances, including once()'s
 // internal on() call. Wrapping again also interferes with listener removal.
 export const otelBoundEmitters = new WeakSet<EventEmitter>()
@@ -97,16 +148,17 @@ export function patchEventEmitter(): void {
       contextListenerCache.set(activeCtx, perContextCache)
     }
 
-    let bound: Context | undefined = activeCtx
-    let spanRef: unknown = activeSpan
+    const slot: BoundSlot = { bound: activeCtx, spanRef: activeSpan }
+    registerSpanCleanup(activeSpan, slot)
 
     const wrapper: RemovableListener = function contextBoundListener(this: unknown, ...args: any[]): unknown {
-      if (!bound || isSpanEnded(spanRef)) {
-        bound = undefined
-        spanRef = null
+      if (!slot.bound || isSpanEnded(slot.spanRef)) {
+        slot.bound = undefined
+        slot.spanRef = null
         return listener.apply(this, args)
       } else {
-        return bound === otelContext.active() ? listener.apply(this, args) : otelContext.with(bound, listener, this, ...args)
+        const ctx = slot.bound
+        return ctx === otelContext.active() ? listener.apply(this, args) : otelContext.with(ctx, listener, this, ...args)
       }
     }
 
@@ -131,14 +183,14 @@ export function patchEventEmitter(): void {
       return (prepend ? originalPrependOnceListener! : originalOnce!).call(emitter, event, listener)
     }
 
-    let bound: Context | undefined = activeCtx
-    let spanRef: unknown = activeSpan
+    const slot: BoundSlot = { bound: activeCtx, spanRef: activeSpan }
+    registerSpanCleanup(activeSpan, slot)
 
     const wrapper: RemovableListener = function contextBoundOnceListener(this: EventEmitter, ...args: any[]): unknown {
       this.removeListener(event, wrapper)
-      const ctx = bound && !isSpanEnded(spanRef) ? bound : undefined
-      bound = undefined
-      spanRef = null
+      const ctx = slot.bound && !isSpanEnded(slot.spanRef) ? slot.bound : undefined
+      slot.bound = undefined
+      slot.spanRef = null
       return ctx && ctx !== otelContext.active() ? otelContext.with(ctx, listener, this, ...args) : listener.apply(this, args)
     }
     Object.defineProperty(wrapper, 'listener', { value: listener, configurable: true })
