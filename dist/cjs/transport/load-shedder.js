@@ -21,11 +21,14 @@ __export(load_shedder_exports, {
   CRITICAL_INFO_LOG_KEEP_RATE: () => CRITICAL_INFO_LOG_KEEP_RATE,
   CRITICAL_P2_GROUP_KEEP_RATE: () => CRITICAL_P2_GROUP_KEEP_RATE,
   CorrelationGroupTracker: () => CorrelationGroupTracker,
+  DEFAULT_PRESSURE_METRIC_FLUSH_INTERVAL_MS: () => DEFAULT_PRESSURE_METRIC_FLUSH_INTERVAL_MS,
   LoadShedder: () => LoadShedder,
   MAX_PRESSURE_METRIC_SERIES: () => MAX_PRESSURE_METRIC_SERIES,
   PRESSURED_INFO_LOG_KEEP_RATE: () => PRESSURED_INFO_LOG_KEEP_RATE,
   PressureMetricAggregator: () => PressureMetricAggregator,
-  loadShedder: () => loadShedder
+  loadShedder: () => loadShedder,
+  pressureMetricAggregator: () => pressureMetricAggregator,
+  toAggregatedMetricEvents: () => toAggregatedMetricEvents
 });
 module.exports = __toCommonJS(load_shedder_exports);
 var import_adaptive_pressure = require("../utils/adaptive-pressure.js");
@@ -34,12 +37,15 @@ const CRITICAL_P2_GROUP_KEEP_RATE = 0.1;
 const PRESSURED_INFO_LOG_KEEP_RATE = 0.25;
 const CRITICAL_INFO_LOG_KEEP_RATE = 0.05;
 const MAX_PRESSURE_METRIC_SERIES = 1e3;
+const DEFAULT_PRESSURE_METRIC_FLUSH_INTERVAL_MS = 1e4;
 class PressureMetricAggregator {
   constructor(maxSeries = MAX_PRESSURE_METRIC_SERIES) {
     this.maxSeries = maxSeries;
   }
   maxSeries;
   series = /* @__PURE__ */ new Map();
+  timer = null;
+  flushCallback = null;
   droppedSeries = 0;
   makeKey(name, tags) {
     const keys = Object.keys(tags).sort();
@@ -47,7 +53,7 @@ class PressureMetricAggregator {
     for (const k of keys) key += `\0${k}=${tags[k]}`;
     return key;
   }
-  recordCounter(name, value, tags = {}, timestamp = Date.now()) {
+  recordCounter(name, value, tags = {}, timestamp = Date.now(), unit) {
     const key = `c\0${this.makeKey(name, tags)}`;
     const existing = this.series.get(key);
     if (existing && existing.kind === "counter") {
@@ -60,17 +66,17 @@ class PressureMetricAggregator {
       this.droppedSeries++;
       return false;
     }
-    this.series.set(key, { kind: "counter", name, tags: { ...tags }, value, count: 1, lastTimestamp: timestamp });
+    this.series.set(key, { kind: "counter", name, tags: { ...tags }, ...unit ? { unit } : {}, value, count: 1, lastTimestamp: timestamp });
     return true;
   }
-  recordHistogram(name, value, tags = {}, timestamp = Date.now()) {
+  recordHistogram(name, value, tags = {}, timestamp = Date.now(), unit, count = 1, sum = value, min = value, max = value) {
     const key = `h\0${this.makeKey(name, tags)}`;
     const existing = this.series.get(key);
     if (existing && existing.kind === "histogram") {
-      existing.count++;
-      existing.sum += value;
-      if (value < existing.min) existing.min = value;
-      if (value > existing.max) existing.max = value;
+      existing.count += count;
+      existing.sum += sum;
+      if (min < existing.min) existing.min = min;
+      if (max > existing.max) existing.max = max;
       existing.lastTimestamp = timestamp;
       return true;
     }
@@ -82,13 +88,54 @@ class PressureMetricAggregator {
       kind: "histogram",
       name,
       tags: { ...tags },
-      count: 1,
-      sum: value,
-      min: value,
-      max: value,
+      ...unit ? { unit } : {},
+      count,
+      sum,
+      min,
+      max,
       lastTimestamp: timestamp
     });
     return true;
+  }
+  recordGauge(name, value, tags = {}, timestamp = Date.now(), unit) {
+    const key = `g\0${this.makeKey(name, tags)}`;
+    const existing = this.series.get(key);
+    if (existing && existing.kind === "gauge") {
+      existing.value = value;
+      existing.lastTimestamp = timestamp;
+      return true;
+    }
+    if (this.series.size >= this.maxSeries) {
+      this.droppedSeries++;
+      return false;
+    }
+    this.series.set(key, { kind: "gauge", name, tags: { ...tags }, ...unit ? { unit } : {}, value, lastTimestamp: timestamp });
+    return true;
+  }
+  /** Start fixed-interval flushing (runs in EVERY pressure state). */
+  start(flushCallback, intervalMs = DEFAULT_PRESSURE_METRIC_FLUSH_INTERVAL_MS) {
+    this.stop();
+    this.flushCallback = flushCallback;
+    this.timer = setInterval(() => {
+      try {
+        this.flushNow();
+      } catch {
+      }
+    }, intervalMs);
+    if (typeof this.timer.unref === "function") this.timer.unref();
+  }
+  /** Flush all currently buffered aggregated metrics immediately. */
+  flushNow() {
+    if (this.series.size === 0 || !this.flushCallback) return 0;
+    const drained = this.drain();
+    if (drained.length > 0) this.flushCallback(drained);
+    return drained.length;
+  }
+  stop() {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
   }
   get size() {
     return this.series.size;
@@ -102,6 +149,36 @@ class PressureMetricAggregator {
     this.series.clear();
     this.droppedSeries = 0;
   }
+}
+const pressureMetricAggregator = new PressureMetricAggregator();
+function toAggregatedMetricEvents(drained, generateId, metadata) {
+  return drained.map((entry) => {
+    const base = {
+      type: "metric",
+      eventId: generateId(),
+      metricName: entry.name,
+      metricType: entry.kind,
+      timestamp: entry.lastTimestamp,
+      tags: entry.tags,
+      ...entry.unit ? { unit: entry.unit } : {},
+      ...metadata ? { metadata } : {},
+      telemetry_degraded: true,
+      sampling_reason: "pressure_aggregated"
+    };
+    if (entry.kind === "counter") {
+      base["value"] = entry.value;
+      base["count"] = entry.count;
+    } else if (entry.kind === "histogram") {
+      base["value"] = entry.count > 0 ? entry.sum / entry.count : 0;
+      base["count"] = entry.count;
+      base["sum"] = entry.sum;
+      base["min"] = entry.min;
+      base["max"] = entry.max;
+    } else {
+      base["value"] = entry.value;
+    }
+    return base;
+  });
 }
 class CorrelationGroupTracker {
   maxGroups = 5e3;
@@ -448,9 +525,12 @@ function normalizePressureState(raw) {
   CRITICAL_INFO_LOG_KEEP_RATE,
   CRITICAL_P2_GROUP_KEEP_RATE,
   CorrelationGroupTracker,
+  DEFAULT_PRESSURE_METRIC_FLUSH_INTERVAL_MS,
   LoadShedder,
   MAX_PRESSURE_METRIC_SERIES,
   PRESSURED_INFO_LOG_KEEP_RATE,
   PressureMetricAggregator,
-  loadShedder
+  loadShedder,
+  pressureMetricAggregator,
+  toAggregatedMetricEvents
 });

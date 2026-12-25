@@ -153,7 +153,7 @@ class SamplingEngine {
     if (rate <= 0) return { sampled: false, rate: 0, reason: "always_drop" };
     let effectiveRate = rate;
     let effectiveReason = reason;
-    if (this.adaptive && eventType !== "errors") {
+    if (this.adaptive && eventType !== "errors" && eventType !== "metrics" && eventType !== "crons" && eventType !== "logs") {
       const state = import_adaptive_pressure.adaptivePressure.getState();
       if (state === "CRITICAL") {
         effectiveRate = Math.min(rate, 0.1);

@@ -39,6 +39,8 @@ export interface EventLoopLagOptions {
     readonly resolutionMs?: number;
     /** Legacy resolution option. Automatically normalized to milliseconds. */
     readonly resolutionNs?: number;
+    /** Whether to run an internal emit+reset timer. Set false when another owner calls readAndReset(). Default: true */
+    readonly autoEmit?: boolean;
 }
 /**
  * Monitors the Node.js event loop delay using a high-resolution histogram.
@@ -49,6 +51,7 @@ export interface EventLoopLagOptions {
 export declare class EventLoopLagMonitor extends EventEmitter {
     private readonly emitIntervalMs;
     private readonly resolutionMs;
+    private readonly autoEmit;
     private histogram;
     private timer;
     constructor(options?: EventLoopLagOptions);
@@ -58,12 +61,16 @@ export declare class EventLoopLagMonitor extends EventEmitter {
     stop(): void;
     /** Reset the histogram to clear startup/warmup outliers. */
     reset(): void;
+    /**
+     * Read the current window's lag stats and immediately reset the histogram.
+     * Returns null ("unknown") when no samples were collected — never returns 0 or stale stats.
+     */
+    readAndReset(): EventLoopLagStats | null;
     /** Get current lag stats without emitting an event. */
     getStats(): EventLoopLagStats | null;
     /** Returns true if event loop lag p99 exceeds the given threshold (ms). */
     isLagging(thresholdMs: number): boolean;
     private emitStats;
-    private extractHistogramStats;
     private lastStats;
-    private readHistogram;
+    private readHistogramOrNull;
 }

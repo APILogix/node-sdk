@@ -54,6 +54,7 @@ var import_wire_snapshot = require("../transport/wire-snapshot.js");
 var import_pipeline_dispatch = require("../processors/pipeline-dispatch.js");
 var import_scope = require("./scope.js");
 var import_load_shedder = require("../transport/load-shedder.js");
+var import_adaptive_pressure = require("../utils/adaptive-pressure.js");
 var import_lifecycle = require("./lifecycle.js");
 var import_quota_controller = require("./quota-controller.js");
 var import_event_receipt = require("./event-receipt.js");
@@ -166,6 +167,35 @@ function admitEvent(rawEvent, normalizedAtCapture, labels, bypassSpanSampling = 
   if (import_load_shedder.loadShedder.shouldShed(shallowCandidate, priority)) {
     logger.debug("Event shed by load shedder", { eventType, priority });
     return (0, import_event_receipt.rejectedReceipt)(resolvedEventId, "load_shed");
+  }
+  if (eventType === "metric" && import_client.client.initialized) {
+    const pressureState = import_adaptive_pressure.adaptivePressure.getState();
+    if (pressureState === "PRESSURED" || pressureState === "CRITICAL" || pressureState === "RECOVERING") {
+      const mType = rawRecord["metricType"];
+      const mName = typeof rawRecord["metricName"] === "string" ? rawRecord["metricName"] : "";
+      const mVal = typeof rawRecord["value"] === "number" ? rawRecord["value"] : NaN;
+      const mTags = rawRecord["tags"] && typeof rawRecord["tags"] === "object" && !Array.isArray(rawRecord["tags"]) ? rawRecord["tags"] : {};
+      const mUnit = typeof rawRecord["unit"] === "string" ? rawRecord["unit"] : void 0;
+      const mTs = typeof rawRecord["timestamp"] === "number" ? rawRecord["timestamp"] : Date.now();
+      if (mName && Number.isFinite(mVal)) {
+        if (mType === "counter") {
+          import_load_shedder.pressureMetricAggregator.recordCounter(mName, mVal, mTags, mTs, mUnit);
+          return (0, import_event_receipt.acceptedSyncReceipt)(resolvedEventId);
+        }
+        if (mType === "histogram") {
+          const mCount = typeof rawRecord["count"] === "number" && rawRecord["count"] > 0 ? rawRecord["count"] : 1;
+          const mSum = typeof rawRecord["sum"] === "number" ? rawRecord["sum"] : mVal * mCount;
+          const mMin = typeof rawRecord["min"] === "number" ? rawRecord["min"] : mVal;
+          const mMax = typeof rawRecord["max"] === "number" ? rawRecord["max"] : mVal;
+          import_load_shedder.pressureMetricAggregator.recordHistogram(mName, mVal, mTags, mTs, mUnit, mCount, mSum, mMin, mMax);
+          return (0, import_event_receipt.acceptedSyncReceipt)(resolvedEventId);
+        }
+        if (mType === "gauge") {
+          import_load_shedder.pressureMetricAggregator.recordGauge(mName, mVal, mTags, mTs, mUnit);
+          return (0, import_event_receipt.acceptedSyncReceipt)(resolvedEventId);
+        }
+      }
+    }
   }
   const deferOwned = normalizedAtCapture && canDispatch() && (labels ? boundedSpan(rawRecord, true) : boundedTrace(rawRecord.rootSpan));
   const candidateEvent = deferOwned ? captureOwned(rawRecord) : labels ? (0, import_normalizer.normalizeOwnedSpan)(rawRecord, import_client.client.metadata) : normalizedAtCapture ? (0, import_normalizer.normalizeEvent)(rawEvent, import_client.client.metadata) : (0, import_normalizer.snapshotEvent)(rawEvent);

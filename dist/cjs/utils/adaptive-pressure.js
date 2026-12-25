@@ -105,13 +105,13 @@ class AdaptivePressureMonitor {
       pollIntervalMs: this.pollIntervalMs,
       maxMemoryMb: options.maxMemoryMb
     });
-    this.lagMonitor = new import_event_loop_lag.EventLoopLagMonitor({ emitIntervalMs: this.pollIntervalMs });
+    this.lagMonitor = new import_event_loop_lag.EventLoopLagMonitor({ emitIntervalMs: this.pollIntervalMs, autoEmit: false });
     this.lastSnapshot = {
       level: "normal",
       state: "HEALTHY",
       memoryLevel: "normal",
       effectiveMemoryUtilization: 0,
-      eventLoopLagMs: 0,
+      eventLoopLagMs: null,
       eventLoopUtilization: 0,
       queueUtilization: 0,
       gcPressure: 0,
@@ -178,7 +178,7 @@ class AdaptivePressureMonitor {
       ...this.lastSnapshot,
       level: "normal",
       state: "HEALTHY",
-      eventLoopLagMs: 0,
+      eventLoopLagMs: null,
       eventLoopUtilization: 0,
       gcPressure: 0,
       score: 0
@@ -267,7 +267,8 @@ class AdaptivePressureMonitor {
   poll() {
     const nowPerf = import_node_perf_hooks.performance.now();
     const inWarmup = nowPerf < this.warmupUntilMs;
-    const currentLagMs = this.options.eventLoopMonitoring ? this.lagMonitor.getStats()?.p99 ?? 0 : 0;
+    const lagStats = this.options.eventLoopMonitoring ? typeof this.lagMonitor.readAndReset === "function" ? this.lagMonitor.readAndReset() : this.lagMonitor.getStats() : null;
+    const currentLagMs = lagStats ? lagStats.p99 : null;
     const eventLoopUtilization = this.readEventLoopUtilization();
     let gcPressure = 0;
     if (this.options.gcMonitoring) {
@@ -301,19 +302,26 @@ class AdaptivePressureMonitor {
     const safetyScore = Math.max(memoryScore, queueScore);
     let runtimeScore = 0;
     if (!inWarmup) {
-      if (eventLoopUtilization >= 0.97) this.consecutiveHighElu++;
-      else this.consecutiveHighElu = 0;
-      const lagScore = scoreLag(currentLagMs);
-      const eluScore = scoreEventLoopUtilization(eventLoopUtilization, this.consecutiveHighElu);
-      const gcScore = scoreGC(gcPressure);
-      const rawRuntimeScore = Math.max(lagScore, eluScore, gcScore);
-      if (rawRuntimeScore >= ENTER_ELEVATED_SCORE) {
-        this.consecutiveBadRuntimeSamples++;
-      } else {
-        this.consecutiveBadRuntimeSamples = 0;
+      const lagKnown = this.options.eventLoopMonitoring && currentLagMs !== null;
+      const eluKnown = this.options.protectApplication && eventLoopUtilization > 0;
+      const gcKnown = this.options.gcMonitoring;
+      if (eluKnown) {
+        if (eventLoopUtilization >= 0.97) this.consecutiveHighElu++;
+        else this.consecutiveHighElu = 0;
       }
-      if (this.consecutiveBadRuntimeSamples >= this.requiredConsecutiveBadSamples) {
-        runtimeScore = rawRuntimeScore;
+      const lagScore = lagKnown ? scoreLag(currentLagMs) : 0;
+      const eluScore = eluKnown ? scoreEventLoopUtilization(eventLoopUtilization, this.consecutiveHighElu) : 0;
+      const gcScore = gcKnown ? scoreGC(gcPressure) : 0;
+      const rawRuntimeScore = Math.max(lagScore, eluScore, gcScore);
+      if (lagKnown || eluKnown || gcKnown) {
+        if (rawRuntimeScore >= ENTER_ELEVATED_SCORE) {
+          this.consecutiveBadRuntimeSamples++;
+        } else {
+          this.consecutiveBadRuntimeSamples = 0;
+        }
+        if (this.consecutiveBadRuntimeSamples >= this.requiredConsecutiveBadSamples) {
+          runtimeScore = rawRuntimeScore;
+        }
       }
     } else {
       this.consecutiveHighElu = 0;
@@ -396,14 +404,21 @@ class AdaptivePressureMonitor {
         }
         return "CRITICAL";
       case "RECOVERING":
-        if (score >= ENTER_CRITICAL_SCORE) return "CRITICAL";
-        if (score >= ENTER_PRESSURE_SCORE) return "PRESSURED";
+        if (score >= ENTER_CRITICAL_SCORE) {
+          this.recoveryCycles = 0;
+          return "CRITICAL";
+        }
+        if (score >= ENTER_PRESSURE_SCORE) {
+          this.recoveryCycles = 0;
+          return "PRESSURED";
+        }
         this.recoveryCycles++;
         if (score < EXIT_ELEVATED_SCORE && this.recoveryCycles >= 2) {
           this.recoveryCycles = 0;
           return "HEALTHY";
         }
-        if (score < EXIT_PRESSURE_SCORE && this.recoveryCycles >= 2) {
+        if (this.recoveryCycles >= 2) {
+          this.recoveryCycles = 0;
           return "ELEVATED";
         }
         return "RECOVERING";

@@ -21,6 +21,8 @@ import { FeatureController } from './feature-controller.js';
 import { LimitsEngine } from './limits-engine.js';
 import { SecurityScrubber } from '../processors/security-scrubber.js';
 import { TransportRouter } from '../transport/transport-router.js';
+import { pressureMetricAggregator, toAggregatedMetricEvents } from '../transport/load-shedder.js';
+import { generateId } from '../utils/uuid.js';
 import { closePipelineWorker } from '../processors/pipeline-dispatch.js';
 import { SerializationPool } from '../transport/serialization-pool.js';
 import { tenantGovernor } from './tenant-isolation.js';
@@ -556,6 +558,15 @@ export async function activateSDK(remoteClient, response, options, mode = 'cold_
         metricsRegistry.start();
         configureAdaptivePressure(config);
         adaptivePressure.start();
+        pressureMetricAggregator.start(drained => {
+            const router = TransportRouter.getInstance();
+            if (!router)
+                return;
+            const events = toAggregatedMetricEvents(drained, generateId, client.metadata);
+            for (const ev of events) {
+                router.send(ev);
+            }
+        });
         // Dynamic module loading is independent of the remaining local setup.
         // Await it before the SDK accepts capture traffic below.
         const payloadScrubberPromise = configurePayloadScrubber(config);

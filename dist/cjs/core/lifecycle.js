@@ -56,6 +56,7 @@ var import_runtime_metrics_subsystem = require("../subsystems/runtime-metrics-su
 var import_tenant_isolation = require("./tenant-isolation.js");
 var import_cardinality_governor = require("../utils/cardinality-governor.js");
 var import_adaptive_pressure = require("../utils/adaptive-pressure.js");
+var import_load_shedder = require("../transport/load-shedder.js");
 var import_serialization_pool = require("../transport/serialization-pool.js");
 var import_proxy = require("../utils/proxy.js");
 var import_resource_detector = require("../utils/resource-detector.js");
@@ -194,6 +195,11 @@ async function flushWithinDeadline(deadline, reason = "other") {
   } catch {
   }
   if (Date.now() >= deadline) return;
+  try {
+    import_load_shedder.pressureMetricAggregator.flushNow();
+  } catch {
+  }
+  if (Date.now() >= deadline) return;
   if (import_runtime_modules.runtimeModules.otlpLogs) {
     try {
       await import_runtime_modules.runtimeModules.otlpLogs.flush();
@@ -222,6 +228,8 @@ async function emergencyFlush(timeoutMs = 2e3) {
         await (0, import_event_pipeline.drainPendingEventProcessing)(false);
       } catch {
       }
+      import_load_shedder.pressureMetricAggregator.flushNow();
+      import_load_shedder.pressureMetricAggregator.stop();
       const router = import_transport_router.TransportRouter.getInstance();
       if (router) {
         await router.flushAll(Math.max(0, deadline - Date.now()), "shutdown");
@@ -231,6 +239,8 @@ async function emergencyFlush(timeoutMs = 2e3) {
     if (timer) clearTimeout(timer);
     try {
       if (import_persistent_storage.persistentStorage.isInitialized) {
+        import_load_shedder.pressureMetricAggregator.flushNow();
+        import_load_shedder.pressureMetricAggregator.stop();
         const router = import_transport_router.TransportRouter.getInstance();
         const residual = router ? router.drainAllForExit(true) : [];
         const legacy = import_queue.eventQueue.snapshot();
@@ -444,6 +454,8 @@ async function runOrchestratedShutdown(stepErrors, deadline) {
     return Promise.resolve();
   }, stepErrors);
   await runStep("persistent-storage.drain", async () => {
+    import_load_shedder.pressureMetricAggregator.flushNow();
+    import_load_shedder.pressureMetricAggregator.stop();
     const router = import_transport_router.TransportRouter.getInstance();
     if (router) {
       const residual = await router.shutdown(Math.max(0, deadline - Date.now()));
@@ -469,6 +481,8 @@ async function runOrchestratedShutdown(stepErrors, deadline) {
 }
 async function runUnconditionalCleanup(stepErrors, deadline) {
   await runStep("transport-router.shutdown", async () => {
+    import_load_shedder.pressureMetricAggregator.flushNow();
+    import_load_shedder.pressureMetricAggregator.stop();
     const router = import_transport_router.TransportRouter.getInstance();
     if (router) {
       await router.shutdown(Math.max(0, deadline - Date.now()));

@@ -22,7 +22,7 @@ export interface PressureSnapshot {
     readonly state: PressureState;
     readonly memoryLevel: PressureLevel;
     readonly effectiveMemoryUtilization: number;
-    readonly eventLoopLagMs: number;
+    readonly eventLoopLagMs: number | null;
     readonly eventLoopUtilization: number;
     readonly queueUtilization: number;
     readonly gcPressure: number;

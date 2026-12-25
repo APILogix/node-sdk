@@ -101,13 +101,14 @@ export class AdaptivePressureMonitor {
             pollIntervalMs: this.pollIntervalMs,
             maxMemoryMb: options.maxMemoryMb,
         });
-        this.lagMonitor = new EventLoopLagMonitor({ emitIntervalMs: this.pollIntervalMs });
+        // AdaptivePressureMonitor is the sole owner that reads and resets the lag histogram.
+        this.lagMonitor = new EventLoopLagMonitor({ emitIntervalMs: this.pollIntervalMs, autoEmit: false });
         this.lastSnapshot = {
             level: 'normal',
             state: 'HEALTHY',
             memoryLevel: 'normal',
             effectiveMemoryUtilization: 0,
-            eventLoopLagMs: 0,
+            eventLoopLagMs: null,
             eventLoopUtilization: 0,
             queueUtilization: 0,
             gcPressure: 0,
@@ -172,7 +173,7 @@ export class AdaptivePressureMonitor {
         this.consecutiveHighElu = 0;
         this.consecutiveBadRuntimeSamples = 0;
         this.lastSnapshot = { ...this.lastSnapshot, level: 'normal', state: 'HEALTHY',
-            eventLoopLagMs: 0, eventLoopUtilization: 0, gcPressure: 0, score: 0 };
+            eventLoopLagMs: null, eventLoopUtilization: 0, gcPressure: 0, score: 0 };
     }
     configure(options) {
         if (options.getQueueUtilization !== undefined) {
@@ -256,9 +257,12 @@ export class AdaptivePressureMonitor {
     poll() {
         const nowPerf = performance.now();
         const inWarmup = nowPerf < this.warmupUntilMs;
-        const currentLagMs = this.options.eventLoopMonitoring
-            ? (this.lagMonitor.getStats()?.p99 ?? 0)
-            : 0;
+        const lagStats = this.options.eventLoopMonitoring
+            ? (typeof this.lagMonitor.readAndReset === 'function'
+                ? this.lagMonitor.readAndReset()
+                : this.lagMonitor.getStats())
+            : null;
+        const currentLagMs = lagStats ? lagStats.p99 : null;
         const eventLoopUtilization = this.readEventLoopUtilization();
         let gcPressure = 0;
         if (this.options.gcMonitoring) {
@@ -297,25 +301,35 @@ export class AdaptivePressureMonitor {
         const safetyScore = Math.max(memoryScore, queueScore);
         // Event-loop and GC signals are ignored during warmup and require
         // `requiredConsecutiveBadSamples` consecutive bad polls before escalating.
+        // Unknown lag (null / no samples) is neither a good nor a bad sample.
         let runtimeScore = 0;
         if (!inWarmup) {
-            if (eventLoopUtilization >= 0.97)
-                this.consecutiveHighElu++;
-            else
-                this.consecutiveHighElu = 0;
-            const lagScore = scoreLag(currentLagMs);
-            const eluScore = scoreEventLoopUtilization(eventLoopUtilization, this.consecutiveHighElu);
-            const gcScore = scoreGC(gcPressure);
+            const lagKnown = this.options.eventLoopMonitoring && currentLagMs !== null;
+            const eluKnown = this.options.protectApplication && eventLoopUtilization > 0;
+            const gcKnown = this.options.gcMonitoring;
+            if (eluKnown) {
+                if (eventLoopUtilization >= 0.97)
+                    this.consecutiveHighElu++;
+                else
+                    this.consecutiveHighElu = 0;
+            }
+            const lagScore = lagKnown ? scoreLag(currentLagMs) : 0;
+            const eluScore = eluKnown ? scoreEventLoopUtilization(eventLoopUtilization, this.consecutiveHighElu) : 0;
+            const gcScore = gcKnown ? scoreGC(gcPressure) : 0;
             const rawRuntimeScore = Math.max(lagScore, eluScore, gcScore);
-            if (rawRuntimeScore >= ENTER_ELEVATED_SCORE) {
-                this.consecutiveBadRuntimeSamples++;
+            if (lagKnown || eluKnown || gcKnown) {
+                if (rawRuntimeScore >= ENTER_ELEVATED_SCORE) {
+                    this.consecutiveBadRuntimeSamples++;
+                }
+                else {
+                    this.consecutiveBadRuntimeSamples = 0;
+                }
+                if (this.consecutiveBadRuntimeSamples >= this.requiredConsecutiveBadSamples) {
+                    runtimeScore = rawRuntimeScore;
+                }
             }
-            else {
-                this.consecutiveBadRuntimeSamples = 0;
-            }
-            if (this.consecutiveBadRuntimeSamples >= this.requiredConsecutiveBadSamples) {
-                runtimeScore = rawRuntimeScore;
-            }
+            // If all monitored runtime signals are unknown (e.g. lag === null and no ELU/GC),
+            // leave consecutiveBadRuntimeSamples unchanged.
         }
         else {
             this.consecutiveHighElu = 0;
@@ -411,18 +425,23 @@ export class AdaptivePressureMonitor {
                 }
                 return 'CRITICAL';
             case 'RECOVERING':
-                // If pressure re-spikes during recovery, return to high/critical immediately
-                if (score >= ENTER_CRITICAL_SCORE)
+                // If pressure re-spikes during recovery, reset stability counter and return immediately.
+                if (score >= ENTER_CRITICAL_SCORE) {
+                    this.recoveryCycles = 0;
                     return 'CRITICAL';
-                if (score >= ENTER_PRESSURE_SCORE)
+                }
+                if (score >= ENTER_PRESSURE_SCORE) {
+                    this.recoveryCycles = 0;
                     return 'PRESSURED';
+                }
                 this.recoveryCycles++;
-                // Hold RECOVERING state for at least 2 consecutive healthy cycles
+                // Hold RECOVERING state for at least 2 consecutive polls below ENTER_PRESSURE_SCORE (55).
                 if (score < EXIT_ELEVATED_SCORE && this.recoveryCycles >= 2) {
                     this.recoveryCycles = 0;
                     return 'HEALTHY';
                 }
-                if (score < EXIT_PRESSURE_SCORE && this.recoveryCycles >= 2) {
+                if (this.recoveryCycles >= 2) {
+                    this.recoveryCycles = 0;
                     return 'ELEVATED';
                 }
                 return 'RECOVERING';

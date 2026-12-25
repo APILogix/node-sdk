@@ -147,8 +147,14 @@ export class SamplingEngine {
             return { sampled: false, rate: 0, reason: 'always_drop' };
         let effectiveRate = rate;
         let effectiveReason = reason;
-        // Dynamic adaptive sampling: when enabled, dynamically scale non-error high-throughput rates under system pressure
-        if (this.adaptive && eventType !== 'errors') {
+        // Dynamic adaptive sampling: never sample errors, metrics, crons, or logs here.
+        // Metrics and crons are never sampled under pressure; info logs are sampled ONCE
+        // by LoadShedder (avoiding double sampling).
+        if (this.adaptive &&
+            eventType !== 'errors' &&
+            eventType !== 'metrics' &&
+            eventType !== 'crons' &&
+            eventType !== 'logs') {
             const state = adaptivePressure.getState();
             if (state === 'CRITICAL') {
                 effectiveRate = Math.min(rate, 0.10);

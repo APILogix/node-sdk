@@ -26,11 +26,13 @@ var import_perf_hooks = require("perf_hooks");
 class EventLoopLagMonitor extends import_events.EventEmitter {
   emitIntervalMs;
   resolutionMs;
+  autoEmit;
   histogram = null;
   timer = null;
   constructor(options = {}) {
     super();
     this.emitIntervalMs = options.emitIntervalMs ?? 1e4;
+    this.autoEmit = options.autoEmit ?? true;
     if (options.resolutionMs !== void 0 && options.resolutionMs > 0) {
       this.resolutionMs = Math.max(1, Math.min(1e3, Math.floor(options.resolutionMs)));
     } else if (options.resolutionNs !== void 0 && options.resolutionNs > 0) {
@@ -49,13 +51,15 @@ class EventLoopLagMonitor extends import_events.EventEmitter {
       this.histogram = null;
       return;
     }
-    this.timer = setInterval(() => {
-      try {
-        this.emitStats();
-      } catch {
-      }
-    }, this.emitIntervalMs);
-    this.timer.unref();
+    if (this.autoEmit) {
+      this.timer = setInterval(() => {
+        try {
+          this.emitStats();
+        } catch {
+        }
+      }, this.emitIntervalMs);
+      this.timer.unref();
+    }
   }
   /** Stop monitoring and clean up. */
   stop() {
@@ -75,10 +79,32 @@ class EventLoopLagMonitor extends import_events.EventEmitter {
       this.histogram.reset();
     }
   }
+  /**
+   * Read the current window's lag stats and immediately reset the histogram.
+   * Returns null ("unknown") when no samples were collected — never returns 0 or stale stats.
+   */
+  readAndReset() {
+    if (!this.histogram) return null;
+    const stats = this.readHistogramOrNull(this.histogram);
+    try {
+      this.histogram.reset();
+    } catch {
+    }
+    if (stats) {
+      this.lastStats = stats;
+      if (this.listenerCount("lag") > 0) {
+        try {
+          this.emit("lag", stats);
+        } catch {
+        }
+      }
+    }
+    return stats;
+  }
   /** Get current lag stats without emitting an event. */
   getStats() {
     if (!this.histogram) return null;
-    return this.extractHistogramStats(this.histogram);
+    return this.readHistogramOrNull(this.histogram);
   }
   /** Returns true if event loop lag p99 exceeds the given threshold (ms). */
   isLagging(thresholdMs) {
@@ -87,25 +113,20 @@ class EventLoopLagMonitor extends import_events.EventEmitter {
     return stats.p99 > thresholdMs;
   }
   emitStats() {
-    const stats = this.getStats();
+    const stats = this.readAndReset();
     if (!stats) return;
-    this.emit("lag", stats);
-    this.histogram?.reset();
-  }
-  extractHistogramStats(h) {
-    return this.readHistogram(h);
   }
   lastStats = null;
-  readHistogram(h) {
+  readHistogramOrNull(h) {
     const nsToMs = (ns) => {
       if (!Number.isFinite(ns) || ns < 0 || ns > 36e11) return 0;
       return Math.round(ns / 1e6 * 100) / 100;
     };
     const minRaw = h.min;
     if (!Number.isFinite(h.mean) || minRaw > h.max || h.mean < 0) {
-      return this.lastStats ?? { min: 0, max: 0, mean: 0, p50: 0, p90: 0, p95: 0, p99: 0, stddev: 0 };
+      return null;
     }
-    const stats = {
+    return {
       min: nsToMs(minRaw),
       max: nsToMs(h.max),
       mean: nsToMs(h.mean),
@@ -115,8 +136,6 @@ class EventLoopLagMonitor extends import_events.EventEmitter {
       p99: nsToMs(h.percentile(99)),
       stddev: nsToMs(h.stddev)
     };
-    this.lastStats = stats;
-    return stats;
   }
 }
 // Annotate the CommonJS export names for ESM import in node:

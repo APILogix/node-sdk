@@ -17,14 +17,20 @@ export const CRITICAL_P2_GROUP_KEEP_RATE = 0.10;
 export const PRESSURED_INFO_LOG_KEEP_RATE = 0.25;
 export const CRITICAL_INFO_LOG_KEEP_RATE = 0.05;
 export const MAX_PRESSURE_METRIC_SERIES = 1_000;
+export const DEFAULT_PRESSURE_METRIC_FLUSH_INTERVAL_MS = 10_000;
 /**
- * Bounded-memory aggregator for counters and histograms recorded under pressure.
- * Metrics are never sampled by LoadShedder; excess distinct series beyond maxSeries
- * are counted in droppedSeries to guarantee bounded memory.
+ * Bounded-memory aggregator for counters, histograms, and gauges under pressure.
+ * - Counters add (value += delta)
+ * - Histograms merge (count, sum, min, max)
+ * - Gauges keep the latest value
+ * Flushes at a fixed interval in EVERY pressure state and on shutdown.
+ * Excess distinct series beyond maxSeries are counted in droppedSeries.
  */
 export class PressureMetricAggregator {
     maxSeries;
     series = new Map();
+    timer = null;
+    flushCallback = null;
     droppedSeries = 0;
     constructor(maxSeries = MAX_PRESSURE_METRIC_SERIES) {
         this.maxSeries = maxSeries;
@@ -36,7 +42,7 @@ export class PressureMetricAggregator {
             key += `\0${k}=${tags[k]}`;
         return key;
     }
-    recordCounter(name, value, tags = {}, timestamp = Date.now()) {
+    recordCounter(name, value, tags = {}, timestamp = Date.now(), unit) {
         const key = `c\0${this.makeKey(name, tags)}`;
         const existing = this.series.get(key);
         if (existing && existing.kind === 'counter') {
@@ -49,19 +55,19 @@ export class PressureMetricAggregator {
             this.droppedSeries++;
             return false;
         }
-        this.series.set(key, { kind: 'counter', name, tags: { ...tags }, value, count: 1, lastTimestamp: timestamp });
+        this.series.set(key, { kind: 'counter', name, tags: { ...tags }, ...(unit ? { unit } : {}), value, count: 1, lastTimestamp: timestamp });
         return true;
     }
-    recordHistogram(name, value, tags = {}, timestamp = Date.now()) {
+    recordHistogram(name, value, tags = {}, timestamp = Date.now(), unit, count = 1, sum = value, min = value, max = value) {
         const key = `h\0${this.makeKey(name, tags)}`;
         const existing = this.series.get(key);
         if (existing && existing.kind === 'histogram') {
-            existing.count++;
-            existing.sum += value;
-            if (value < existing.min)
-                existing.min = value;
-            if (value > existing.max)
-                existing.max = value;
+            existing.count += count;
+            existing.sum += sum;
+            if (min < existing.min)
+                existing.min = min;
+            if (max > existing.max)
+                existing.max = max;
             existing.lastTimestamp = timestamp;
             return true;
         }
@@ -70,9 +76,52 @@ export class PressureMetricAggregator {
             return false;
         }
         this.series.set(key, {
-            kind: 'histogram', name, tags: { ...tags }, count: 1, sum: value, min: value, max: value, lastTimestamp: timestamp,
+            kind: 'histogram', name, tags: { ...tags }, ...(unit ? { unit } : {}), count, sum, min, max, lastTimestamp: timestamp,
         });
         return true;
+    }
+    recordGauge(name, value, tags = {}, timestamp = Date.now(), unit) {
+        const key = `g\0${this.makeKey(name, tags)}`;
+        const existing = this.series.get(key);
+        if (existing && existing.kind === 'gauge') {
+            existing.value = value;
+            existing.lastTimestamp = timestamp;
+            return true;
+        }
+        if (this.series.size >= this.maxSeries) {
+            this.droppedSeries++;
+            return false;
+        }
+        this.series.set(key, { kind: 'gauge', name, tags: { ...tags }, ...(unit ? { unit } : {}), value, lastTimestamp: timestamp });
+        return true;
+    }
+    /** Start fixed-interval flushing (runs in EVERY pressure state). */
+    start(flushCallback, intervalMs = DEFAULT_PRESSURE_METRIC_FLUSH_INTERVAL_MS) {
+        this.stop();
+        this.flushCallback = flushCallback;
+        this.timer = setInterval(() => {
+            try {
+                this.flushNow();
+            }
+            catch { }
+        }, intervalMs);
+        if (typeof this.timer.unref === 'function')
+            this.timer.unref();
+    }
+    /** Flush all currently buffered aggregated metrics immediately. */
+    flushNow() {
+        if (this.series.size === 0 || !this.flushCallback)
+            return 0;
+        const drained = this.drain();
+        if (drained.length > 0)
+            this.flushCallback(drained);
+        return drained.length;
+    }
+    stop() {
+        if (this.timer) {
+            clearInterval(this.timer);
+            this.timer = null;
+        }
     }
     get size() {
         return this.series.size;
@@ -86,6 +135,39 @@ export class PressureMetricAggregator {
         this.series.clear();
         this.droppedSeries = 0;
     }
+}
+export const pressureMetricAggregator = new PressureMetricAggregator();
+/** Convert drained aggregated metrics into wire-ready MetricEvent records. */
+export function toAggregatedMetricEvents(drained, generateId, metadata) {
+    return drained.map(entry => {
+        const base = {
+            type: 'metric',
+            eventId: generateId(),
+            metricName: entry.name,
+            metricType: entry.kind,
+            timestamp: entry.lastTimestamp,
+            tags: entry.tags,
+            ...(entry.unit ? { unit: entry.unit } : {}),
+            ...(metadata ? { metadata } : {}),
+            telemetry_degraded: true,
+            sampling_reason: 'pressure_aggregated',
+        };
+        if (entry.kind === 'counter') {
+            base['value'] = entry.value;
+            base['count'] = entry.count;
+        }
+        else if (entry.kind === 'histogram') {
+            base['value'] = entry.count > 0 ? entry.sum / entry.count : 0;
+            base['count'] = entry.count;
+            base['sum'] = entry.sum;
+            base['min'] = entry.min;
+            base['max'] = entry.max;
+        }
+        else {
+            base['value'] = entry.value;
+        }
+        return base;
+    });
 }
 /**
  * Bounded tracker for Correlation Groups (tracks error/diagnostic promotion).

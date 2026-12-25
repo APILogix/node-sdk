@@ -30,10 +30,12 @@ export declare const CRITICAL_P2_GROUP_KEEP_RATE = 0.1;
 export declare const PRESSURED_INFO_LOG_KEEP_RATE = 0.25;
 export declare const CRITICAL_INFO_LOG_KEEP_RATE = 0.05;
 export declare const MAX_PRESSURE_METRIC_SERIES = 1000;
+export declare const DEFAULT_PRESSURE_METRIC_FLUSH_INTERVAL_MS = 10000;
 export interface AggregatedPressureCounter {
     readonly kind: 'counter';
     readonly name: string;
     readonly tags: Record<string, string>;
+    readonly unit?: string | undefined;
     value: number;
     count: number;
     lastTimestamp: number;
@@ -42,30 +44,53 @@ export interface AggregatedPressureHistogram {
     readonly kind: 'histogram';
     readonly name: string;
     readonly tags: Record<string, string>;
+    readonly unit?: string | undefined;
     count: number;
     sum: number;
     min: number;
     max: number;
     lastTimestamp: number;
 }
-export type AggregatedPressureMetric = AggregatedPressureCounter | AggregatedPressureHistogram;
+export interface AggregatedPressureGauge {
+    readonly kind: 'gauge';
+    readonly name: string;
+    readonly tags: Record<string, string>;
+    readonly unit?: string | undefined;
+    value: number;
+    lastTimestamp: number;
+}
+export type AggregatedPressureMetric = AggregatedPressureCounter | AggregatedPressureHistogram | AggregatedPressureGauge;
 /**
- * Bounded-memory aggregator for counters and histograms recorded under pressure.
- * Metrics are never sampled by LoadShedder; excess distinct series beyond maxSeries
- * are counted in droppedSeries to guarantee bounded memory.
+ * Bounded-memory aggregator for counters, histograms, and gauges under pressure.
+ * - Counters add (value += delta)
+ * - Histograms merge (count, sum, min, max)
+ * - Gauges keep the latest value
+ * Flushes at a fixed interval in EVERY pressure state and on shutdown.
+ * Excess distinct series beyond maxSeries are counted in droppedSeries.
  */
 export declare class PressureMetricAggregator {
     private readonly maxSeries;
     private readonly series;
+    private timer;
+    private flushCallback;
     droppedSeries: number;
     constructor(maxSeries?: number);
     private makeKey;
-    recordCounter(name: string, value: number, tags?: Record<string, string>, timestamp?: number): boolean;
-    recordHistogram(name: string, value: number, tags?: Record<string, string>, timestamp?: number): boolean;
+    recordCounter(name: string, value: number, tags?: Record<string, string>, timestamp?: number, unit?: string): boolean;
+    recordHistogram(name: string, value: number, tags?: Record<string, string>, timestamp?: number, unit?: string, count?: number, sum?: number, min?: number, max?: number): boolean;
+    recordGauge(name: string, value: number, tags?: Record<string, string>, timestamp?: number, unit?: string): boolean;
+    /** Start fixed-interval flushing (runs in EVERY pressure state). */
+    start(flushCallback: (metrics: AggregatedPressureMetric[]) => void, intervalMs?: number): void;
+    /** Flush all currently buffered aggregated metrics immediately. */
+    flushNow(): number;
+    stop(): void;
     get size(): number;
     drain(): AggregatedPressureMetric[];
     clear(): void;
 }
+export declare const pressureMetricAggregator: PressureMetricAggregator;
+/** Convert drained aggregated metrics into wire-ready MetricEvent records. */
+export declare function toAggregatedMetricEvents(drained: readonly AggregatedPressureMetric[], generateId: () => string, metadata?: Record<string, unknown>): Array<Record<string, unknown>>;
 /**
  * Bounded tracker for Correlation Groups (tracks error/diagnostic promotion).
  */

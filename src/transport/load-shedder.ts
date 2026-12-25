@@ -35,11 +35,13 @@ export const CRITICAL_P2_GROUP_KEEP_RATE = 0.10
 export const PRESSURED_INFO_LOG_KEEP_RATE = 0.25
 export const CRITICAL_INFO_LOG_KEEP_RATE = 0.05
 export const MAX_PRESSURE_METRIC_SERIES = 1_000
+export const DEFAULT_PRESSURE_METRIC_FLUSH_INTERVAL_MS = 10_000
 
 export interface AggregatedPressureCounter {
   readonly kind: 'counter'
   readonly name: string
   readonly tags: Record<string, string>
+  readonly unit?: string | undefined
   value: number
   count: number
   lastTimestamp: number
@@ -49,6 +51,7 @@ export interface AggregatedPressureHistogram {
   readonly kind: 'histogram'
   readonly name: string
   readonly tags: Record<string, string>
+  readonly unit?: string | undefined
   count: number
   sum: number
   min: number
@@ -56,15 +59,32 @@ export interface AggregatedPressureHistogram {
   lastTimestamp: number
 }
 
-export type AggregatedPressureMetric = AggregatedPressureCounter | AggregatedPressureHistogram
+export interface AggregatedPressureGauge {
+  readonly kind: 'gauge'
+  readonly name: string
+  readonly tags: Record<string, string>
+  readonly unit?: string | undefined
+  value: number
+  lastTimestamp: number
+}
+
+export type AggregatedPressureMetric =
+  | AggregatedPressureCounter
+  | AggregatedPressureHistogram
+  | AggregatedPressureGauge
 
 /**
- * Bounded-memory aggregator for counters and histograms recorded under pressure.
- * Metrics are never sampled by LoadShedder; excess distinct series beyond maxSeries
- * are counted in droppedSeries to guarantee bounded memory.
+ * Bounded-memory aggregator for counters, histograms, and gauges under pressure.
+ * - Counters add (value += delta)
+ * - Histograms merge (count, sum, min, max)
+ * - Gauges keep the latest value
+ * Flushes at a fixed interval in EVERY pressure state and on shutdown.
+ * Excess distinct series beyond maxSeries are counted in droppedSeries.
  */
 export class PressureMetricAggregator {
   private readonly series = new Map<string, AggregatedPressureMetric>()
+  private timer: ReturnType<typeof setInterval> | null = null
+  private flushCallback: ((metrics: AggregatedPressureMetric[]) => void) | null = null
   public droppedSeries = 0
 
   constructor(private readonly maxSeries: number = MAX_PRESSURE_METRIC_SERIES) {}
@@ -76,7 +96,7 @@ export class PressureMetricAggregator {
     return key
   }
 
-  recordCounter(name: string, value: number, tags: Record<string, string> = {}, timestamp = Date.now()): boolean {
+  recordCounter(name: string, value: number, tags: Record<string, string> = {}, timestamp = Date.now(), unit?: string): boolean {
     const key = `c\0${this.makeKey(name, tags)}`
     const existing = this.series.get(key)
     if (existing && existing.kind === 'counter') {
@@ -89,18 +109,18 @@ export class PressureMetricAggregator {
       this.droppedSeries++
       return false
     }
-    this.series.set(key, { kind: 'counter', name, tags: { ...tags }, value, count: 1, lastTimestamp: timestamp })
+    this.series.set(key, { kind: 'counter', name, tags: { ...tags }, ...(unit ? { unit } : {}), value, count: 1, lastTimestamp: timestamp })
     return true
   }
 
-  recordHistogram(name: string, value: number, tags: Record<string, string> = {}, timestamp = Date.now()): boolean {
+  recordHistogram(name: string, value: number, tags: Record<string, string> = {}, timestamp = Date.now(), unit?: string, count = 1, sum = value, min = value, max = value): boolean {
     const key = `h\0${this.makeKey(name, tags)}`
     const existing = this.series.get(key)
     if (existing && existing.kind === 'histogram') {
-      existing.count++
-      existing.sum += value
-      if (value < existing.min) existing.min = value
-      if (value > existing.max) existing.max = value
+      existing.count += count
+      existing.sum += sum
+      if (min < existing.min) existing.min = min
+      if (max > existing.max) existing.max = max
       existing.lastTimestamp = timestamp
       return true
     }
@@ -109,9 +129,53 @@ export class PressureMetricAggregator {
       return false
     }
     this.series.set(key, {
-      kind: 'histogram', name, tags: { ...tags }, count: 1, sum: value, min: value, max: value, lastTimestamp: timestamp,
+      kind: 'histogram', name, tags: { ...tags }, ...(unit ? { unit } : {}), count, sum, min, max, lastTimestamp: timestamp,
     })
     return true
+  }
+
+  recordGauge(name: string, value: number, tags: Record<string, string> = {}, timestamp = Date.now(), unit?: string): boolean {
+    const key = `g\0${this.makeKey(name, tags)}`
+    const existing = this.series.get(key)
+    if (existing && existing.kind === 'gauge') {
+      existing.value = value
+      existing.lastTimestamp = timestamp
+      return true
+    }
+    if (this.series.size >= this.maxSeries) {
+      this.droppedSeries++
+      return false
+    }
+    this.series.set(key, { kind: 'gauge', name, tags: { ...tags }, ...(unit ? { unit } : {}), value, lastTimestamp: timestamp })
+    return true
+  }
+
+  /** Start fixed-interval flushing (runs in EVERY pressure state). */
+  start(
+    flushCallback: (metrics: AggregatedPressureMetric[]) => void,
+    intervalMs: number = DEFAULT_PRESSURE_METRIC_FLUSH_INTERVAL_MS,
+  ): void {
+    this.stop()
+    this.flushCallback = flushCallback
+    this.timer = setInterval(() => {
+      try { this.flushNow() } catch {}
+    }, intervalMs)
+    if (typeof this.timer.unref === 'function') this.timer.unref()
+  }
+
+  /** Flush all currently buffered aggregated metrics immediately. */
+  flushNow(): number {
+    if (this.series.size === 0 || !this.flushCallback) return 0
+    const drained = this.drain()
+    if (drained.length > 0) this.flushCallback(drained)
+    return drained.length
+  }
+
+  stop(): void {
+    if (this.timer) {
+      clearInterval(this.timer)
+      this.timer = null
+    }
   }
 
   get size(): number {
@@ -128,6 +192,43 @@ export class PressureMetricAggregator {
     this.series.clear()
     this.droppedSeries = 0
   }
+}
+
+export const pressureMetricAggregator = new PressureMetricAggregator()
+
+/** Convert drained aggregated metrics into wire-ready MetricEvent records. */
+export function toAggregatedMetricEvents(
+  drained: readonly AggregatedPressureMetric[],
+  generateId: () => string,
+  metadata?: Record<string, unknown>,
+): Array<Record<string, unknown>> {
+  return drained.map(entry => {
+    const base: Record<string, unknown> = {
+      type: 'metric',
+      eventId: generateId(),
+      metricName: entry.name,
+      metricType: entry.kind,
+      timestamp: entry.lastTimestamp,
+      tags: entry.tags,
+      ...(entry.unit ? { unit: entry.unit } : {}),
+      ...(metadata ? { metadata } : {}),
+      telemetry_degraded: true,
+      sampling_reason: 'pressure_aggregated',
+    }
+    if (entry.kind === 'counter') {
+      base['value'] = entry.value
+      base['count'] = entry.count
+    } else if (entry.kind === 'histogram') {
+      base['value'] = entry.count > 0 ? entry.sum / entry.count : 0
+      base['count'] = entry.count
+      base['sum'] = entry.sum
+      base['min'] = entry.min
+      base['max'] = entry.max
+    } else {
+      base['value'] = entry.value
+    }
+    return base
+  })
 }
 
 /**

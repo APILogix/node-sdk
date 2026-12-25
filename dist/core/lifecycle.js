@@ -49,6 +49,7 @@ import { RuntimeMetricsSubsystem } from '../subsystems/runtime-metrics-subsystem
 import { tenantGovernor } from './tenant-isolation.js';
 import { cardinalityGovernor } from '../utils/cardinality-governor.js';
 import { adaptivePressure } from '../utils/adaptive-pressure.js';
+import { pressureMetricAggregator } from '../transport/load-shedder.js';
 import { SerializationPool } from '../transport/serialization-pool.js';
 import { resetProxyDispatcher } from '../utils/proxy.js';
 import { resetResourceCache } from '../utils/resource-detector.js';
@@ -243,6 +244,12 @@ async function flushWithinDeadline(deadline, reason = 'other') {
     catch { }
     if (Date.now() >= deadline)
         return;
+    try {
+        pressureMetricAggregator.flushNow();
+    }
+    catch { }
+    if (Date.now() >= deadline)
+        return;
     if (runtimeModules.otlpLogs) {
         try {
             await runtimeModules.otlpLogs.flush();
@@ -290,6 +297,8 @@ export async function emergencyFlush(timeoutMs = 2_000) {
             catch {
                 // Best-effort — pipeline drain failure must not block transport flush
             }
+            pressureMetricAggregator.flushNow();
+            pressureMetricAggregator.stop();
             const router = TransportRouter.getInstance();
             if (router) {
                 await router.flushAll(Math.max(0, deadline - Date.now()), 'shutdown');
@@ -301,6 +310,8 @@ export async function emergencyFlush(timeoutMs = 2_000) {
         // Crash persistence: if the backend is down or hung, persist undelivered events to disk synchronously
         try {
             if (persistentStorage.isInitialized) {
+                pressureMetricAggregator.flushNow();
+                pressureMetricAggregator.stop();
                 const router = TransportRouter.getInstance();
                 const residual = router ? router.drainAllForExit(true) : [];
                 const legacy = eventQueue.snapshot();
@@ -549,6 +560,8 @@ async function runOrchestratedShutdown(stepErrors, deadline) {
     // Order matters: drain BatchManager queues first (they hold the largest
     // backlog under outage scenarios), then the legacy queue.
     await runStep('persistent-storage.drain', async () => {
+        pressureMetricAggregator.flushNow();
+        pressureMetricAggregator.stop();
         const router = TransportRouter.getInstance();
         if (router) {
             // Quiesce active sends and retry timers before taking the residual
@@ -581,6 +594,8 @@ async function runOrchestratedShutdown(stepErrors, deadline) {
 async function runUnconditionalCleanup(stepErrors, deadline) {
     // Transport shutdown must complete before we null its singleton.
     await runStep('transport-router.shutdown', async () => {
+        pressureMetricAggregator.flushNow();
+        pressureMetricAggregator.stop();
         const router = TransportRouter.getInstance();
         if (router) {
             await router.shutdown(Math.max(0, deadline - Date.now()));

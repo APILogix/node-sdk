@@ -60,6 +60,8 @@ var import_feature_controller = require("./feature-controller.js");
 var import_limits_engine = require("./limits-engine.js");
 var import_security_scrubber = require("../processors/security-scrubber.js");
 var import_transport_router = require("../transport/transport-router.js");
+var import_load_shedder = require("../transport/load-shedder.js");
+var import_uuid = require("../utils/uuid.js");
 var import_pipeline_dispatch = require("../processors/pipeline-dispatch.js");
 var import_serialization_pool = require("../transport/serialization-pool.js");
 var import_tenant_isolation = require("./tenant-isolation.js");
@@ -545,6 +547,14 @@ async function activateSDK(remoteClient, response, options, mode = "cold_start",
     import_registry.metricsRegistry.start();
     configureAdaptivePressure(config);
     import_adaptive_pressure.adaptivePressure.start();
+    import_load_shedder.pressureMetricAggregator.start((drained) => {
+      const router = import_transport_router.TransportRouter.getInstance();
+      if (!router) return;
+      const events = (0, import_load_shedder.toAggregatedMetricEvents)(drained, import_uuid.generateId, import_client.client.metadata);
+      for (const ev of events) {
+        router.send(ev);
+      }
+    });
     const payloadScrubberPromise = configurePayloadScrubber(config);
     void payloadScrubberPromise.catch(() => {
     });

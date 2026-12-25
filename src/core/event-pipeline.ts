@@ -67,7 +67,8 @@ import { receiveWorkerEvent, rememberScrubbed } from '../transport/wire-snapshot
 import { dispatchWire, closePipelineWorker, pipelineStats } from '../processors/pipeline-dispatch.js'
 import type { WireFragment } from '../transport/wire-snapshot.js'
 import { applyScopeToEvent } from './scope.js'
-import { loadShedder } from '../transport/load-shedder.js'
+import { loadShedder, pressureMetricAggregator } from '../transport/load-shedder.js'
+import { adaptivePressure } from '../utils/adaptive-pressure.js'
 import { isSDKShuttingDown } from './lifecycle.js'
 import { quotaController } from './quota-controller.js'
 import {
@@ -269,6 +270,39 @@ function admitEvent(rawEvent: SDKEvent | Event, normalizedAtCapture: boolean, la
   if (loadShedder.shouldShed(shallowCandidate, priority)) {
     logger.debug('Event shed by load shedder', { eventType, priority })
     return rejectedReceipt(resolvedEventId, 'load_shed')
+  }
+
+  // Gate 2.1: Aggregate counters, histograms, and gauges under pressure with bounded series.
+  if (eventType === 'metric' && client.initialized) {
+    const pressureState = adaptivePressure.getState()
+    if (pressureState === 'PRESSURED' || pressureState === 'CRITICAL' || pressureState === 'RECOVERING') {
+      const mType = rawRecord['metricType']
+      const mName = typeof rawRecord['metricName'] === 'string' ? rawRecord['metricName'] : ''
+      const mVal = typeof rawRecord['value'] === 'number' ? rawRecord['value'] : NaN
+      const mTags = (rawRecord['tags'] && typeof rawRecord['tags'] === 'object' && !Array.isArray(rawRecord['tags']))
+        ? (rawRecord['tags'] as Record<string, string>)
+        : {}
+      const mUnit = typeof rawRecord['unit'] === 'string' ? rawRecord['unit'] : undefined
+      const mTs = typeof rawRecord['timestamp'] === 'number' ? rawRecord['timestamp'] : Date.now()
+      if (mName && Number.isFinite(mVal)) {
+        if (mType === 'counter') {
+          pressureMetricAggregator.recordCounter(mName, mVal, mTags, mTs, mUnit)
+          return acceptedSyncReceipt(resolvedEventId)
+        }
+        if (mType === 'histogram') {
+          const mCount = typeof rawRecord['count'] === 'number' && rawRecord['count'] > 0 ? rawRecord['count'] : 1
+          const mSum = typeof rawRecord['sum'] === 'number' ? rawRecord['sum'] : mVal * mCount
+          const mMin = typeof rawRecord['min'] === 'number' ? rawRecord['min'] : mVal
+          const mMax = typeof rawRecord['max'] === 'number' ? rawRecord['max'] : mVal
+          pressureMetricAggregator.recordHistogram(mName, mVal, mTags, mTs, mUnit, mCount, mSum, mMin, mMax)
+          return acceptedSyncReceipt(resolvedEventId)
+        }
+        if (mType === 'gauge') {
+          pressureMetricAggregator.recordGauge(mName, mVal, mTags, mTs, mUnit)
+          return acceptedSyncReceipt(resolvedEventId)
+        }
+      }
+    }
   }
 
   // Deep snapshot caller-owned payloads ONLY after passing shed & quota gates
