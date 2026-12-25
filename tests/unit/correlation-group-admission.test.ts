@@ -19,11 +19,21 @@ describe('Telemetry Correlation Group Admission', () => {
     assert.equal(shedder.shouldShed({ type: 'log', level: 'info', message: 'test', eventId: 'l-1' }), false)
   })
 
-  it('sheds P3 low-value telemetry in PRESSURED state but admits P0, P1, and P2 correlation groups', () => {
+  it('sheds P3 low-value telemetry in PRESSURED state while preserving metrics, P0, P1, and P2 correlation groups', () => {
     const shedder = new LoadShedder(() => 'PRESSURED')
 
-    assert.equal(shedder.shouldShed({ type: 'metric', metricName: 'cpu', eventId: 'm-1' }), true)
-    assert.equal(shedder.shouldShed({ type: 'log', level: 'info', message: 'debug log', eventId: 'l-1' }), true)
+    // Metrics are never dropped by LoadShedder (aggregated under pressure with bounded memory).
+    assert.equal(shedder.shouldShed({ type: 'metric', metricName: 'cpu', eventId: 'm-1' }), false)
+    // Non-metric/non-log P3 telemetry (messages) is shed under PRESSURED.
+    assert.equal(shedder.shouldShed({ type: 'message', message: 'heartbeat note', eventId: 'msg-1' }), true)
+    // Info logs are deterministically sampled at PRESSURED_INFO_LOG_KEEP_RATE (25%), not 100% dropped.
+    let keptLogs = 0
+    for (let i = 0; i < 200; i++) {
+      if (!shedder.shouldShed({ type: 'log', level: 'info', message: 'debug log', eventId: `l-${i}` })) {
+        keptLogs++
+      }
+    }
+    assert.ok(keptLogs > 0 && keptLogs < 200, `expected partial sampling of info logs under PRESSURED, kept ${keptLogs}/200`)
     assert.equal(shedder.shouldShed({ type: 'request', traceId: 'trace-1', eventId: 'req-1' }), false)
     assert.equal(shedder.shouldShed({ type: 'span', traceId: 'trace-1', spanId: 'span-1', eventId: 'sp-1' }), false)
     assert.equal(shedder.shouldShed({ type: 'error', traceId: 'trace-1', eventId: 'err-1' }), false)

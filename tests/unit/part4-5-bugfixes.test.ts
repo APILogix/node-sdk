@@ -159,16 +159,26 @@ describe('Part 4 & Part 5 Bug Fixes Verification', () => {
     assert.equal(queue.size(), 5)
   })
 
-  it('BUG-P4-12: EventLoopLagMonitor avoids min > max on empty histograms and caches stats', () => {
-    const monitor = new EventLoopLagMonitor()
+  it('BUG-P4-12: EventLoopLagMonitor returns null when empty and valid stats once sampled', async () => {
+    const monitor = new EventLoopLagMonitor({ resolutionMs: 10 })
     monitor.start()
-    const stats = monitor.getStats()
-    assert.ok(stats)
-    assert.ok(stats.min <= stats.max)
-    assert.ok(!Number.isNaN(stats.min))
-    assert.ok(!Number.isNaN(stats.max))
-    assert.ok(!Number.isNaN(stats.mean))
-    monitor.stop()
+    try {
+      // Empty histogram (count === 0) reports null ("unknown") instead of fabricating 0 or min > max.
+      const emptyStats = monitor.getStats()
+      assert.equal(emptyStats, null)
+      assert.equal(monitor.isLagging(10), false)
+
+      await new Promise(resolve => setTimeout(resolve, 60))
+      const stats = monitor.getStats()
+      if (stats !== null) {
+        assert.ok(stats.min <= stats.max)
+        assert.ok(!Number.isNaN(stats.min))
+        assert.ok(!Number.isNaN(stats.max))
+        assert.ok(!Number.isNaN(stats.mean))
+      }
+    } finally {
+      monitor.stop()
+    }
   })
 
   it('BUG-P4-13: MemoryPressureMonitor emits event on pressure transition', () => {

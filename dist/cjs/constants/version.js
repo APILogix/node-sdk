@@ -23,7 +23,7 @@ __export(version_exports, {
 });
 module.exports = __toCommonJS(version_exports);
 const SDK_NAME = "@lynktrace/node";
-const SDK_VERSION = "3.3.4";
+const SDK_VERSION = "3.4.0-beta.1";
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   SDK_NAME,

@@ -527,7 +527,10 @@ describe('Comprehensive Edge Cases — All 10 SDK Subsystems', () => {
     it('LoadShedder enforces 5-tier pressure and correlation group promotion', () => {
       const shedder = new LoadShedder(() => 'PRESSURED')
 
-      assert.equal(shedder.shouldShed({ type: 'metric', eventId: 'm1' }), true)
+      // Metrics are never dropped by LoadShedder (aggregated with bounded memory).
+      assert.equal(shedder.shouldShed({ type: 'metric', eventId: 'm1' }), false)
+      // Other P3 telemetry (messages) is shed under PRESSURED.
+      assert.equal(shedder.shouldShed({ type: 'message', eventId: 'msg1', message: 'info' }), true)
       assert.equal(shedder.shouldShed({ type: 'request', eventId: 'r1' }), false)
       assert.equal(shedder.shouldShed({ type: 'error', eventId: 'e1' }), false)
 

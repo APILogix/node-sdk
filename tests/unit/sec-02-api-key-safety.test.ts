@@ -273,7 +273,7 @@ describe('SEC-02: Missing or Invalid API Key Never Crashes Host Application', ()
         'Candidate API key value must NEVER be logged to stderr',
       )
       assert.ok(
-        allOutput.includes('SDK disabled: missing or invalid API key'),
+        allOutput.includes('API key is missing or invalid. Telemetry is disabled.'),
         'Diagnostic message must indicate SDK is disabled',
       )
     })
