@@ -1,5 +1,5 @@
 "use strict";
-const { pathToFileURL } = require('node:url');
+const __lynktraceImportMetaUrl = require('node:url').pathToFileURL(__filename).href;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -29,7 +29,6 @@ var import_instrumentation_pg = require("@opentelemetry/instrumentation-pg");
 var import_api = require("@opentelemetry/api");
 var import_tracer = require("../tracing/tracer.js");
 var import_node_module = require("node:module");
-const import_meta = { url: pathToFileURL(__filename).href };
 function resolvePgModule(force = false) {
   try {
     const cwdRequire = (0, import_node_module.createRequire)(process.cwd() + "/package.json");
@@ -42,7 +41,7 @@ function resolvePgModule(force = false) {
     }
   } catch {
     try {
-      const localRequire = (0, import_node_module.createRequire)(import_meta.url);
+      const localRequire = (0, import_node_module.createRequire)(__lynktraceImportMetaUrl);
       const resolved = localRequire.resolve("pg");
       if (localRequire.cache && localRequire.cache[resolved]) {
         return localRequire.cache[resolved].exports;

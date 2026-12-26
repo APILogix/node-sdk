@@ -1,5 +1,5 @@
 "use strict";
-const { pathToFileURL } = require('node:url');
+const __lynktraceImportMetaUrl = require('node:url').pathToFileURL(__filename).href;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -30,7 +30,6 @@ var import_sanitizer = require("../processors/sanitizer.js");
 var import_safe_json = require("../utils/safe-json.js");
 var import_resource_context = require("../utils/resource-context.js");
 var import_wire_snapshot = require("./wire-snapshot.js");
-const import_meta = { url: pathToFileURL(__filename).href };
 const MAX_PENDING_REQUESTS = 64;
 class SerializationPool {
   constructor(poolSize = 1) {
@@ -83,7 +82,7 @@ class SerializationPool {
     if (this.started || this.destroyed || this.poolSize <= 0) return;
     this.started = true;
     try {
-      const workerUrl = new URL("./serialization-worker.js", import_meta.url);
+      const workerUrl = new URL("./serialization-worker.js", __lynktraceImportMetaUrl);
       for (let i = 0; i < this.poolSize; i++) {
         this.addWorker(workerUrl);
       }

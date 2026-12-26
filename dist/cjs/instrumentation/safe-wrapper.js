@@ -1,5 +1,5 @@
 "use strict";
-const { pathToFileURL } = require('node:url');
+const __lynktraceImportMetaUrl = require('node:url').pathToFileURL(__filename).href;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -29,7 +29,6 @@ module.exports = __toCommonJS(safe_wrapper_exports);
 var import_node_module = require("node:module");
 var import_api = require("@opentelemetry/api");
 var import_logger = require("../utils/logger.js");
-const import_meta = { url: pathToFileURL(__filename).href };
 const TEARDOWN_REGISTRY = /* @__PURE__ */ Symbol.for("pulse-sdk.auto-instrumentation.teardowns");
 const esmModules = /* @__PURE__ */ new Map();
 const ESM_DRIVER_MODULES = /* @__PURE__ */ new Set([
@@ -61,7 +60,7 @@ function deferModuleInstrumentation(name, factory, onReady) {
     sqlite: ["better-sqlite3", "sqlite3"],
     sqs_sns: ["@aws-sdk/client-sqs", "@aws-sdk/client-sns"]
   }[name] ?? [name];
-  const requirements = [(0, import_node_module.createRequire)(process.cwd() + "/package.json"), (0, import_node_module.createRequire)(import_meta.url)];
+  const requirements = [(0, import_node_module.createRequire)(process.cwd() + "/package.json"), (0, import_node_module.createRequire)(__lynktraceImportMetaUrl)];
   const moduleNames = candidates.filter((moduleName) => requirements.some((requireModule) => {
     try {
       requireModule.resolve(moduleName);
@@ -103,7 +102,7 @@ function deferModuleInstrumentation(name, factory, onReady) {
     }
   };
   try {
-    const { Hook } = (0, import_node_module.createRequire)(import_meta.url)("import-in-the-middle");
+    const { Hook } = (0, import_node_module.createRequire)(__lynktraceImportMetaUrl)("import-in-the-middle");
     const hook = new Hook([...moduleNames, ...entryNames.keys()], (exports2, moduleName) => {
       esmModules.set(entryNames.get(moduleName) ?? moduleName, exports2);
       activate();
@@ -158,7 +157,7 @@ function resolveModuleSafe(moduleName, force = true) {
   } catch {
   }
   try {
-    const localRequire = (0, import_node_module.createRequire)(import_meta.url);
+    const localRequire = (0, import_node_module.createRequire)(__lynktraceImportMetaUrl);
     try {
       const resolved = localRequire.resolve(moduleName);
       if (localRequire.cache && localRequire.cache[resolved]) {

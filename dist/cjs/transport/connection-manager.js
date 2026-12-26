@@ -1,5 +1,5 @@
 "use strict";
-const { pathToFileURL } = require('node:url');
+const __lynktraceImportMetaUrl = require('node:url').pathToFileURL(__filename).href;
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -37,11 +37,10 @@ module.exports = __toCommonJS(connection_manager_exports);
 var import_node_http = __toESM(require("node:http"), 1);
 var import_node_https = __toESM(require("node:https"), 1);
 var import_node_module = require("node:module");
-const import_meta = { url: pathToFileURL(__filename).href };
 let transportClient;
 function loadTransportClient() {
   try {
-    return transportClient ??= (0, import_node_module.createRequire)(import_meta.url)("undici");
+    return transportClient ??= (0, import_node_module.createRequire)(__lynktraceImportMetaUrl)("undici");
   } catch {
     return void 0;
   }

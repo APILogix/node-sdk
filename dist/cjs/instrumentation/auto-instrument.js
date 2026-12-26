@@ -1,5 +1,5 @@
 "use strict";
-const { pathToFileURL } = require('node:url');
+const __lynktraceImportMetaUrl = require('node:url').pathToFileURL(__filename).href;
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -57,8 +57,7 @@ var import_esm_loader = require("./esm-loader.js");
 var import_api = require("@opentelemetry/api");
 var import_axios = require("./axios.js");
 var import_axios2 = require("./axios.js");
-const import_meta = { url: pathToFileURL(__filename).href };
-const _req = (0, import_node_module.createRequire)(import_meta.url);
+const _req = (0, import_node_module.createRequire)(__lynktraceImportMetaUrl);
 function lazyRequire(specifier) {
   return (0, import_lazy_require.requireWithDiagnostics)(_req, specifier);
 }

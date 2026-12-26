@@ -1,5 +1,5 @@
 "use strict";
-const { pathToFileURL } = require('node:url');
+const __lynktraceImportMetaUrl = require('node:url').pathToFileURL(__filename).href;
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -43,7 +43,6 @@ var import_registry = require("./registry.js");
 var import_logger = require("../utils/logger.js");
 var import_version = require("../constants/version.js");
 var import_node_os = __toESM(require("node:os"), 1);
-const import_meta = { url: pathToFileURL(__filename).href };
 const METER_PROVIDER_SYMBOL = /* @__PURE__ */ Symbol.for("lynktrace.otel.meter-provider");
 const METER_PROVIDER_SYMBOL_LEGACY = /* @__PURE__ */ Symbol.for("pulse-sdk.otel.meter-provider");
 class OtelMetricsManager {
@@ -78,7 +77,7 @@ class OtelMetricsManager {
         logger.debug("OpenTelemetry meter provider already registered by APM telemetry; reusing global provider");
         return;
       }
-      const load = (0, import_node_module.createRequire)(import_meta.url);
+      const load = (0, import_node_module.createRequire)(__lynktraceImportMetaUrl);
       const { MeterProvider, AggregationType, InstrumentType } = load("@opentelemetry/sdk-metrics");
       const { LynkTraceMetricReader } = load("./pulse-metric-reader.js");
       const maxBuckets = options.maxHistogramBuckets ?? 160;

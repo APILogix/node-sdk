@@ -1,5 +1,5 @@
 "use strict";
-const { pathToFileURL } = require('node:url');
+const __lynktraceImportMetaUrl = require('node:url').pathToFileURL(__filename).href;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -207,8 +207,7 @@ var import_registry = require("./metrics/registry.js");
 var import_adaptive_pressure = require("./utils/adaptive-pressure.js");
 var import_quota_controller = require("./core/quota-controller.js");
 var import_load_shedder = require("./transport/load-shedder.js");
-const import_meta = { url: pathToFileURL(__filename).href };
-const _req = (0, import_node_module.createRequire)(import_meta.url);
+const _req = (0, import_node_module.createRequire)(__lynktraceImportMetaUrl);
 function getResourceContext() {
   return import_client.client.initialized ? import_client.client.resource ?? Object.freeze({}) : Object.freeze({});
 }

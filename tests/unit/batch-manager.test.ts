@@ -50,7 +50,8 @@ describe('BatchManager concurrency and shutdown', () => {
     let calls = 0
     const { instance, queue } = manager(async () => new Response('', { status: ++calls === 1 ? 503 : 200 }))
     instance.enqueue(event('retry-1'))
-    await Promise.all([instance.flush(), instance.flush()])
+    // Allow headroom on the first test in the file for cold lazy-loading of undici's dispatcher.
+    await Promise.all([instance.flush(15_000), instance.flush(15_000)])
     assert.equal(calls, 2)
     assert.equal(queue.size(), 0)
     assert.equal(instance.stats().totalRetries, 1)

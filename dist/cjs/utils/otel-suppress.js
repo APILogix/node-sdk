@@ -1,5 +1,5 @@
 "use strict";
-const { pathToFileURL } = require('node:url');
+const __lynktraceImportMetaUrl = require('node:url').pathToFileURL(__filename).href;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -25,13 +25,12 @@ module.exports = __toCommonJS(otel_suppress_exports);
 var import_node_module = require("node:module");
 var import_api = require("@opentelemetry/api");
 var import_client = require("../core/client.js");
-const import_meta = { url: pathToFileURL(__filename).href };
 let cachedSuppressTracing = null;
 function getSuppressTracing() {
   if (import_client.client.options?.mode === "light") return null;
   if (cachedSuppressTracing) return cachedSuppressTracing;
   try {
-    const req = (0, import_node_module.createRequire)(import_meta.url);
+    const req = (0, import_node_module.createRequire)(__lynktraceImportMetaUrl);
     const core = req("@opentelemetry/core");
     cachedSuppressTracing = core.suppressTracing;
   } catch {

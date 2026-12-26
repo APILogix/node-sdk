@@ -1,5 +1,5 @@
 "use strict";
-const { pathToFileURL } = require('node:url');
+const __lynktraceImportMetaUrl = require('node:url').pathToFileURL(__filename).href;
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -76,7 +76,6 @@ var import_entitlement_gate = require("../core/entitlement-gate.js");
 var import_semantic_attributes = require("./semantic-attributes.js");
 var import_node_os = __toESM(require("node:os"), 1);
 var import_version = require("../constants/version.js");
-const import_meta = { url: pathToFileURL(__filename).href };
 const EMPTY_SPAN_ITEMS = Object.freeze([]);
 let provider = null;
 let tracer = null;
@@ -398,7 +397,7 @@ function initTracer(config, customResources, tailSampling = true, otlpTraces) {
   const logger = (0, import_logger.getLogger)();
   try {
     const globalState = globalThis;
-    const load = (0, import_node_module.createRequire)(import_meta.url);
+    const load = (0, import_node_module.createRequire)(__lynktraceImportMetaUrl);
     const { ParentBasedSampler, AlwaysOffSampler } = load("@opentelemetry/sdk-trace-base");
     const localTailSampling = tailSampling && !otlpTraces;
     localTailSamplingActive = localTailSampling;

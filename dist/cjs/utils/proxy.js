@@ -1,5 +1,5 @@
 "use strict";
-const { pathToFileURL } = require('node:url');
+const __lynktraceImportMetaUrl = require('node:url').pathToFileURL(__filename).href;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -26,7 +26,6 @@ __export(proxy_exports, {
 });
 module.exports = __toCommonJS(proxy_exports);
 var import_node_module = require("node:module");
-const import_meta = { url: pathToFileURL(__filename).href };
 let cachedDispatcher = null;
 let cachedProxyUrl = null;
 function getProxyUrl(targetUrl) {
@@ -63,7 +62,7 @@ function getProxyDispatcher(targetUrl) {
   if (cachedDispatcher && cachedProxyUrl === proxyUrl) {
     return cachedDispatcher;
   }
-  const { ProxyAgent } = (0, import_node_module.createRequire)(import_meta.url)("undici");
+  const { ProxyAgent } = (0, import_node_module.createRequire)(__lynktraceImportMetaUrl)("undici");
   const dispatcher = new ProxyAgent(proxyUrl);
   const previous = cachedDispatcher;
   cachedDispatcher = dispatcher;

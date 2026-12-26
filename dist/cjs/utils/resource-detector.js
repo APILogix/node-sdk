@@ -1,5 +1,5 @@
 "use strict";
-const { pathToFileURL } = require('node:url');
+const __lynktraceImportMetaUrl = require('node:url').pathToFileURL(__filename).href;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -36,12 +36,11 @@ var import_version = require("../constants/version.js");
 var import_resource_context = require("./resource-context.js");
 var import_proxy = require("./proxy.js");
 var import_node_http_client = require("../transport/node-http-client.js");
-const import_meta = { url: pathToFileURL(__filename).href };
 const NATIVE_FETCH = globalThis.fetch;
 const ATTR_SERVICE_NAME = "service.name";
 const ATTR_SERVICE_VERSION = "service.version";
 const ATTR_DEPLOYMENT_ENVIRONMENT_NAME = "deployment.environment.name";
-const _resourceReq = (0, import_node_module.createRequire)(import_meta.url);
+const _resourceReq = (0, import_node_module.createRequire)(__lynktraceImportMetaUrl);
 function loadOtelResources() {
   return _resourceReq("@opentelemetry/resources");
 }

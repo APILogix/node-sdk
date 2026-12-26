@@ -1,5 +1,5 @@
 "use strict";
-const { pathToFileURL } = require('node:url');
+const __lynktraceImportMetaUrl = require('node:url').pathToFileURL(__filename).href;
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -40,7 +40,6 @@ var import_logger = require("../utils/logger.js");
 var import_security_scrubber = require("../processors/security-scrubber.js");
 var import_sanitizer = require("../processors/sanitizer.js");
 var import_safe_json = require("../utils/safe-json.js");
-const import_meta = { url: pathToFileURL(__filename).href };
 function scrubAxiosHeaders(headers) {
   const scrubber = import_security_scrubber.SecurityScrubber.getInstance();
   if (scrubber) {
@@ -286,7 +285,7 @@ async function loadAxiosInstances() {
   }
   try {
     const { createRequire } = await import("node:module");
-    const req = createRequire(import_meta.url);
+    const req = createRequire(__lynktraceImportMetaUrl);
     const mod = req("axios");
     const resolved = mod.default ?? mod;
     if (resolved && !instances.includes(resolved)) instances.push(resolved);

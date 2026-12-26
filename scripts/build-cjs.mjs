@@ -22,6 +22,8 @@ const walk = (dir) => {
 }
 walk(srcdir)
 
+const importMetaUrlIdent = '__lynktraceImportMetaUrl'
+
 await esbuild.build({
     entryPoints,
     outbase: srcdir,
@@ -32,6 +34,11 @@ await esbuild.build({
     packages: 'external',
     sourcemap: false,
     logLevel: 'warning',
+    // AST-level replacement avoids esbuild's [empty-import-meta] CJS warning
+    // without touching comments or string literals.
+    define: {
+        'import.meta.url': importMetaUrlIdent,
+    },
 })
 
 // Node treats files under the root package ("type": "module") as ESM;
@@ -59,28 +66,30 @@ function safeWriteFileSync(filepath, content) {
     }
 }
 
-// esbuild cannot translate import.meta into CJS (emits `const import_meta = {}`,
-// making import.meta.url undefined). In CJS the module URL is __filename.
+// Inject per-module file URL only into CJS files where esbuild replaced
+// `import.meta.url` with `__lynktraceImportMetaUrl`.
 const emptyImportMeta = 'const import_meta = {};'
-const shimmedImportMeta =
-    "const import_meta = { url: pathToFileURL(__filename).href };"
+const importMetaUrlDecl = `const ${importMetaUrlIdent} = require('node:url').pathToFileURL(__filename).href;\n`
 let shimmed = 0
 for (const file of emitted) {
     const p = path.join(outdir, file)
     let code = fs.readFileSync(p, 'utf8')
-    if (!code.includes(emptyImportMeta)) continue
-    code = code.split(emptyImportMeta).join(shimmedImportMeta)
+    if (code.includes(emptyImportMeta)) {
+        console.error(`CJS build violation: unshimmed import.meta in dist/cjs/${file}`)
+        process.exit(1)
+    }
+    if (!code.includes(importMetaUrlIdent)) continue
     const strictMatch = code.match(/^(?:'use strict'|"use strict");?\r?\n/)
     if (strictMatch) {
-        code = `${strictMatch[0]}const { pathToFileURL } = require('node:url');\n` + code.slice(strictMatch[0].length)
+        code = `${strictMatch[0]}${importMetaUrlDecl}` + code.slice(strictMatch[0].length)
     } else {
-        code = `const { pathToFileURL } = require('node:url');\n` + code
+        code = `${importMetaUrlDecl}` + code
     }
     safeWriteFileSync(p, code)
     shimmed++
 }
 if (shimmed === 0) {
-    console.error('CJS build violation: expected import.meta shims were not applied')
+    console.error('CJS build violation: expected import.meta.url bindings were not injected')
     process.exit(1)
 }
 

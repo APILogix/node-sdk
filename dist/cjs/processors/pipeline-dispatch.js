@@ -1,5 +1,5 @@
 "use strict";
-const { pathToFileURL } = require('node:url');
+const __lynktraceImportMetaUrl = require('node:url').pathToFileURL(__filename).href;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -28,7 +28,6 @@ __export(pipeline_dispatch_exports, {
 });
 module.exports = __toCommonJS(pipeline_dispatch_exports);
 var import_node_worker_threads = require("node:worker_threads");
-const import_meta = { url: pathToFileURL(__filename).href };
 const inflight = /* @__PURE__ */ new Map();
 let sent;
 let queued;
@@ -126,7 +125,7 @@ function start() {
   const { port1, port2 } = new import_node_worker_threads.MessageChannel();
   let instance;
   try {
-    instance = new import_node_worker_threads.Worker(new URL("./pipeline-worker.js", import_meta.url), {
+    instance = new import_node_worker_threads.Worker(new URL("./pipeline-worker.js", __lynktraceImportMetaUrl), {
       execArgv: [],
       workerData: { replies: port2 },
       transferList: [port2]

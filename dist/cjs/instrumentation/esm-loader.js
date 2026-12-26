@@ -1,5 +1,5 @@
 "use strict";
-const { pathToFileURL } = require('node:url');
+const __lynktraceImportMetaUrl = require('node:url').pathToFileURL(__filename).href;
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -35,7 +35,6 @@ __export(esm_loader_exports, {
 module.exports = __toCommonJS(esm_loader_exports);
 var nodeModule = __toESM(require("node:module"), 1);
 var import_logger = require("../utils/logger.js");
-const import_meta = { url: pathToFileURL(__filename).href };
 const ESM_HOOKS_APPLIED = /* @__PURE__ */ Symbol.for("lynktrace.esm-loader-hooks.applied");
 const ESM_HOOKS_APPLIED_LEGACY = /* @__PURE__ */ Symbol.for("pulse-sdk.esm-loader-hooks.applied");
 function registerEsmLoaderHooks() {
@@ -46,7 +45,7 @@ function registerEsmLoaderHooks() {
   const logger = (0, import_logger.getLogger)();
   try {
     try {
-      const req = nodeModule.createRequire(import_meta.url);
+      const req = nodeModule.createRequire(__lynktraceImportMetaUrl);
       const iitm = req("import-in-the-middle/register-hooks.mjs");
       if (typeof iitm?.supportsSyncHooks === "function" && iitm.supportsSyncHooks()) {
         iitm.register();
@@ -59,7 +58,7 @@ function registerEsmLoaderHooks() {
     }
     const registerFn = nodeModule.register;
     if (typeof registerFn === "function") {
-      registerFn("import-in-the-middle/hook.mjs", import_meta.url);
+      registerFn("import-in-the-middle/hook.mjs", __lynktraceImportMetaUrl);
       g[ESM_HOOKS_APPLIED] = true;
       g[ESM_HOOKS_APPLIED_LEGACY] = true;
       logger.debug("Registered asynchronous ESM loader hook via module.register");

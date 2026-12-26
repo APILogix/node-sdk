@@ -1,5 +1,5 @@
 "use strict";
-const { pathToFileURL } = require('node:url');
+const __lynktraceImportMetaUrl = require('node:url').pathToFileURL(__filename).href;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -33,7 +33,6 @@ var import_runtime_modules = require("../core/runtime-modules.js");
 var import_logger = require("../utils/logger.js");
 var import_security_scrubber = require("../processors/security-scrubber.js");
 var import_config_manager = require("../core/config-manager.js");
-const import_meta = { url: pathToFileURL(__filename).href };
 const MAX_CACHED_FILES = 50;
 const MAX_LINES_PER_FILE = 500;
 const CONTEXT_LINES = 5;
@@ -45,7 +44,7 @@ const SKIP_PATTERNS = [
   /\.min\.js$/,
   /\.bundle\.js$/
 ];
-const cjsRequire = (0, import_node_module.createRequire)(import_meta.url);
+const cjsRequire = (0, import_node_module.createRequire)(__lynktraceImportMetaUrl);
 const trustedStackFiles = /* @__PURE__ */ new Set();
 const MAX_TRUSTED_STACK_FILES = 4096;
 function registerTrustedStackFile(filename) {
