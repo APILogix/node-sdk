@@ -15,7 +15,7 @@ export declare function pipelineStats(): {
 };
 /** @internal Diagnostic access for the local benchmark harness. */
 export declare function getPipelineWorkerForDiagnostics(): Worker | undefined;
-export declare function closePipelineWorker(): void;
+export declare function closePipelineWorker(preserveBackoff?: boolean): void;
 export declare function warmPipelineWorker(policy: SecurityScrubber, metadata: Settings['metadata']): void;
 export declare function dispatchWire(input: {
     event: PipelineBatch['events'][number];

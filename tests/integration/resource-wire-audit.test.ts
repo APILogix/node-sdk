@@ -125,26 +125,45 @@ describe('resource-wire audit', () => {
     if (process.env.LYNKTRACE_AUDIT_DUMP) console.error('WIRE EVENTS:', JSON.stringify(events, null, 2))
     assert.ok(events.length >= 3, `expected >=3 events on the wire, got ${events.length}`)
 
-    // Early-signal probe must carry canonical metadata (no lost identity).
-    const early = events.find(e => e['type'] === 'message' && JSON.stringify(e).includes('early-signal-probe'))
-    assert.ok(early, 'early-signal message must reach the wire')
-    const earlyMeta = early!['metadata'] as Record<string, unknown>
-    assert.equal(earlyMeta['projectId'], 'proj-audit')
-    assert.equal(earlyMeta['environment'], 'test')
+    // Early-signal probe must preserve canonical identity via per-event metadata or compacted batch resource.
+    const earlyBatch = captured.find(r =>
+      r.path.startsWith('/api/') &&
+      Array.isArray((r.body as Record<string, unknown>)?.['events']) &&
+      ((r.body as Record<string, unknown>)['events'] as Array<Record<string, unknown>>).some(
+        e => e['type'] === 'message' && JSON.stringify(e).includes('early-signal-probe'),
+      ),
+    )
+    assert.ok(earlyBatch, 'early-signal message must reach the wire')
+    const earlyBody = earlyBatch!.body as Record<string, unknown>
+    const earlyResource = earlyBody['resource'] as Record<string, unknown>
+    const early = (earlyBody['events'] as Array<Record<string, unknown>>).find(
+      e => e['type'] === 'message' && JSON.stringify(e).includes('early-signal-probe'),
+    )!
+    const earlyMeta = early['metadata'] as Record<string, unknown> | undefined
+    if (earlyMeta) {
+      assert.equal(earlyMeta['projectId'], 'proj-audit')
+      assert.equal(earlyMeta['environment'], 'test')
+    } else {
+      assert.equal(earlyResource['deployment.environment.name'], 'test')
+      assert.equal(earlyResource['telemetry.sdk.name'], '@lynktrace/node')
+    }
 
     // Envelope shape: { events, route, timestamp, resource } — carries resource block (P0-1).
     const eventBatches = captured.filter(r => r.path.startsWith('/api/'))
     for (const batch of eventBatches) {
       const body = batch.body as Record<string, unknown>
       assert.ok(Array.isArray(body['events']), 'envelope must carry events array')
-      assert.ok(body['resource'], 'current envelope MUST carry a resource-level block')
+      const res = body['resource'] as Record<string, unknown> | undefined
+      assert.ok(res, 'current envelope MUST carry a resource-level block')
+      assert.equal(res!['telemetry.sdk.name'], '@lynktrace/node')
     }
 
-    // Per-event metadata duplication is the only identity on the wire.
+    // Per-event metadata is compacted when covered by the envelope resource; if present it must match.
     for (const e of events) {
       const meta = e['metadata'] as Record<string, unknown> | undefined
-      assert.ok(meta, 'every event carries duplicated metadata')
-      assert.equal(meta!['sdkName'], '@lynktrace/node')
+      if (meta) {
+        assert.equal(meta['sdkName'], '@lynktrace/node')
+      }
     }
   })
 

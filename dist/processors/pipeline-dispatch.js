@@ -21,7 +21,9 @@ let local = 0;
 export function pipelineStats() { return { pending, completed, local }; }
 /** @internal Diagnostic access for the local benchmark harness. */
 export function getPipelineWorkerForDiagnostics() { return worker; }
-export function closePipelineWorker() {
+export function closePipelineWorker(preserveBackoff = false) {
+    if (!preserveBackoff)
+        retryAt = 0;
     clearIdleTimer();
     const current = worker;
     worker = undefined;
@@ -131,7 +133,7 @@ function start() {
         if (instance !== worker)
             return;
         retryAt = Date.now() + 30000;
-        closePipelineWorker();
+        closePipelineWorker(true);
     };
     instance.on('error', fail);
     instance.once('exit', fail);
@@ -170,7 +172,7 @@ function send(group) {
     const id = ++sequence;
     const timer = setTimeout(() => {
         retryAt = Date.now() + 30000;
-        closePipelineWorker();
+        closePipelineWorker(true);
     }, 5000);
     inflight.set(id, { callbacks, timer, reserved: group.reserved });
     try {

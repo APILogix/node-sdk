@@ -27,3 +27,6 @@ All notable changes to `@lynktrace/node` are documented in this file.
 - Fixed `normalizer.ts` circular-reference tracking (`finally { seen?.delete(value) }`) so span links are preserved instead of replaced with `"[circular]"`, and fixed `normalizeMetricBuckets()` to retain up to 512 finite bucket values.
 - Released `EventEmitter` bound context/span immediately on `span.end()` (M3).
 - Redacted partial card prefixes straddling truncation boundaries and matched `card`/`pan` fields strictly without redacting `cardId`, `cardType`, or `panEnabled`.
+- Fixed misleading shutdown warning that claimed unsent events were saved locally when `offlineQueue` was disabled; it now accurately reports they were dropped.
+- Reset `pipeline-dispatch` cold-worker backoff (`retryAt`) on explicit `closePipelineWorker()` calls while preserving the 30s backoff on worker crashes and timeouts.
+- Updated `zod` to `4.6.7`, `brace-expansion` to `5.1.6`, and `semver` to `7.8.6` to resolve all critical/high production dependency advisories (remaining: 2 moderate advisories in `@fastify/otel` / transitive `minimatch`, awaiting semver-major `1.0.3`).

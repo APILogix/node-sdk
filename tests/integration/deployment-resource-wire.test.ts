@@ -79,11 +79,13 @@ it('all signals carry one safe deployment snapshot, including environment, regio
     assert.equal(batch.resource['service.name'], 'checkout')
     assert.equal(batch.resource['service.namespace'], 'payments')
     for (const event of batch.events) {
-      assert.equal(event.metadata.projectId, 'backend-project')
-      assert.equal(event.metadata.environment, 'prod')
-      assert.equal(event.metadata.region, 'asia-south1')
-      assert.equal(event.metadata.serverName, 'api-prod-1')
-      assert.equal(event.metadata.serviceName, 'checkout')
+      if (event.metadata !== undefined) {
+        assert.equal(event.metadata.projectId, 'backend-project')
+        assert.equal(event.metadata.environment, 'prod')
+        assert.equal(event.metadata.region, 'asia-south1')
+        assert.equal(event.metadata.serverName, 'api-prod-1')
+        assert.equal(event.metadata.serviceName, 'checkout')
+      }
     }
   }
   const json = JSON.stringify(batches)

@@ -38,7 +38,8 @@ export function pipelineStats() { return { pending, completed, local } }
 /** @internal Diagnostic access for the local benchmark harness. */
 export function getPipelineWorkerForDiagnostics(): Worker | undefined { return worker }
 
-export function closePipelineWorker(): void {
+export function closePipelineWorker(preserveBackoff = false): void {
+  if (!preserveBackoff) retryAt = 0
   clearIdleTimer()
   const current = worker
   worker = undefined
@@ -139,7 +140,7 @@ function start(): Worker {
   const fail = () => {
     if (instance !== worker) return
     retryAt = Date.now() + 30000
-    closePipelineWorker()
+    closePipelineWorker(true)
   }
   instance.on('error', fail)
   instance.once('exit', fail)
@@ -174,7 +175,7 @@ function send(group: Group) {
   const id = ++sequence
   const timer = setTimeout(() => {
     retryAt = Date.now() + 30000
-    closePipelineWorker()
+    closePipelineWorker(true)
   }, 5000)
   inflight.set(id, { callbacks, timer, reserved: group.reserved })
   try {

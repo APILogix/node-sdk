@@ -52,7 +52,8 @@ function pipelineStats() {
 function getPipelineWorkerForDiagnostics() {
   return worker;
 }
-function closePipelineWorker() {
+function closePipelineWorker(preserveBackoff = false) {
+  if (!preserveBackoff) retryAt = 0;
   clearIdleTimer();
   const current = worker;
   worker = void 0;
@@ -141,7 +142,7 @@ function start() {
   const fail = () => {
     if (instance !== worker) return;
     retryAt = Date.now() + 3e4;
-    closePipelineWorker();
+    closePipelineWorker(true);
   };
   instance.on("error", fail);
   instance.once("exit", fail);
@@ -172,7 +173,7 @@ function send(group) {
   const id = ++sequence;
   const timer = setTimeout(() => {
     retryAt = Date.now() + 3e4;
-    closePipelineWorker();
+    closePipelineWorker(true);
   }, 5e3);
   inflight.set(id, { callbacks, timer, reserved: group.reserved });
   try {

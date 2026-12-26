@@ -471,11 +471,15 @@ async function runOrchestratedShutdown(stepErrors, deadline) {
     if (router) {
       const residual = await router.shutdown(Math.max(0, deadline - Date.now()));
       if (!killed && residual.length > 0) {
-        (0, import_logger.getLogger)().warn(`${residual.length} event(s) could not be sent before shutdown and were saved locally for retry on next start.`);
-        (0, import_logger.getLogger)().debug("Persisting undelivered events from transport queues for replay on next start", {
-          count: residual.length
-        });
-        import_persistent_storage.persistentStorage.persistBatch(residual);
+        if (import_persistent_storage.persistentStorage.isInitialized) {
+          (0, import_logger.getLogger)().warn(`${residual.length} event(s) could not be sent before shutdown and were saved locally for retry on next start.`);
+          (0, import_logger.getLogger)().debug("Persisting undelivered events from transport queues for replay on next start", {
+            count: residual.length
+          });
+          import_persistent_storage.persistentStorage.persistBatch(residual);
+        } else {
+          (0, import_logger.getLogger)().warn(`${residual.length} event(s) could not be sent before shutdown and were dropped (offlineQueue is disabled).`);
+        }
       }
     }
     const legacyRemaining = killed ? [] : import_queue.eventQueue.drainAll();

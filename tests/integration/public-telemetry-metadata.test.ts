@@ -18,6 +18,7 @@ import {
   startSpan,
 } from '../../src/index.js'
 import { SDK_NAME, SDK_VERSION } from '../../src/constants/version.js'
+import { MIN_COMPRESSION_BYTES } from '../../src/utils/compression.js'
 import { TEST_REMOTE_CONFIG as BAKED_IN_REMOTE_CONFIG } from '../fixtures/remote-config.js'
 
 interface SerializedEvent {
@@ -29,6 +30,7 @@ interface SerializedEvent {
 interface ReceivedRequest {
   path: string
   contentEncoding: string | undefined
+  decodedBytes: number
   body: unknown
 }
 
@@ -62,7 +64,7 @@ async function startMockBackend(): Promise<MockBackend> {
       const decoded = encoding === 'gzip' ? gunzipSync(raw).toString('utf8') : raw.toString('utf8')
       const body: unknown = decoded ? JSON.parse(decoded) : null
       const path = req.url ?? ''
-      requests.push({ path, contentEncoding: encoding, body })
+      requests.push({ path, contentEncoding: encoding, decodedBytes: Buffer.byteLength(decoded, 'utf8'), body })
 
       res.writeHead(200, { 'content-type': 'application/json' })
       if (path.includes('init')) {
@@ -300,12 +302,22 @@ test('public telemetry adapters serialize authoritative application and SDK meta
     const received = telemetryRequests(backend.requests)
     assert.ok(received.length > 0, 'mock backend should receive telemetry')
     for (const request of received) {
-      const expected = request.path === '/api/v1/checkins' ? undefined : 'gzip'
-      assert.equal(request.contentEncoding, expected, `${request.path} compression should follow remote config`)
+      if (request.path === '/api/v1/checkins') {
+        assert.equal(request.contentEncoding, undefined, `${request.path} compression should be disabled`)
+      } else if (request.decodedBytes >= MIN_COMPRESSION_BYTES) {
+        assert.equal(request.contentEncoding, 'gzip', `${request.path} compression should follow remote config when uncompressed payload (${request.decodedBytes}B) >= ${MIN_COMPRESSION_BYTES} bytes`)
+      } else {
+        // After wire compaction, single-event batches below MIN_COMPRESSION_BYTES skip gzip.
+        assert.equal(request.contentEncoding, undefined, `${request.path} small payload (${request.decodedBytes}B uncompressed) skips gzip`)
+      }
     }
 
     const routedEvents = received.flatMap(request =>
-      eventsFrom(request).map(event => ({ path: request.path, event })),
+      eventsFrom(request).map(event => ({
+        path: request.path,
+        resource: (request.body as { resource?: Record<string, unknown> }).resource ?? {},
+        event,
+      })),
     )
     assert.ok(routedEvents.length > 0)
 
@@ -316,10 +328,18 @@ test('public telemetry adapters serialize authoritative application and SDK meta
       sdkVersion: SDK_VERSION,
       projectId: 'integration-project',
     }
-    for (const { path, event } of routedEvents) {
-      assert.ok(event.metadata, `${event.type} on ${path} should have metadata`)
-      for (const [field, expected] of Object.entries(expectedMetadata)) {
-        assert.equal(event.metadata[field], expected, `${event.type} metadata.${field}`)
+    for (const { path, resource, event } of routedEvents) {
+      if (event.metadata) {
+        for (const [field, expected] of Object.entries(expectedMetadata)) {
+          assert.equal(event.metadata[field], expected, `${event.type} metadata.${field}`)
+        }
+      } else {
+        // Compacted wire events carry shared identity losslessly in the envelope resource.
+        assert.equal(resource['service.name'], 'public-telemetry-test', `${event.type} on ${path} resource.service.name`)
+        assert.equal(resource['application.name'], 'integration-app-override', `${event.type} on ${path} resource.application.name`)
+        assert.equal(resource['application.version'], '9.8.7-test', `${event.type} on ${path} resource.application.version`)
+        assert.equal(resource['telemetry.sdk.name'], SDK_NAME, `${event.type} on ${path} resource.telemetry.sdk.name`)
+        assert.equal(resource['telemetry.sdk.version'], SDK_VERSION, `${event.type} on ${path} resource.telemetry.sdk.version`)
       }
     }
 

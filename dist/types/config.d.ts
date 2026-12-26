@@ -638,7 +638,7 @@ export declare const sdkInitOptionsSchema: z.ZodObject<{
     activateTimeoutMs: z.ZodOptional<z.ZodNumber>;
     nonBlocking: z.ZodOptional<z.ZodBoolean>;
     initRetries: z.ZodOptional<z.ZodNumber>;
-    propagationTargets: z.ZodOptional<z.ZodReadonly<z.ZodArray<z.ZodUnion<readonly [z.ZodString, z.ZodCustom<RegExp, RegExp>]>>>>;
+    propagationTargets: z.ZodOptional<z.ZodReadonly<z.ZodArray<z.ZodUnion<readonly [z.ZodString, z.ZodInstanceOf<RegExp>]>>>>;
     handleSignals: z.ZodOptional<z.ZodBoolean>;
     applicationName: z.ZodOptional<z.ZodString>;
     applicationVersion: z.ZodOptional<z.ZodString>;

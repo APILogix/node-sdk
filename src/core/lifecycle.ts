@@ -631,13 +631,17 @@ async function runOrchestratedShutdown(stepErrors: ShutdownStepError[], deadline
       // snapshot; queue-only draining can miss batches currently in fetch().
       const residual = await router.shutdown(Math.max(0, deadline - Date.now()))
       if (!killed && residual.length > 0) {
-        getLogger().warn(`${residual.length} event(s) could not be sent before shutdown and were saved locally for retry on next start.`)
-        getLogger().debug('Persisting undelivered events from transport queues for replay on next start', {
-          count: residual.length,
-        })
-        // SDKEvent and Event are interchangeable in this context — every
-        // event flowing through transport already has eventId/timestamp.
-        persistentStorage.persistBatch(residual as unknown as readonly import('../types/event.js').Event[])
+        if (persistentStorage.isInitialized) {
+          getLogger().warn(`${residual.length} event(s) could not be sent before shutdown and were saved locally for retry on next start.`)
+          getLogger().debug('Persisting undelivered events from transport queues for replay on next start', {
+            count: residual.length,
+          })
+          // SDKEvent and Event are interchangeable in this context — every
+          // event flowing through transport already has eventId/timestamp.
+          persistentStorage.persistBatch(residual as unknown as readonly import('../types/event.js').Event[])
+        } else {
+          getLogger().warn(`${residual.length} event(s) could not be sent before shutdown and were dropped (offlineQueue is disabled).`)
+        }
       }
     }
 
